@@ -915,6 +915,10 @@ def paragraph_guard(original: str, body: str) -> str:
     return ''
 
 
+# Seconds to wait before asking again after a temporary server error, before the run stops
+# on it (v2.7.2).
+TRANSIENT_WAITS = (10, 30, 60)
+
 # Letters of work one request costs apart from its paragraphs (instructions, reference table,
 # context before and after, paragraph IDs), for the remaining-time estimate (v2.7.2).
 GROUP_WORK = 300
@@ -1239,11 +1243,31 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 missing=next(p.pid for p in ps if p.pid not in accepted)
                 raise MissingParagraph(accepted, missing)
             return model_reply_to_text(response.text,ps)
+        def ask_patiently(parts):
+            """request(), waiting out a temporary server error (busy, restarting, a dropped
+            connection) a few times before the run stops on it (v2.7.2). Until then one such
+            error stopped a whole refinement."""
+            for attempt in range(len(TRANSIENT_WAITS) + 1):
+                try:
+                    return request(parts)
+                except ProviderError as exc:
+                    if exc.kind != ErrorKind.TRANSIENT or attempt == len(TRANSIENT_WAITS):
+                        raise
+                    wait = TRANSIENT_WAITS[attempt]
+                    event(f'일시 오류 · {wait}초 뒤 다시 요청 ({attempt + 1}/{len(TRANSIENT_WAITS)}) · {exc.message[:80]}')
+                    log(f'일시 오류 · {parts[0].pid:,}~{parts[-1].pid:,}문단 · {wait}초 뒤 다시 요청 '
+                        f'({attempt + 1}/{len(TRANSIENT_WAITS)}): {exc.message[:160]}')
+                    until = time.monotonic() + wait
+                    while time.monotonic() < until:
+                        if stop():
+                            raise TranslationCancelled('사용자 중지')
+                        time.sleep(0.2)
+
         def recover(parts):
             if stop():
                 return
             try:
-                bodies = request(parts)
+                bodies = ask_patiently(parts)
             except Exception as exc:
                 if isinstance(exc, TranslationCancelled):
                     # Stopped mid-request: these paragraphs stay unfinished (not failed) and
@@ -1296,6 +1320,20 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                         event(f'모델 정책 거부 · {parts[0].pid}~{parts[-1].pid}문단 원문 보존')
                         for p in parts:
                             state['issues'][str(p.pid)]='모델 정책 거부 · 원문 보존'
+                        return
+                    if exc.kind == ErrorKind.FORMAT:
+                        # The reply itself went wrong (the model looped — caught by the app or
+                        # stopped by the server —, ran out of room, or came back empty): like a
+                        # malformed reply, ask again in halves, then keep a lone paragraph as is
+                        # (v2.7.2; it stopped the whole refinement before).
+                        event(f'모델 응답 이상 · {len(parts)}문단 묶음을 나눠 다시 요청 · {exc.message[:80]}')
+                        log(f'모델 응답 이상 · {parts[0].pid:,}~{parts[-1].pid:,}문단 · {exc.message[:160]}')
+                        if len(parts) > 1:
+                            midpoint = len(parts) // 2
+                            recover(parts[:midpoint])
+                            recover(parts[midpoint:])
+                        else:
+                            state['issues'][str(parts[0].pid)] = '모델 응답 이상(' + exc.message[:60] + ') · 원문 보존'
                         return
                     save()
                     raise

@@ -6,6 +6,7 @@ few doubtful ones. Damaged edits — an unrelated passage, a neighbour copied in
 made up, a number changed — are held at once; a sentence left out or a name changed is
 reviewed and held when the review finds the meaning changed."""
 import re
+import pytest
 from novel_translator.chunking import split_paragraphs
 from novel_translator.providers.base import TranslationResponse
 from novel_translator.refinement_content import hold_reason, doubt_reason, numbers
@@ -103,7 +104,7 @@ class Model:
         return TranslationResponse('\n\n'.join(out))
 
 
-def _run(tmp_path, model, names=False):
+def _run(tmp_path, model, names=False, log=False):
     src = tmp_path / 'book.ko.txt'
     text = '\n\n'.join(PARAS)
     src.write_text(text, encoding='utf-8')
@@ -112,7 +113,7 @@ def _run(tmp_path, model, names=False):
         record_translation(src, text, [], {'a': '수잔나', 'b': '에디', 'c': '롤랜드', 'd': '제이크'}, root=links)
     out = tmp_path / 'book.ko.refined.txt'
     result = run_refinement(src, out, model, 'm', 'local', checkpoint_dir=tmp_path / 'cache',
-                            links_root=links, punct=True)
+                            links_root=links, punct=True, log_path=(tmp_path / 'run.log') if log else None)
     return result, out.read_text(encoding='utf-8-sig').split('\n\n')
 
 
@@ -248,3 +249,78 @@ def test_resumed_run_counts_only_its_own_work(tmp_path, monkeypatch):
     left = dlg.RefinementRunDialog._pace(me)[1]
     assert abs(left - 600 / third['work_done'] * (third['work_total'] - third['work_done'])) < 1
     assert left > 600                                              # about twice the time spent, not minutes
+
+
+# --- a refinement no longer stops on one model error (v2.7.2, 2026-12-01) -----------------
+def test_server_repeat_abort_is_a_loop_retried_with_less_repetition(monkeypatch):
+    """Ollama's "prediction aborted, token repeat limit reached" stopped a refinement at 50%:
+    it was taken for a server fault. It is the model looping: asked once more with repetition
+    held back, then reported as a loop."""
+    import json as _json
+    from novel_translator.providers import local_llm as ll
+    from novel_translator.providers.base import TranslationRequest, ProviderError, is_loop_error
+    sent = []
+
+    class S:
+        status_code = 200
+        def __init__(self, lines): self.lines = lines
+        def iter_lines(self):
+            for x in self.lines: yield _json.dumps(x).encode()
+        def close(self): pass
+    abort = [{'message': {'content': '<P000001>\n그는'}, 'done': False},
+             {'error': 'prediction aborted, token repeat limit reached'}]
+    good = [{'message': {'content': '<P000001>\n린위가 웃었다.'}, 'done': False},
+            {'message': {'content': ''}, 'done': True, 'done_reason': 'stop'}]
+    answers = [abort, good]
+
+    def post(url, headers=None, json=None, timeout=None, stream=False):
+        sent.append(json); return S(answers[len(sent) - 1])
+    monkeypatch.setattr(ll.requests, 'post', post)
+    p = ll.LocalLLMProvider()
+    req = TranslationRequest('m', 's', '[SOURCE - q]\n<P000001>\n林雨笑了。')
+    assert p.translate(req, 'local').text == '<P000001>\n린위가 웃었다.' and len(sent) == 2
+    assert sent[1]['options']['repeat_penalty'] > 1.1
+    sent.clear(); answers[:] = [abort, abort]
+    with pytest.raises(ProviderError) as e:
+        p.translate(req, 'local')
+    assert is_loop_error(e.value) and len(sent) == 2
+
+
+def test_refinement_splits_a_looping_group_and_waits_out_a_busy_server(tmp_path, monkeypatch):
+    from novel_translator import refinement_runtime as rr
+    from novel_translator.providers.base import ProviderError, ErrorKind, LOOP_MARK
+    monkeypatch.setattr(rr, 'TRANSIENT_WAITS', (0.01, 0.01, 0.01))
+
+    class Flaky(Model):
+        def __init__(self):
+            super().__init__(); self.calls = 0
+        def translate(self, req, key):
+            if '<P000004>' in req.user_prompt and '<P000005>' in req.user_prompt and '수정문:' not in req.user_prompt:
+                raise ProviderError(ErrorKind.FORMAT, f'로컬 LLM {LOOP_MARK} · 서버가 반복을 감지해 중단함')
+            self.calls += 1
+            if self.calls in (2, 3):                       # the server is busy twice
+                raise ProviderError(ErrorKind.TRANSIENT, '로컬 LLM 일시 오류: server busy')
+            return super().translate(req, key)
+    m = Flaky()
+    lines = []
+    monkeypatch.setattr(rr, 'append_run_log', lambda path, line: lines.append(line))
+    result, out = _run(tmp_path, m, log=True)
+    assert result['status'] == 'completed' and result['issues'] == 0    # every paragraph edited, none lost
+    assert '사막 저편을 내다보았다' in out[0]
+    text = '\n'.join(lines)
+    assert '모델 응답 이상' in text and '일시 오류' in text
+
+
+def test_refinement_still_stops_when_the_server_stays_down(tmp_path, monkeypatch):
+    from novel_translator import refinement_runtime as rr
+    from novel_translator.providers.base import ProviderError, ErrorKind
+    monkeypatch.setattr(rr, 'TRANSIENT_WAITS', (0.01, 0.01, 0.01))
+
+    class Down(Model):
+        def translate(self, req, key):
+            self.edits += 1
+            raise ProviderError(ErrorKind.TRANSIENT, '로컬 LLM 서버에 연결할 수 없습니다')
+    m = Down()
+    with pytest.raises(ProviderError):
+        _run(tmp_path, m)
+    assert m.edits == 4                                            # first try and three waits
