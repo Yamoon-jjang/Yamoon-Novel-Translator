@@ -151,7 +151,7 @@ jobs:
           path: app/dist/NovelTranslator/
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 14
+          retention-days: 2   # a check copy only: the zip users get is on the Releases page
       - name: Publish GitHub Release (new version on main only; push or manual run)
         # After every gate above has passed on main: if no release exists yet for the
         # version in app/novel_translator/__init__.py, create the tag and the release
