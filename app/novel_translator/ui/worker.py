@@ -1471,7 +1471,7 @@ class TranslationWorker(QThread):
     def run(self):
         try:
             self.api_state.emit('번역 준비 중 · 저장된 번역 확인')
-            db = Database(DATA_DIR/'translations.db')
+            db = Database(DATA_DIR/'translations.db', recover_inflight=True)   # nothing is in flight at a start
             sha = hashlib.sha256(self.source_bytes).hexdigest()
             fingerprint = self._fingerprint()
             settings_key = self._settings_key()

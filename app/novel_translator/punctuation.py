@@ -21,8 +21,6 @@ cleaned too.
 from __future__ import annotations
 import re
 
-QUOTE_STYLES = ('straight', 'curly', 'keep')
-
 _HANGUL = re.compile(r'[가-힣]')
 _LETTERS = re.compile(r'[A-Za-z가-힣ぁ-ゟ゠-ヿ一-龥Ａ-Ｚａ-ｚ]')
 _CJK_MARKS = {'。': '.', '．': '.', '，': ',', '、': ',', '！': '!', '？': '?', '：': ':', '；': ';'}

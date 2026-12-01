@@ -42,12 +42,17 @@ def estimate_tokens(text: str, lang: str) -> int:
     return max(1, int(len(text) / 3.6))
 
 
+# Compiled once: these run for every paragraph (twice for English) when a book is opened.
+_HANGUL_CH = re.compile(r'[가-힣]')
+_KANA_CH = re.compile(r'[ぁ-ゟ゠-ヿｦ-ﾟ]')   # incl. half-width katakana (ﾄﾞｶｰﾝ)
+_HAN_CH = re.compile(r'[一-龥]')
+_LATIN_CH = re.compile(r'[A-Za-z]')
+_EN_WORD = re.compile(r"[A-Za-z]+(?:['’-][A-Za-z]+)?")
+
+
 def _script_counts(text: str) -> tuple[int,int,int,int]:
-    hangul=len(re.findall(r'[가-힣]',text))
-    kana=len(re.findall(r'[ぁ-ゟ゠-ヿｦ-ﾟ]',text))   # incl. half-width katakana (ﾄﾞｶｰﾝ)
-    han=len(re.findall(r'[一-龥]',text))
-    latin=len(re.findall(r'[A-Za-z]',text))
-    return hangul,kana,han,latin
+    return (len(_HANGUL_CH.findall(text)), len(_KANA_CH.findall(text)),
+            len(_HAN_CH.findall(text)), len(_LATIN_CH.findall(text)))
 
 
 _AOZORA_NOTE = re.compile(r'［＃[^］\r\n]{1,200}］')
@@ -89,9 +94,9 @@ def should_translate_text(text: str, source_lang: str) -> bool:
             return True   # no Korean at all: 第一章, 偏楼版1, a bare name, 嗯。 are Chinese too
         return han >= 8 and han > hangul * 1.25
     if source_lang == 'en':
-        words=re.findall(r"[A-Za-z]+(?:['’-][A-Za-z]+)?",s)
         if hangul == 0 and latin >= 2:
             return True   # no Korean at all: "Chapter 3", "No.", "What?" are English too
+        words=_EN_WORD.findall(s)   # counted only when needed (most lines return above)
         if latin >= 24 and len(words) >= 4 and hangul == 0:
             return True
         return latin >= 40 and len(words) >= 6 and latin > hangul * 2.0
@@ -105,7 +110,7 @@ def _source_signal(text: str, source_lang: str) -> bool:
     if source_lang == 'ja':
         return kana >= 2 or (han >= 4 and hangul == 0)
     if source_lang == 'en':
-        words = re.findall(r"[A-Za-z]+(?:['’-][A-Za-z]+)?", text)
+        words = _EN_WORD.findall(text)
         return len(words) >= 4 and latin >= 24
     return False
 

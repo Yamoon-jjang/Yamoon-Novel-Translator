@@ -18,9 +18,6 @@ import logging
 import re
 import unicodedata
 
-PDF_SUFFIX = '.pdf'
-
-
 from .source_formats import SourceTextError, NoTextError
 
 

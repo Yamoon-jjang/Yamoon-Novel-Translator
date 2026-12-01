@@ -144,3 +144,71 @@ def test_restart_stands_apart_and_start_width_follows_caption(qt_app, sandbox, m
         assert bottom is not None
     finally:
         w.close()
+
+
+# ---------------------------------------------------------------- v2.7.1 보완 (source review)
+def test_inflight_recovery_only_at_session_start_and_translation_start(tmp_path):
+    """Opening the record no longer puts a live request back to PENDING: only the first open
+    of a session (the program stopped mid-request) and a translation start do."""
+    import novel_translator.storage as st
+    path = tmp_path / 'translations.db'
+    db = st.Database(path)
+    pid = db.create_project('a', 'en', 'en-ko', 'sha'); db.upsert_chunk(pid, 0, 'x')
+    db.set_chunk_status(pid, 0, 'REQUESTING')
+    st.Database(path)                                   # e.g. the screen checking for a record
+    assert db.all_chunks(pid)[0]['status'] == 'REQUESTING'
+    st._INFLIGHT_RECOVERED.discard(st._key(path))       # the program starts again
+    st.Database(path)
+    assert db.all_chunks(pid)[0]['status'] == 'PENDING'
+    db.set_chunk_status(pid, 0, 'RECEIVED')
+    st.Database(path, recover_inflight=True)            # a translation starts
+    assert db.all_chunks(pid)[0]['status'] == 'PENDING'
+
+
+def test_worker_recovers_inflight_at_start():
+    import inspect
+    from novel_translator.ui import worker
+    assert "Database(DATA_DIR/'translations.db', recover_inflight=True)" in inspect.getsource(worker.TranslationWorker.run)
+
+
+def test_preview_edited_is_cached_until_the_text_changes(qt_app, sandbox, monkeypatch):
+    root, _ = sandbox
+    book = root / 'big.txt'
+    book.write_text('第一章\n\n' + '他静静地看着窗外的雨。\n\n' * 2000, encoding='utf-8')
+    w = _window(monkeypatch)
+    try:
+        _open(w, book)
+        copies = []
+        real = w.preview.toPlainText
+        monkeypatch.setattr(w.preview, 'toPlainText', lambda: copies.append(1) or real())
+        for _ in range(5):
+            w._update_ready_state()
+        assert not w._preview_edited() and len(copies) <= 1, 'the window text is not copied on every refresh'
+        w.preview.appendPlainText('她笑了。')
+        assert w._preview_edited(), 'an edit is seen at once'
+        w.preview.undo()
+        assert not w._preview_edited(), 'undone back to the loaded text'
+    finally:
+        w.close()
+
+
+def test_back_to_idle_is_the_one_place():
+    import inspect
+    src = inspect.getsource(ui.MainWindow)
+    assert src.count("self.start.setText('번역 시작 / 계속'); self._set_running_ui(False") <= 1
+    assert src.count('self._back_to_idle(') >= 6
+
+
+def test_bottom_buttons_one_height_and_firmer_outline(qt_app, sandbox, monkeypatch):
+    w = _window(monkeypatch)
+    try:
+        w.resize(1300, 900); w.show(); qt_app.processEvents()
+        row = (w.open_result, w.cleanreader_btn, w.restart_btn, w.pause_btn, w.start)
+        assert len({b.height() for b in row}) == 1 and w.start.height() >= 40
+        assert all(b.property('bottomBar') for b in row)
+        css = w.styleSheet()
+        assert 'QPushButton[bottomBar="true"]{' in css and 'border:1px solid #a3abb7' in css
+        # the analysis caption style still wins on the main button while it is busy
+        assert css.index('[analysisBusy="true"]:disabled') > css.index('[bottomBar="true"]:disabled')
+    finally:
+        w.close()

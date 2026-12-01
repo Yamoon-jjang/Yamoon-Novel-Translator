@@ -823,7 +823,11 @@ class MainWindow(QMainWindow):
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
         bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
-        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton#mainStart{padding:5px 16px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
+        # One height for the whole row and a slightly firmer outline, easier on the eyes than the
+        # faint default frame (v2.7.1 보완). Only these five buttons; the rest of the window is as it was.
+        for b in (self.open_result,self.cleanreader_btn,self.restart_btn,self.pause_btn,self.start):
+            b.setProperty('bottomBar',True); b.setMinimumHeight(40)
+        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton[bottomBar="true"]{background:#fbfbfc;color:#1f2937;border:1px solid #a3abb7;border-radius:5px;padding:5px 12px;} QPushButton[bottomBar="true"]:hover{background:#eef3fa;border-color:#7d8ba0;} QPushButton[bottomBar="true"]:pressed{background:#dfe7f2;} QPushButton[bottomBar="true"]:disabled{background:#f6f7f9;color:#9aa1ab;border-color:#c9ced6;} QPushButton#mainStart{padding:5px 16px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
 
     def _set_analysis_busy(self, busy: bool, caption: str = '', label: str = ''):
         """An analysis button stays visible, high-contrast, and non-clickable.
@@ -3078,8 +3082,17 @@ class MainWindow(QMainWindow):
         """True when the 원문 window holds pasted/edited text that differs from the loaded file."""
         if not hasattr(self,'preview') or self.input_mode=='folder' or self._preview_mode!='source':
             return False
+        # Asked several times per screen refresh; copying a whole book out of the window each
+        # time cost ~50 ms at 12M characters (v2.7.1 보완). The answer only changes when the
+        # window's text (its document revision) or the loaded text (the baseline) changes.
+        key=(self.preview.document().revision(),id(self._preview_baseline),len(self._preview_baseline or ''))
+        cached=getattr(self,'_preview_edited_cache',None)
+        if cached and cached[0]==key:
+            return cached[1]
         current=self.preview.toPlainText()
-        return bool(current.strip()) and current!=self._preview_baseline
+        edited=bool(current.strip()) and current!=self._preview_baseline
+        self._preview_edited_cache=(key,edited)
+        return edited
 
     def _paste_language_candidate(self) -> bool:
         """Text pasted (or typed) into the 원문 window as a new source, not an edit of an opened file."""
@@ -4005,6 +4018,12 @@ class MainWindow(QMainWindow):
         self._restart_record=(key,found)
         return found
 
+    def _back_to_idle(self, keep_awake: bool = False):
+        """A run ended (finished, stopped, failed to start): the main button is [번역 시작 / 계속]
+        again and the screen is refreshed. One place for what six places wrote out (v2.7.1 보완)."""
+        self.start.setText('번역 시작 / 계속'); self._set_running_ui(False,keep_awake=keep_awake)
+        self._force_restart=False; self._update_ready_state()
+
     def _set_running_ui(self, running: bool, keep_awake: bool = False):
         """keep_awake: the job hands straight over to the next one (a retry round, the 재정비
         자동 시작 window), so the PC is never released in between. Windows sleeps at once when a
@@ -4292,7 +4311,7 @@ class MainWindow(QMainWindow):
                     and self._term_thread is None and getattr(self,'_batch_analysis',None) is None):
                 # Stopped between two files: the run ends here (the next file was not started).
                 self.on_worker_issue('사용자 중지 · 다음 파일을 시작하기 전에 멈춤 (다시 시작하면 이어서 진행)')
-                self.start.setText('번역 시작 / 계속'); self._set_running_ui(False); self._force_restart=False; self._update_ready_state()
+                self._back_to_idle()
                 self.status.setText('중지 완료 · 다시 시작하면 이어서 진행')
             return
         if self.batch_index>=len(self.batch_files):
@@ -4669,7 +4688,7 @@ class MainWindow(QMainWindow):
             self.batch_results[str(p)]=('사용자 중지 · 번역 전','',0)
             try: self._refresh_job_table()
             except Exception: pass
-            self.start.setText('번역 시작 / 계속'); self._set_running_ui(False); self._force_restart=False; self._update_ready_state()
+            self._back_to_idle()
             self.status.setText('중지 완료 · 다시 시작하면 이어서 진행')
             return True
         self._lock_inputs(True)
@@ -4989,7 +5008,7 @@ class MainWindow(QMainWindow):
             self._handle_unattended_pause(kind); return
         self._pending_pause=''
         if self._stop_batch:
-            self.start.setText('번역 시작 / 계속'); self._set_running_ui(False); self._force_restart=False; self._update_ready_state()
+            self._back_to_idle()
             if self._last_worker_status=='stopped':self.status.setText(f'중지 완료 · 부분 결과 저장됨 · 경과 {self._human_duration(self._last_job_seconds or 0)} · 다시 시작하면 이어서 진행')
             return
         if self.input_mode=='single':
@@ -5003,7 +5022,7 @@ class MainWindow(QMainWindow):
             # 자동 시작 window takes over at once, so the PC stays awake through the hand-over.
             refine_next=bool(not retry and self._completion_message and self._auto_refine_wanted()
                              and self._auto_refine_target()[0] is not None)
-            self.start.setText('번역 시작 / 계속'); self._set_running_ui(False,keep_awake=retry or refine_next); self._force_restart=False; self._update_ready_state()
+            self._back_to_idle(keep_awake=retry or refine_next)
             took=self._human_duration(self._last_job_seconds or 0)
             if retry:
                 # No dialog: the untranslated parts are tried again at once, in the same log,
@@ -5182,7 +5201,7 @@ class MainWindow(QMainWindow):
             self.batch_context=''; self.batch_index+=1
             QTimer.singleShot(0,lambda:self._start_next_batch_file(self._enabled_keys(),self._selected_model_id())); return
         # Single file and nothing more to try: finish with an explanation.
-        self.start.setText('번역 시작 / 계속'); self._set_running_ui(False); self._force_restart=False; self._update_ready_state()
+        self._back_to_idle()
         self.status.setText('일시정지 · 부분 결과 저장됨')
         QMessageBox.warning(self,'번역 일시정지',f'{kind} 오류로 더 진행할 수 없습니다. API 설정(키·모델)을 확인한 뒤 같은 작업을 다시 시작하면 이어서 진행합니다.')
 
@@ -5205,7 +5224,7 @@ class MainWindow(QMainWindow):
 
     def _cancel_auto_resume(self):
         self._resume_timer.stop(); self._resume_left=0; self._stop_batch=True
-        self.start.setText('번역 시작 / 계속'); self._set_running_ui(False); self._force_restart=False; self._update_ready_state()
+        self._back_to_idle()
         self.status.setText('자동 재개 취소 · 부분 결과 저장됨 · 다시 시작하면 이어서 진행')
         self.on_worker_issue('자동 재개를 취소했습니다.')
 

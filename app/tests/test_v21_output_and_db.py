@@ -182,7 +182,10 @@ def test_crash_recovery_uses_a_small_index(tmp_path):
         assert 'idx_chunks_inflight' in plan
     pid = db.create_project('a', 'zh', 'zh-ko', 'sha'); db.upsert_chunk(pid, 0, 'x')
     db.set_chunk_status(pid, 0, 'REQUESTING')
-    assert st.Database(path).all_chunks(pid)[0]['status'] == 'PENDING'
+    # v2.7.1 보완: a translation start (or the first open after the program starts again)
+    # recovers it; any other open leaves a live request alone.
+    assert st.Database(path).all_chunks(pid)[0]['status'] == 'REQUESTING'
+    assert st.Database(path, recover_inflight=True).all_chunks(pid)[0]['status'] == 'PENDING'
 
 
 def test_refinement_resumes_after_the_file_is_renamed(tmp_path):
