@@ -312,7 +312,7 @@ class ApiDialog(QDialog):
     """Gemini primary pool + optional OpenAI fallback settings."""
     def __init__(self, gemini_keys, gemini_model: str='gemini-3.1-flash-lite', openai_settings: dict|None=None, openai_endpoint: str='', parent=None, local_settings: dict|None=None, engines=None, extraction_engines=None, refinement_editing=None):
         super().__init__(parent); self.setWindowTitle('API 설정'); self.resize(900,560)
-        self._gemini_model=gemini_model or 'gemini-3.1-flash-lite'; self._openai=dict(openai_settings or {}); self._openai_endpoint=openai_endpoint
+        self._gemini_model=gemini_model or 'gemini-3.1-flash-lite'; self._openai=dict(openai_settings or {})
         self._local=dict(local_settings or {}); self._local_tester=None
         extraction_engines=dict(extraction_engines or {})
         self._saved_analysis=dict(extraction_engines)

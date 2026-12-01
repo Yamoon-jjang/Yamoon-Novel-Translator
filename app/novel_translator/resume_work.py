@@ -179,10 +179,6 @@ def _norm(p) -> str:
         return str(p)
 
 
-def still_there(entry: dict) -> bool:
-    return inspect(entry)[0] == 'ask'
-
-
 def review() -> tuple[list[tuple[str, dict, dict]], list[str]]:
     """Program start: (questions to ask, translation first; reasons for notes dropped because
     nothing is left to open). Dropped notes are removed here."""

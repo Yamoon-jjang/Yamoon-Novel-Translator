@@ -235,8 +235,17 @@ def _sha(text: str) -> str:
     return hashlib.sha256((text or '').encode('utf-8','surrogatepass')).hexdigest()
 
 
+# Paths (resolved, as str) whose interrupted requests were already put back in this session.
+_INFLIGHT_RECOVERED: set[str] = set()
+
+
 class Database:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, recover_inflight: bool = False) -> None:
+        """recover_inflight: put chunks left mid-request (the program or PC stopped while a
+        request was out) back to PENDING. Done the first time the file is opened in a session
+        and when a translation starts (no request is out then), never on the other opens: a
+        helper that opens the record while a translation runs must not touch its live
+        chunks (v2.7.1 보완; it ran on every open before)."""
         self.path = path
         self.last_rename_skipped = 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,7 +294,10 @@ class Database:
             # never scans the whole table.
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_inflight ON chunks(status) WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
             # (No whole-file check here since v2.7.0: see the note at the top of this file.)
-            con.execute("UPDATE chunks SET status='PENDING', error_type=NULL, error_message=NULL WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
+            key = _key(path)
+            if recover_inflight or key not in _INFLIGHT_RECOVERED:
+                con.execute("UPDATE chunks SET status='PENDING', error_type=NULL, error_message=NULL WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
+                _INFLIGHT_RECOVERED.add(key)
 
     @contextmanager
     def connect(self):

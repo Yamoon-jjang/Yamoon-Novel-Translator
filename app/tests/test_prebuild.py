@@ -47,6 +47,9 @@ class PrebuildTests(unittest.TestCase):
             pid=db.create_project('a','ja','ja-ko','sha','fp'); db.upsert_chunk(pid,0,'x')
             db.set_chunk_status(pid,0,'REQUESTING')
             del db
+            # the program stopped mid-request and starts again (a new session)
+            import novel_translator.storage as st
+            st._INFLIGHT_RECOVERED.clear()
             db2=Database(path)
             self.assertEqual(db2.all_chunks(pid)[0]['status'],'PENDING')
 
