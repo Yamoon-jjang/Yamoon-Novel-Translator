@@ -806,9 +806,12 @@ class MainWindow(QMainWindow):
         self.cleanreader_btn=QPushButton('클린리더로 열기'); self.cleanreader_btn.setEnabled(False); self.cleanreader_btn.clicked.connect(self._open_in_cleanreader)
         self.cleanreader_btn.setToolTip('번역 결과를 야문 클린리더(문단 정리기)로 엽니다. 폴더 번역이면 결과 파일 전체를 일괄 변환 창으로 엽니다.\n'
                                         '처음 한 번 YamoonCleanReader.exe 위치를 고르면 기억합니다. 위치를 바꾸려면 Shift를 누른 채 클릭하세요.')
-        self.restart_btn=QPushButton('처음부터 다시'); self.restart_btn.setToolTip('저장된 완료 청크를 무시하고 현재 원문/설정으로 처음부터 다시 번역합니다.')
+        self.restart_btn=QPushButton('처음부터 다시'); self.restart_btn.setToolTip('이미 번역한 부분을 쓰지 않고 현재 원문/설정으로 처음부터 다시 번역합니다.\n'
+                                        '번역 기록이 있는 소설을 열었을 때만 누를 수 있습니다. 새 소설은 [번역 시작 / 계속]으로 시작하세요.')
         self.restart_btn.clicked.connect(self._restart_translation)
-        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(40); self.start.setMinimumWidth(170); self.start.clicked.connect(lambda _=False: self.start_translation(False))
+        # The width follows the caption (번역 시작 / 계속 · 번역 중지 · 작업 정리 중… …) with even
+        # margins, instead of one fixed width that left 번역 중지 floating in empty space (v2.7.1).
+        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(40); self.start.setObjectName('mainStart'); self.start.clicked.connect(lambda _=False: self.start_translation(False))
         self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(40); self.pause_btn.setEnabled(False); self._user_paused=False
         self.pause_btn.setToolTip('진행 중이던 요청 하나를 마무리한 뒤 멈춥니다. [다시 진행]을 누르면 그 자리에서 이어서 번역합니다. (폴더 작업이면 다음 파일도 멈춘 상태로 기다립니다)')
         self.pause_btn.clicked.connect(self._toggle_pause)
@@ -816,8 +819,11 @@ class MainWindow(QMainWindow):
         self.time_label.setToolTip('번역에 걸린 시간 (사용자 일시정지 시간 제외)')
         self._job_t0=None; self._job_paused_total=0.0; self._job_paused_at=None; self._last_job_seconds=None; self._prog=(0,0); self._prog_start=None
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
-        bottom.addWidget(self.status,2); bottom.addWidget(self.progress,3); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
-        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
+        bottom.addWidget(self.status,2); bottom.addWidget(self.progress,3); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
+        # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
+        # it throws the finished part away, so it is not read as the next step of a run.
+        bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
+        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton#mainStart{padding:5px 16px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
 
     def _set_analysis_busy(self, busy: bool, caption: str = '', label: str = ''):
         """An analysis button stays visible, high-contrast, and non-clickable.
@@ -3676,7 +3682,7 @@ class MainWindow(QMainWindow):
         self.refinement_run_btn.setEnabled(not running and not extracting and not batch_busy)
         self._refresh_auto_refine_box()
         self.start.setEnabled(batch_busy or ((running or (has_input and has_provider)) and not extracting) or self._speech_skippable())
-        self.restart_btn.setEnabled((not running) and has_input and not extracting and not batch_busy)
+        self.restart_btn.setEnabled((not running) and has_input and not extracting and not batch_busy and self._restart_has_record())
         checks=[]
         checks.append(('✓' if has_input else '○')+' 원문')
         checks.append(('✓' if has_keys else '○')+f' Gemini 키 {len(self._enabled_keys())}개')
@@ -3978,12 +3984,34 @@ class MainWindow(QMainWindow):
     def _extracting(self) -> bool:
         return bool(self._term_thread and self._term_thread.isRunning())
 
+    def _restart_has_record(self) -> bool:
+        """[처음부터 다시] means "throw the translated part away": a book with nothing translated
+        yet (a new file, a new paste) has nothing to throw away, so the button is dimmed and
+        [번역 시작 / 계속] starts it (v2.7.1). A folder, and text edited in the 원문 window, keep it
+        as before. The answer is kept per opened source and looked up again after a run."""
+        if self.input_mode!='single' or self._preview_edited():
+            return True
+        raw=self.source_bytes or b''
+        if not raw:
+            return True
+        key=(id(raw),len(raw),getattr(self.pm.active,'id',''))
+        cached=getattr(self,'_restart_record',None)
+        if cached and cached[0]==key:
+            return cached[1]
+        try:
+            found=Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id)
+        except Exception:
+            found=True   # when the record cannot be read, the button stays usable as before
+        self._restart_record=(key,found)
+        return found
+
     def _set_running_ui(self, running: bool, keep_awake: bool = False):
         """keep_awake: the job hands straight over to the next one (a retry round, the 재정비
         자동 시작 window), so the PC is never released in between. Windows sleeps at once when a
         request is dropped after the idle time has passed, even for a moment (v2.6.8)."""
         if not running and (getattr(self,'_batch_folder',None) is not None or getattr(self,'_batch_scope',None)):
             self._end_batch_scope()   # a folder run ended: the tables show the folder's own again
+        self._restart_record=None   # a run adds (or [처음부터 다시] replaces) translated parts
         if not running: QTimer.singleShot(0,self._update_preview_hint)
         if hasattr(self,'_clock'):
             self._job_clock_start() if running else self._job_clock_stop()
