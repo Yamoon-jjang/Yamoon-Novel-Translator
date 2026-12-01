@@ -12,9 +12,10 @@ from .hidden_marks import strip as strip_marks, restore as restore_marks
 from .config import DATA_DIR, load_json, save_json
 from .textio import atomic_write_text
 from .providers.base import TranslationRequest, ProviderError, ErrorKind, TranslationCancelled
-from .refinement_links import find_reference, reference_guidance, reference_summary, record_translation, GUIDANCE_MAX, guidance_counts
+from .refinement_links import find_reference, reference_guidance, reference_summary, record_translation, GUIDANCE_MAX, guidance_counts, guidance_tables
 from .validation import dialogue_shift_run, SHIFT_RUN_MIN
 from .punctuation import korean_punctuation
+from .refinement_content import bigrams, likeness, hold_reason, doubt_reason
 
 _ID = re.compile(r'(?m)^<P([0-9]{6})>[ \t]*\r?\n')
 
@@ -226,13 +227,9 @@ class ShiftedReply(ValueError):
     formatting slip: the group is asked again in halves, so nothing is kept in the wrong place."""
 
 
-def _bigrams(text: str) -> set:
-    t = re.sub(r'[\s"“”‘’\'「」『』.,!?…·~\-—]+', '', text or '')
-    return {t[i:i+2] for i in range(len(t) - 1)}
-
-
-def _likeness(a: set, b: set) -> float:
-    return 2 * len(a & b) / (len(a) + len(b)) if a and b else 0.0
+# Letter pairs and their likeness: one definition, shared with the content checks (v2.7.2).
+_bigrams = bigrams
+_likeness = likeness
 
 
 # A line edited from its own paragraph keeps more of it (names, nouns, verbs) than of the
@@ -918,13 +915,29 @@ def paragraph_guard(original: str, body: str) -> str:
     return ''
 
 
-def guard_paragraphs(parts, bodies) -> dict:
+# Letters of work one request costs apart from its paragraphs (instructions, reference table,
+# context before and after, paragraph IDs), for the remaining-time estimate (v2.7.2).
+GROUP_WORK = 300
+
+CONTEXT_REACH = 6     # paragraphs before/after one that the request also showed the model
+
+
+def guard_paragraphs(parts, bodies, book=None) -> dict:
     """{pid: reason} of the paragraphs whose edit is not kept. When a held paragraph lost text
     that now appears in the edit of the paragraph next to it (a line moved across paragraphs),
-    that neighbour is held too, so a sentence is never kept twice or lost."""
+    that neighbour is held too, so a sentence is never kept twice or lost.
+
+    `book` (all paragraphs, pid n at index n-1) lets the content check (v2.7.2) see the
+    paragraphs around each one, so an edit that copied one of them in is caught."""
     held = {}
     for p, b in zip(parts, bodies):
         why = paragraph_guard(p.text, b)
+        if not why:
+            others = ()
+            if book:
+                lo, hi = max(0, p.pid - 1 - CONTEXT_REACH), min(len(book), p.pid + CONTEXT_REACH)
+                others = [book[j].text for j in range(lo, hi) if j != p.pid - 1]
+            why = hold_reason(p.text, b, others)
         if why:
             held[p.pid] = why
     if held:
@@ -1063,8 +1076,19 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     stats = {'groups': len(groups), 'group': 0, 'paragraphs': len(paragraphs), 'requests': 0,
              'retries': 0, 'reviews': 0, 'reply_last': 0.0, 'reply_total': 0.0, 'replies': 0,
              'changed': 0, 'identical': 0,
-             'run_changed': 0, 'run_identical': 0}
+             'run_changed': 0, 'run_identical': 0,
+             # Work for the remaining-time estimate (v2.7.2): letters of the paragraphs plus a
+             # share for each request, counted as each group is passed. Paragraph counts
+             # made a book whose first part is short dialogue lines look about to finish.
+             'work_total': sum(len(p.text) for p in paragraphs) + GROUP_WORK * len(groups),
+             'work_done': 0}
     low_rate_warned = [False]
+
+    def account(group):
+        """Add the work of a group just passed: its paragraphs kept or held (원문 보존), and
+        the request share in the same proportion. Paragraphs left unfinished by a stop are not counted."""
+        done = [p for p in group if str(p.pid) in state['completed'] or str(p.pid) in state['issues']]
+        stats['work_done'] += sum(len(p.text) for p in done) + GROUP_WORK * len(done) / max(1, len(group))
 
     def publish():
         if on_stats is not None:
@@ -1142,6 +1166,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
               + (' · ' + guidance_counts(kept) if kept and state.get('guidance_source') == 'analysis' else ''))
     guidance = state.get('guidance','')
     confirmed = state.get('guidance_source') == 'translation'
+    # Names the content check watches (v2.7.2): the translation's confirmed names, or the
+    # speakers of the sample analysis's 말투표 when this TXT has no translation record.
+    guard_names = list(dict.fromkeys(names + [n for row in guidance_tables(guidance)[0] for n in row[:2]
+                                              if len(n) >= 2 and _HANGUL_CHAR.search(n)]))
     # The window shows this table at once (v2.6.2 보완 3), not only after the run ends.
     stats['guidance'] = guidance
     stats['guidance_source'] = state.get('guidance_source', 'none')
@@ -1153,6 +1181,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             return {'status':'stopped', 'done':len(state['completed']), 'total':len(paragraphs),
                     'issues':len(state['issues']), 'seconds':elapsed()}
         if all(str(p.pid) in state['completed'] for p in group):
+            account(group)
             progress(len(state['completed']),len(paragraphs),len(state['issues']))
             continue
         stats['group'] = index + 1
@@ -1268,9 +1297,41 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 return
             finish(parts, bodies)
 
+        def review_doubts(parts, bodies, doubts):
+            """The doubtful paragraphs of a group in one continuity review. Returns the parts
+            and bodies to keep: all of them when the review finds the meaning unchanged;
+            without the doubtful ones when it does not, or cannot be asked (kept as 원문 보존,
+            so "보존한 문단만 다시 시도" can try them again), or the run is stopping (left
+            unfinished, edited again on resume)."""
+            pick = [i for i, p in enumerate(parts) if p.pid in doubts]
+            rest = lambda: ([p for p in parts if p.pid not in doubts],
+                            [b for p, b in zip(parts, bodies) if p.pid not in doubts])
+            if stop():
+                return rest()
+            first = doubts[parts[pick[0]].pid]
+            stats['reviews'] += 1
+            try:
+                same = continuity_check(strip_marks('\n'.join(parts[i].text for i in pick)),
+                                        '\n'.join(bodies[i] for i in pick),
+                                        provider, model, key, stop=stop, event=event, reason=first)
+            except TranslationCancelled:
+                return rest()
+            except ProviderError:
+                same = None
+            if same and not stop():
+                log(f'연속성 확인({first}) → 이상 없음 · ' + ', '.join(f'{parts[i].pid:,}' for i in pick) + '문단 유지')
+                return parts, bodies
+            if same is None or not same:
+                note = '연속성 검토 실패' if same is None else '연속성 검토 불일치'
+                for i in pick:
+                    state['issues'][str(parts[i].pid)] = f'{note}({doubts[parts[i].pid]}) · 원문 보존'
+                log(f'원문 유지 · {len(pick)}문단 ({note}: {first}) · '
+                    + ', '.join(f'{parts[i].pid:,}' for i in pick) + '문단')
+            return rest()
+
         def finish(parts, bodies):
             """Continuity review of validated edits, then store them."""
-            held = guard_paragraphs(parts, bodies)
+            held = guard_paragraphs(parts, bodies, paragraphs)
             if held:
                 for p in parts:
                     if p.pid in held:
@@ -1288,6 +1349,18 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             original = strip_marks('\n'.join(p.text for p in parts))   # never sent to the model
             rewritten = '\n'.join(bodies)
             reason = review_reason(parts, bodies, names)
+            if not reason:
+                # v2.7.2: single paragraphs whose edit may have changed the meaning (a sentence
+                # left out, a name changed) are reviewed together in one short request; the
+                # group review above already covers them when it runs.
+                doubts = {p.pid: why for p, b in zip(parts, bodies) if (why := doubt_reason(p.text, b, guard_names))}
+                if doubts:
+                    parts, bodies = review_doubts(parts, bodies, doubts)
+                    if not parts:
+                        publish()
+                        return
+                    original = strip_marks('\n'.join(p.text for p in parts))
+                    rewritten = '\n'.join(bodies)
             if reason and stop():
                 # A suspect edit is never kept unreviewed: left unfinished, it is edited
                 # again when the same TXT is resumed.
@@ -1344,6 +1417,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         if remaining:
             recover(remaining)
         save()
+        account(group)
+        publish()
         progress(len(state['completed']),len(paragraphs),len(state['issues']))
     if stop():
         log(_stop_line(state, paragraphs, elapsed()))
