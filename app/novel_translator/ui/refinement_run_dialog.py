@@ -782,7 +782,7 @@ class RefinementRunDialog(QDialog):
         if self._base is None and message.startswith('윤문 요청'):
             # The estimate counts from the first editing request: paragraphs finished in an
             # earlier run (resume) and the one-off analysis do not distort the pace.
-            self._base=(time.monotonic(), self._counts[0])
+            self._base=(time.monotonic(), self._counts[0], float((self._stats or {}).get('work_done') or 0))
         self._tick()
 
     @staticmethod
@@ -797,10 +797,9 @@ class RefinementRunDialog(QDialog):
             # 원문 보존 is on the 결과 line above (v2.6.2), once.
             parts.append(f'교정 {done:,}/{total:,} 문단')
         parts.append(f'경과 {self._clock(elapsed)}')
-        if self._base and total:
-            t0,d0=self._base; ran=now-t0; did=done-d0
-            if did>=max(1,total*0.02) and ran>=15 and done<total:
-                parts.append(f'남은 예상 약 {self._clock(ran/did*(total-done))}')
+        _,left=self._pace()
+        if left is not None:
+            parts.append(f'남은 예상 약 {self._clock(left)}')
         return ' · '.join(parts)
 
     def _log_line(self, line):
@@ -808,14 +807,25 @@ class RefinementRunDialog(QDialog):
         self.log_view.appendPlainText(f'[{time.strftime("%H:%M:%S")}] • {line}')
 
     def _pace(self):
-        """(paragraphs per minute, seconds left) at the current pace, or (None, None) too early."""
+        """(paragraphs per minute, seconds left) at the current pace, or (None, None) too early.
+
+        The time left follows the work left — the letters of the paragraphs still to edit plus
+        a share for each request (v2.7.2) — not the number of paragraphs: a book that opens
+        with short dialogue lines went through many paragraphs a minute at first, and the
+        estimate stayed about the same for hours while the long paragraphs came."""
         done,total,_=self._counts
         if not (self._base and total):
             return None, None
-        t0,d0=self._base; ran=time.monotonic()-t0; did=done-d0
-        if did>=max(1,total*0.02) and ran>=15 and done<total:
-            return did/ran*60, ran/did*(total-done)
-        return None, None
+        t0,d0=self._base[:2]; ran=time.monotonic()-t0; did=done-d0
+        if did<max(1,total*0.02) or ran<15 or done>=total:
+            return None, None
+        st=self._stats or {}
+        work_total=float(st.get('work_total') or 0); work_done=float(st.get('work_done') or 0)
+        w0=self._base[2] if len(self._base)>2 else 0.0
+        if work_total>0 and work_done>w0:
+            left=max(0.0, work_total-work_done)
+            return did/ran*60, ran/(work_done-w0)*left
+        return did/ran*60, ran/did*(total-done)
 
     def _stats_text(self) -> str:
         st=self._stats or {}

@@ -4060,8 +4060,11 @@ class MainWindow(QMainWindow):
             pass        # the window is gone
 
     def _run_refinement_window(self, dlg):
-        """Every 재정비 window opened from here: while it runs it holds the PC itself."""
+        """Every 재정비 window opened from here: while it runs it holds the PC itself. The weekly
+        translation-record check waits too (v2.7.2: it could start in the middle of a refinement,
+        which _job_busy() does not count); one already running is stopped and runs at a later start."""
         self._refining=True
+        self._stop_db_check()
         try:
             return dlg.exec()
         finally:
@@ -5391,7 +5394,7 @@ class MainWindow(QMainWindow):
     def _db_damage_tick(self):
         if not damage_noticed(DATA_DIR/'translations.db'):
             return
-        if self._job_busy() or MainWindow._db_repairing:
+        if self._job_busy() or getattr(self,'_refining',False) or MainWindow._db_repairing:
             return
         t=getattr(self,'_db_check_thread',None)
         if t is not None and t.isRunning():
@@ -5449,7 +5452,7 @@ class MainWindow(QMainWindow):
             last=0.0
         if time.time()-last < self.DB_CHECK_DAYS*86400:
             return
-        if self._job_busy():
+        if self._job_busy() or getattr(self,'_refining',False):
             QTimer.singleShot(10*60*1000,self.start_background_db_check)   # later, when idle
             return
         t=getattr(self,'_db_check_thread',None)

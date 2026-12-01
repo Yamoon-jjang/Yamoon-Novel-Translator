@@ -260,3 +260,32 @@ def test_environment_check_reports_the_db(qt_app, sandbox, monkeypatch):
 def test_program_start_schedules_the_background_check():
     src = (Path(ui.__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8')
     assert 'w.start_background_db_check' in src
+
+
+def test_weekly_check_and_repair_wait_while_a_refinement_runs(qt_app, sandbox, monkeypatch):
+    """v2.7.2: a refinement is no translation job (_job_busy), but the weekly full check and
+    the repair must not start in the middle of one either."""
+    root, cfg = sandbox
+    data = root / 'data'; data.mkdir(exist_ok=True)
+    path = data / 'translations.db'
+    _fill(path)
+    w = _window(monkeypatch)
+    try:
+        app_cfg = json.loads((cfg / 'app.json').read_text(encoding='utf-8'))
+        app_cfg['db_checked_at'] = 0
+        (cfg / 'app.json').write_text(json.dumps(app_cfg), encoding='utf-8')
+        repaired = []
+        monkeypatch.setattr(w, '_repair_translation_db', lambda: repaired.append(1))
+        st.note_damage(path, 'database disk image is malformed')
+
+        class Dlg:
+            def exec(self):
+                w.start_background_db_check()
+                w._db_damage_tick()
+                return 0
+        w._run_refinement_window(Dlg())
+        assert getattr(w, '_db_check_thread', None) is None and not repaired
+        w._db_damage_tick()                       # the window has closed: now it may
+        assert repaired
+    finally:
+        st.clear_damage_notice(path); w._stop_db_check(); w.close()

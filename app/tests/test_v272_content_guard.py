@@ -1,0 +1,194 @@
+"""v2.7.2: a single edited paragraph that changed the book is no longer kept.
+
+Faithful edits (sentences merged, split, reordered, condensed; speech tags moved; pronouns
+dropped or named) are never held, and no request is added for them beyond the review of a
+few doubtful ones. Damaged edits — an unrelated passage, a neighbour copied in, a sentence
+made up, a number changed — are held at once; a sentence left out or a name changed is
+reviewed and held when the review finds the meaning changed."""
+import re
+from novel_translator.chunking import split_paragraphs
+from novel_translator.providers.base import TranslationResponse
+from novel_translator.refinement_content import hold_reason, doubt_reason, numbers
+from novel_translator.refinement_links import record_translation
+from novel_translator.refinement_runtime import guard_paragraphs, model_reply_to_text, run_refinement
+from refine_shift_corpus import PAIRS
+from refine_guard_corpus import FAITHFUL, DAMAGED
+
+NAMES = ['수잔나', '에디', '롤랜드', '제이크', '린위', '쑤칭', '자오민', '한둥', '저우윈', '시즈코']
+
+
+def test_faithful_edits_are_never_held_and_rarely_reviewed():
+    pairs = PAIRS + FAITHFUL
+    sources = [a for a, _ in pairs]
+    reviewed = 0
+    for i, (a, b) in enumerate(pairs):
+        others = [sources[j] for j in range(max(0, i - 6), min(len(sources), i + 7)) if j != i]
+        assert hold_reason(a, b, others) == '', (a, b)
+        reviewed += bool(doubt_reason(a, b, NAMES))
+    assert reviewed * 100 <= len(pairs) * 6          # measured 4 of 105
+
+
+def test_damaged_edits_are_held_or_reviewed():
+    for original, damaged, kind in DAMAGED:
+        held, doubt = hold_reason(original, damaged), doubt_reason(original, damaged, NAMES)
+        if kind in ('unrelated', 'add', 'number'):
+            assert held, kind
+        else:
+            assert doubt, kind
+
+
+def test_numbers_only_counted_numbers():
+    assert numbers('세 번 들려왔다') == {3} == numbers('3번')
+    assert numbers('다섯 차례나') == {5}
+    for text in ('그때 문이 열리더니', '네 개구리', '열두 살', '두어 시간', '세 살배기'):
+        assert numbers(text) == set(), text
+    assert numbers('1,000원') == {1000}
+    assert hold_reason('그는 세 번 웃었다.', '그는 세 차례 웃었다.') == ''
+    assert hold_reason('그는 3명을 보았다.', '그는 세 명을 보았다.') == ''
+
+
+def _two_lines():
+    return split_paragraphs('잠긴 문을 등지고 있을 때 이만한 무기도 없으리라.\n'
+                            '그녀는 손에 쥐어지는 묵직한 무게감이 마음에 들었다.')
+
+
+def test_two_lines_mixed_by_the_model_are_held():
+    ps = _two_lines()
+    a, b = ps[0].text, ps[1].text
+    edited_b = '그녀는 손에 느껴지는 묵직한 무게감이 마음에 들었다.'
+
+    def guard(x, y):
+        reply = f'<P{ps[0].pid:06d}>\n{x}\n<P{ps[1].pid:06d}>\n{y}'
+        return guard_paragraphs(ps, model_reply_to_text(reply, ps), ps)
+    assert guard(a, edited_b) == {}                              # each line edited on its own
+    assert set(guard(a + ' ' + edited_b, edited_b)) == {ps[0].pid}  # second line also in the first
+    assert set(guard(a, a)) == {ps[1].pid}                       # the first line copied into the second
+
+
+PARAS = [
+    '롤랜드는 천천히 고개를 들어 사막 저편을 바라보았다. 바람이 거세게 불어 모래가 얼굴을 때렸다. 그는 총을 허리에 찬 채 다시 걷기 시작했다.',
+    '"어디로 가는 거야?" 에디가 물었다.',
+    '"서쪽으로. 탑이 있는 곳으로 간다." 롤랜드가 대답했다.',
+    '수잔나는 휠체어에 앉아 두 사람을 번갈아 보았다. 그녀의 눈에는 걱정이 가득했다. 하지만 아무 말도 하지 않았다.',
+    '그날 밤 그들은 작은 모닥불 곁에서 잠이 들었다. 별이 유난히 밝았고, 멀리서 늑대 울음소리가 세 번 들려왔다.',
+    '"내일은 일찍 떠나야 해요." 수잔나가 조용히 말했다.',
+    '제이크는 고개를 끄덕이며 배낭을 정리했다. 안에는 빵 두 조각과 물병 하나가 들어 있었다.',
+    '아침이 밝자 그들은 다시 길을 나섰다. 길은 끝없이 이어져 있었다.',
+]
+
+
+class Model:
+    """Edits every paragraph faithfully except paragraph `bad` (1-based), damaged by `damage`;
+    answers the continuity review with `review`."""
+    name = 'local'
+
+    def __init__(self, damage=None, bad=4, review='SAME'):
+        self.damage, self.bad, self.review = damage, bad, review
+        self.edits = self.reviews = 0
+
+    def translate(self, req, key):
+        if '수정문:' in req.user_prompt:
+            self.reviews += 1
+            return TranslationResponse(self.review)
+        hits = list(re.finditer(r'(?m)^<P(\d{6})>\n([^\n]*)', req.user_prompt))
+        if not hits:
+            return TranslationResponse('')
+        self.edits += 1
+        out = []
+        for m in hits:
+            pid, text = int(m.group(1)), m.group(2).replace('바라보았다', '내다보았다')
+            if pid == self.bad and self.damage:
+                text = self.damage(text)
+            out.append(f'<P{pid:06d}>\n{text}')
+        return TranslationResponse('\n\n'.join(out))
+
+
+def _run(tmp_path, model, names=False):
+    src = tmp_path / 'book.ko.txt'
+    text = '\n\n'.join(PARAS)
+    src.write_text(text, encoding='utf-8')
+    links = tmp_path / 'links'
+    if names:
+        record_translation(src, text, [], {'a': '수잔나', 'b': '에디', 'c': '롤랜드', 'd': '제이크'}, root=links)
+    out = tmp_path / 'book.ko.refined.txt'
+    result = run_refinement(src, out, model, 'm', 'local', checkpoint_dir=tmp_path / 'cache',
+                            links_root=links, punct=True)
+    return result, out.read_text(encoding='utf-8-sig').split('\n\n')
+
+
+def test_faithful_run_adds_no_request_and_keeps_every_edit(tmp_path):
+    m = Model()
+    result, out = _run(tmp_path, m)
+    assert result['issues'] == 0 and m.reviews == 0 and m.edits == 1
+    assert '사막 저편을 내다보았다' in out[0]
+
+
+def test_unrelated_neighbour_added_number_held_without_a_request(tmp_path):
+    damages = {
+        'unrelated': lambda t: '거대한 용이 하늘을 날아 성으로 향했다. 왕은 군대를 모아 전쟁을 준비했다. 백성들은 두려움에 떨었다.',
+        'neighbour': lambda t: PARAS[4],
+        'added': lambda t: t + ' 그녀는 문득 어린 시절의 고향 집을 떠올렸다.',
+    }
+    for kind, damage in damages.items():
+        d = tmp_path / kind; d.mkdir()
+        m = Model(damage)
+        result, out = _run(d, m)
+        assert out[3] == PARAS[3], kind
+        assert result['issues'] == 1 and m.reviews == 0, kind
+        assert '사막 저편을 내다보았다' in out[0]        # the other edits are kept
+    d = tmp_path / 'number'; d.mkdir()
+    m = Model(lambda t: t.replace('세 번', '다섯 번'), bad=5)
+    result, out = _run(d, m)
+    assert out[4] == PARAS[4] and result['issues'] == 1 and m.reviews == 0
+
+
+def test_dropped_sentence_and_changed_name_follow_the_review(tmp_path):
+    drop = lambda t: t.replace(' 하지만 아무 말도 하지 않았다.', '')
+    swap = lambda t: t.replace('수잔나', '에디')
+    for kind, damage, names in (('drop', drop, False), ('name', swap, True)):
+        for review, kept in (('CHANGED', False), ('SAME', True)):
+            d = tmp_path / f'{kind}-{review}'; d.mkdir()
+            m = Model(damage, review=review)
+            result, out = _run(d, m, names)
+            assert m.reviews == 1 and m.edits == 1, (kind, review)       # one short review, no re-ask
+            assert (out[3] != PARAS[3]) == kept, (kind, review)
+            assert result['issues'] == (0 if kept else 1)
+            assert '사막 저편을 내다보았다' in out[0]
+
+
+def test_review_failure_keeps_the_original(tmp_path):
+    from novel_translator.providers.base import ProviderError, ErrorKind
+
+    class Down(Model):
+        def translate(self, req, key):
+            if '수정문:' in req.user_prompt:
+                raise ProviderError(ErrorKind.TRANSIENT, 'server busy')
+            return super().translate(req, key)
+    m = Down(lambda t: t.replace(' 하지만 아무 말도 하지 않았다.', ''))
+    result, out = _run(tmp_path, m)
+    assert out[3] == PARAS[3] and result['issues'] == 1
+
+
+# --- remaining time of 한국어 소설 재정비 (v2.7.2) ----------------------------------------
+def test_run_reports_work_done_up_to_the_total(tmp_path):
+    seen = []
+    src = tmp_path / 'b.ko.txt'
+    src.write_text('\n\n'.join(PARAS * 6), encoding='utf-8')
+    run_refinement(src, tmp_path / 'o.txt', Model(), 'm', 'local', checkpoint_dir=tmp_path / 'c',
+                   links_root=tmp_path / 'l', max_items=8, on_stats=lambda d: seen.append(dict(d)))
+    done = [d['work_done'] for d in seen]
+    assert done == sorted(done) and done[-1] == seen[-1]['work_total'] > 0
+
+
+def test_time_left_follows_the_work_not_the_paragraph_count(monkeypatch):
+    from types import SimpleNamespace
+    from novel_translator.ui import refinement_run_dialog as dlg
+    now = [1000.0]
+    monkeypatch.setattr(dlg.time, 'monotonic', lambda: now[0])
+    # 25 minutes in: a third of the paragraphs (short dialogue) but a tenth of the work done.
+    me = SimpleNamespace(_counts=(3000, 9000, 0), _base=(now[0] - 1500, 0, 0.0),
+                         _stats={'work_total': 100000.0, 'work_done': 10000.0})
+    per_min, left = dlg.RefinementRunDialog._pace(me)
+    assert per_min == 120 and abs(left - 1500 * 9) < 1            # 225 minutes, not 50
+    me._stats = {}                                                  # a worker without work counts
+    assert abs(dlg.RefinementRunDialog._pace(me)[1] - 3000) < 1
