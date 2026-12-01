@@ -7,6 +7,10 @@ space Korean needs after a sentence or clause mark (Chinese and Japanese text ha
 no spaces). Quotation marks follow the chosen style. A dash right inside a quotation
 mark ("사실은――", "――저기"), a dash that opens a new sentence inside the same speech
 ("무슨 일입니까. ――자,") and a Japanese middle-dot ellipsis (・・・) become "……" (v2.6.6).
+Commas copied from English dialogue punctuation become Korean marks (v2.7.1): a line of
+speech that ends in a comma ("예," 그가 말했다. -> "예." 그가 말했다.), a comma right after a
+dash (조카딸이리라—, 처음엔 -> 조카딸이리라— 처음엔) and a thought or speech followed by its
+speaker (마침내 자유다, 그는 생각했다. -> 마침내 자유다. 그는 생각했다.).
 
 Applied when the result file is written and to the live 번역 결과 (진행 중) view, so both
 show the same text: it never changes the translation request or the job identity, and books translated earlier are cleaned the next
@@ -121,6 +125,33 @@ def _speech_dashes(s: str) -> str:
     return ''.join(out)
 
 
+# English dialogue punctuation copied into Korean (v2.7.1). Each rule needs Korean right
+# before the comma, so untranslated source text and numbers (1,000) are never touched.
+# - a line of speech closed with a comma: "예," 그가 말했다. -> "예." 그가 말했다.
+#   (the comma sits right against the closing mark, and a space or the line end follows it)
+_SPEECH_END_COMMA = re.compile('(?<=[가-힣)\\]]),(["\'”’」』])(?=\\s|$)')
+#   After an ellipsis or a wave the comma is simply dropped: "그건……," -> "그건……"
+_SPEECH_END_TRAIL_COMMA = re.compile('(?<=[가-힣…~][…~]),(?=["\'”’」』](?:\\s|$))')
+# - a comma right after a dash: 조카딸이리라—, 처음엔 -> 조카딸이리라— 처음엔
+_DASH_COMMA = re.compile('(?<=[가-힣])([' + _DASHES + ']+),')
+# - a finished thought or speech, then its speaker: 마침내 자유다, 그는 생각했다.
+#   Only when the words before the comma end a sentence (다 지 야 요 군 네 까 래 걸 죠 든 오)
+#   and the sentence is nothing but "<one word>은/는/이/가 <말했다 · 생각했다 …>.", so
+#   "말을 멈추자, 건슬링어가 물었다." and "않았으나, 수잔나는 대답했다." keep their comma.
+_SPEAKER_COMMA = re.compile(
+    r'(?<=[다지야요군네까래걸죠든오]), (?=[가-힣]{1,12}(?:은|는|이|가) '
+    r'(?:말했|생각했|물었|대답했|중얼거렸|외쳤|속삭였|소리쳤|덧붙였)[가-힣]*\.(?:\s|$|["\'”’」』]))')
+
+
+def _english_commas(s: str) -> str:
+    if ',' not in s:
+        return s
+    s = _SPEECH_END_COMMA.sub(r'.\1', s)
+    s = _SPEECH_END_TRAIL_COMMA.sub('', s)
+    s = _DASH_COMMA.sub(r'\1', s)
+    return _SPEAKER_COMMA.sub('. ', s)
+
+
 def korean_punctuation(text: str, quote_style: str = 'straight') -> str:
     if not should_clean(text):
         return text
@@ -136,6 +167,7 @@ def korean_punctuation(text: str, quote_style: str = 'straight') -> str:
         body = _ELONGATION.sub(lambda m: '~' * min(3, len(m.group(0))), body)   # 안 돼ー! / 안 돼一! -> 안 돼~!
         body = _quotes(body, quote_style)
         body = _speech_dashes(body)
+        body = _english_commas(body)
         body = re.sub(r'(?<=\S) {2,}(?=\S)', ' ', body)
         lines.append(indent + body)
     return '\n'.join(lines)
