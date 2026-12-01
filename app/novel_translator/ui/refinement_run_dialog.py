@@ -159,9 +159,11 @@ class RefinementWorker(QThread):
     logged = Signal(str)       # a line of the run log (작업 기록)
 
     def __init__(self, source: Path, output: Path, provider_name: str, model: str,
-                 api_key: str, options: dict, parent=None, analysis=None, update_existing=False):
+                 api_key: str, options: dict, parent=None, analysis=None, update_existing=False,
+                 fresh=False):
         super().__init__(parent)
         self.update_existing=bool(update_existing)
+        self.fresh=bool(fresh)
         self.source=source; self.output=output; self.provider_name=provider_name
         self.model=model; self.api_key=api_key; self.options=options
         self._stop=False
@@ -181,7 +183,7 @@ class RefinementWorker(QThread):
             punct,quotes=_result_style()
             result=run_refinement(self.source,self.output,provider,self.model,self.api_key,
                                   stop=lambda: self._stop, analysis_engine=analysis,
-                                  update_existing=self.update_existing,
+                                  update_existing=self.update_existing, fresh=self.fresh,
                                   punct=punct, quote_style=quotes,
                                   on_edited=lambda rows: self.edited.emit(rows),
                                   on_stats=lambda d: self.stats.emit(d),
@@ -638,21 +640,36 @@ class RefinementRunDialog(QDialog):
         edit=self._editing_route
         analysis=self._analysis_route
         update_existing=False
+        fresh=False          # [처음부터 다시] (v2.7.3): the earlier run's edits are not used
         if self.output.exists():
             retry=retry_status(self.source,self.output,edit[0],edit[1])
             if not retry:
                 if auto: return self._auto_abort(f'같은 이름의 재정비 결과 파일이 이미 있어 덮어쓰지 않습니다.\n{self.output}')
-                QMessageBox.warning(self,'결과 파일 존재','같은 이름의 결과 파일이 이미 있습니다. 원본과 이전 결과를 보호하기 위해 덮어쓰지 않습니다. 기존 결과의 이름을 변경한 뒤 다시 시작하세요.');return
-            if auto:
-                answer=QMessageBox.Yes      # only the preserved paragraphs; nothing done is lost
+                choice=self._ask_choice('결과 파일 존재',
+                    f'이 TXT의 재정비 결과가 이미 있습니다.\n{self.output}\n\n'
+                    '처음부터 다시 다듬을까요? 기존 결과 파일은 지우지 않고 이름을 바꿔 보관합니다.',
+                    [('처음부터 다시','fresh'),('취소',None)], None)
+                if choice!='fresh' or not self._confirm_fresh():
+                    return
+                fresh=True
+            elif auto:
                 self._log_line(f'이전 재정비 결과가 있어 원문으로 보존한 문단 {retry}개만 다시 시도합니다')
+                update_existing=True      # only the preserved paragraphs; nothing done is lost
             else:
-                answer=QMessageBox.question(self,'보존한 문단만 다시 시도',
-                    f'이 TXT의 이전 재정비 결과가 있습니다.\n그때 교정하지 못하고 원문으로 보존한 문단 {retry}개만 다시 시도해, '
-                    f'같은 결과 파일을 갱신할까요?\n\n이미 다듬은 문단은 그대로 두고 다시 요청하지 않습니다.\n{self.output}')
-            if answer!=QMessageBox.Yes:
-                return
-            update_existing=True
+                choice=self._ask_choice('이전 재정비 결과',
+                    f'이 TXT의 이전 재정비 결과가 있습니다.\n{self.output}\n\n'
+                    f'[보존한 문단만 다시 시도] 그때 교정하지 못하고 원문으로 보존한 문단 {retry}개만 다시 다듬어 같은 결과 파일을 갱신합니다. '
+                    '이미 다듬은 문단은 그대로 둡니다.\n'
+                    '[처음부터 다시] 모든 문단을 처음부터 다시 다듬습니다. 기존 결과 파일은 이름을 바꿔 보관합니다.',
+                    [('보존한 문단만 다시 시도','retry'),('처음부터 다시','fresh'),('취소',None)], 'retry')
+                if choice is None:
+                    return
+                if choice=='fresh':
+                    if not self._confirm_fresh():
+                        return
+                    fresh=True
+                else:
+                    update_existing=True
         else:
             # An unfinished earlier run that this editing model cannot continue: ask first,
             # never start over silently (its finished paragraphs would be set aside).
@@ -670,11 +687,33 @@ class RefinementRunDialog(QDialog):
                     QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
                 if answer!=QMessageBox.Yes:
                     return
-        if not update_existing and not auto and not self._confirm_long_run(edit[1]):
+                fresh=True
+            elif not auto:
+                # v2.7.3: an unfinished run this model continues — resume (the default) or
+                # start over. Before, the same TXT always resumed.
+                try:
+                    before=int(estimate_run(self.source, edit[0], edit[1]).get('done') or 0)
+                except Exception:
+                    before=0
+                if before:
+                    choice=self._ask_choice('이전 진행',
+                        f'이 TXT는 이전에 {before:,}문단까지 다듬다가 중지했습니다.\n\n'
+                        '[이어서] 다듬은 문단은 그대로 두고 남은 문단부터 이어서 합니다.\n'
+                        '[처음부터 다시] 이전 진행을 쓰지 않고 모든 문단을 처음부터 다시 다듬습니다.',
+                        [('이어서','resume'),('처음부터 다시','fresh'),('취소',None)], 'resume')
+                    if choice is None:
+                        return
+                    if choice=='fresh':
+                        if not self._confirm_fresh(before):
+                            return
+                        fresh=True
+        if fresh and not self._set_aside_result():
+            return
+        if not update_existing and not auto and not self._confirm_long_run(edit[1], fresh):
             return
         # The worker receives the provider's options dict, not this dialog.
         self.worker=RefinementWorker(self.source,self.output,*edit[:3],edit[3],analysis=analysis,
-                                     update_existing=update_existing)
+                                     update_existing=update_existing,fresh=fresh)
         self.worker.progressed.connect(self._progress)
         # The live view, counts and log are optional for the run (a worker without them still runs).
         for name,slot in (('edited',self._edited),('stats',self._stats_changed),('logged',self._log_line)):
@@ -716,7 +755,54 @@ class RefinementRunDialog(QDialog):
                                            'profile':getattr(getattr(getattr(host,'pm',None),'active',None),'id',None)})
         self.worker.start()
 
-    def _confirm_long_run(self, model) -> bool:
+    def _ask_choice(self, title, text, choices, default):
+        """A question with named buttons [(label, value)]; Esc or closing the box is 취소 (None)."""
+        box=QMessageBox(QMessageBox.Question,title,text,QMessageBox.NoButton,self)
+        buttons={}
+        for label,value in choices:
+            role=QMessageBox.RejectRole if value is None else QMessageBox.AcceptRole
+            b=box.addButton(label,role); buttons[b]=value
+            if value==default:
+                box.setDefaultButton(b)
+            if value is None:
+                box.setEscapeButton(b)
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _confirm_fresh(self, done: int = 0) -> bool:
+        """Second question before [처음부터 다시] — 아니요 by default, so Enter never throws
+        away an earlier run by mistake."""
+        what=f'이전에 다듬은 {done:,}문단을 쓰지 않고' if done else '이전 재정비 진행을 쓰지 않고'
+        box=QMessageBox(QMessageBox.Warning,'처음부터 다시',
+            f'{what} 모든 문단을 처음부터 다시 다듬습니다.\n'
+            '번역 기록의 인물 말투표 · 이름 같은 기준표는 그대로 씁니다.\n'
+            '기존 결과 파일이 있으면 지우지 않고 이름을 바꿔 보관합니다.\n\n진행할까요?',
+            QMessageBox.Yes|QMessageBox.No,self)
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec()==QMessageBox.Yes
+
+    def _set_aside_result(self) -> bool:
+        """Before a run that starts over (v2.7.3): the earlier result and its review file keep
+        their contents under a dated name (book.ko.refined.이전-20261201-1720.txt), never
+        overwritten. The run log keeps its own previous file (.log.이전.txt)."""
+        stamp=time.strftime('%Y%m%d-%H%M%S')
+        moves=[]
+        for path in (self.output, self.output.with_name(self.output.name+'.review.txt')):
+            if path.exists():
+                stem,dot,ext=path.name.rpartition('.')
+                moves.append((path, path.with_name(f'{stem}.이전-{stamp}.{ext}' if dot else f'{path.name}.이전-{stamp}')))
+        try:
+            for old,new in moves:
+                old.replace(new)
+        except OSError as exc:
+            QMessageBox.warning(self,'기존 결과 보관 실패',
+                f'기존 결과 파일의 이름을 바꾸지 못했습니다. 다른 프로그램에서 열려 있는지 확인하세요.\n{exc}')
+            return False
+        for old,new in moves:
+            self._log_line(f'기존 결과 보관 · {old.name} → {new.name}')
+        return True
+
+    def _confirm_long_run(self, model, fresh: bool = False) -> bool:
         """Before a long run (LONG_RUN_REQUESTS editing requests or more): how much it asks of
         the local LLM, so a book of days is never started by surprise. Shorter runs start at once."""
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -726,6 +812,8 @@ class RefinementRunDialog(QDialog):
             return True       # the run itself reports a file it cannot read
         finally:
             QApplication.restoreOverrideCursor()
+        if fresh:            # [처음부터 다시]: nothing is skipped
+            est=dict(est, done=0, requests_left=est.get('requests'))
         left=int(est.get('requests_left') or 0)
         if left < LONG_RUN_REQUESTS:
             return True

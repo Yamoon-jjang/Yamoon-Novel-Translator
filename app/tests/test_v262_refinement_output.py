@@ -311,7 +311,8 @@ def test_long_run_notice_no_cancels_and_retry_skips_it(qt_app, cfg_dir, monkeypa
     d.output.write_text('결과', encoding='utf-8')
     monkeypatch.setattr(rd, 'retry_status', lambda *a, **k: 3)
     asked.clear()
-    monkeypatch.setattr(rd.QMessageBox, 'question', staticmethod(lambda *a, **k: rd.QMessageBox.Yes), raising=False)
+    # v2.7.3: [보존한 문단만 다시 시도] / [처음부터 다시] / [취소] — the first one here.
+    d._ask_choice = lambda title, text, choices, default: 'retry'
     with pytest.raises(SystemExit):
         d._start()
     assert '오래 걸리는 재정비' not in asked and started and started[-1].get('update_existing') is True

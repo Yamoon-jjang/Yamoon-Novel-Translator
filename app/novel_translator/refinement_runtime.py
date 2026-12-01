@@ -976,7 +976,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                    analysis_engine=None, event=lambda message: None,
                    links_root: Path | None = None, update_existing: bool = False,
                    punct: bool | None = None, quote_style: str = 'straight',
-                   on_edited=None, on_stats=None, log_path=None, on_log=None):
+                   on_edited=None, on_stats=None, log_path=None, on_log=None,
+                   fresh=False):
     """Save each accepted group durably; invalid answers preserve original text.
 
     Source and any pre-existing output remain untouched until a complete pass.
@@ -989,6 +990,9 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     running counts the window shows (request i of n, replies, retries, reviews, changed and
     identical paragraphs) and `log_path` receives every event worth keeping, timestamped
     (run_log_path(output) from the window; None keeps no log file).
+    `fresh` (v2.7.3, [처음부터 다시]): the edits of an earlier run on this text are not used —
+    every paragraph is edited again — while its reference table (sample analysis) is kept.
+    The window moves an earlier result out of the way first.
     """
     started = time.monotonic()
     source, output = Path(source), Path(output)
@@ -1028,17 +1032,18 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         except Exception:
             old = {}
         if old.get('schema') == 1 and old.get('identity') in (identity, legacy_identity):
-            by_pid = {str(p.pid): p.text for p in paragraphs}
-            state['completed'] = {str(k):v for k,v in old.get('completed',{}).items()
-                                  if isinstance(v,str) and v.strip() and not is_refusal_notice(v, by_pid.get(str(k),''))}
-            state['issues'] = {str(k):str(v) for k,v in old.get('issues',{}).items()}
             state['guidance']=_clip_lines(str(old.get('guidance') or ''), GUIDANCE_MAX)
             state['guidance_done']=bool(old.get('guidance_done'))
             state['guidance_source']=str(old.get('guidance_source') or ('analysis' if state['guidance'] else 'none'))
-            # Time already spent on this book in earlier runs (stopped and resumed).
-            state['elapsed']=float(old.get('elapsed') or 0.0)
-            if old.get('finished'):
-                state['output_sha']=str(old.get('output_sha') or '')
+            if not fresh:
+                by_pid = {str(p.pid): p.text for p in paragraphs}
+                state['completed'] = {str(k):v for k,v in old.get('completed',{}).items()
+                                      if isinstance(v,str) and v.strip() and not is_refusal_notice(v, by_pid.get(str(k),''))}
+                state['issues'] = {str(k):str(v) for k,v in old.get('issues',{}).items()}
+                # Time already spent on this book in earlier runs (stopped and resumed).
+                state['elapsed']=float(old.get('elapsed') or 0.0)
+                if old.get('finished'):
+                    state['output_sha']=str(old.get('output_sha') or '')
         else:
             old = {}
     state['para'] = _para_keys(paragraphs)
@@ -1049,7 +1054,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 and state['output_sha'] == _file_sha(output)):
             raise FileExistsError('이미 같은 이름의 결과가 있습니다. 다른 출력 파일명을 선택하세요.')
     carried = 0
-    if not old:
+    if not old and not fresh:
         try:
             carried = _carry_from_edited(source, paragraphs, state, provider_name, model,
                                          (max_chars, max_items), checkpoint_dir, cp)
