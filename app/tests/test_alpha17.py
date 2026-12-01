@@ -536,6 +536,7 @@ def test_manual_mentions_only_buttons_that_exist(qt_app,sandbox,monkeypatch):
         have|={'이어서 번역','처음부터 다시 번역'}   # buttons of the "이전 번역 이어 쓰기" question (v2.5.2, checked in test_v252)
         have|={'오래 안 쓴 항목 고르기'}   # button of the 공용 용어집 window (v2.6.3, clicked in test_v263_common_last_use)
         have|={'열기','열지 않음'}   # buttons of the "이전 작업 이어 하기" question (v2.6.8, clicked in test_v268_resume_work)
+        have|={'이어서','처음부터 다시','보존한 문단만 다시 시도'}   # buttons of the 재정비 start question (v2.7.3, checked in test_v273_refine_restart)
         from novel_translator.ui.name_collision_dialog import NameCollisionDialog
         c=NameCollisionDialog([('스잔',['Susan','Suzanne'])],{},set(),parent=w)
         have|={b.text() for b in c.findChildren(QPushButton)}; c.close()   # 한글 이름 겹침 확인 (v2.5.2 보완)
