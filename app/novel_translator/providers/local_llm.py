@@ -124,7 +124,20 @@ class LocalLLMProvider(TranslationProvider):
         err = data.get('error') if isinstance(data, dict) else None
         return str((err.get('message') if isinstance(err, dict) else err) or r.text[:500] or f'HTTP {r.status_code}')
 
+    # The server itself stopped a reply that kept repeating ("prediction aborted, token repeat
+    # limit reached" — Ollama's runner). That is the model looping, not a server fault: it goes
+    # the way of the app's own loop check (asked once more with repetition held back, then a
+    # smaller excerpt), never the wait-and-retry of a busy server (v2.7.2).
+    _SERVER_LOOP = ('repeat limit', 'token repeat', 'repetition limit', 'repeated token')
+
+    @classmethod
+    def _server_loop(cls, msg: str):
+        low = (msg or '').lower()
+        if any(w in low for w in cls._SERVER_LOOP):
+            raise ProviderError(ErrorKind.FORMAT, f'로컬 LLM {LOOP_MARK} · 서버가 반복을 감지해 중단함 ({msg[:80]})')
+
     def _raise_status(self, r, msg: str):
+        self._server_loop(msg)
         low = msg.lower()
         if r.status_code == 404 or 'not found' in low:
             # Wrong model name or endpoint: repeats on every request.
@@ -413,6 +426,7 @@ class LocalLLMProvider(TranslationProvider):
             self._raise_status(r, self._error_text(r, data))
         if isinstance(data, dict) and data.get('error'):
             msg = str(data.get('error'))
+            self._server_loop(msg)
             if 'not found' in msg.lower():
                 raise ProviderError(ErrorKind.FATAL, f'로컬 LLM 모델/주소를 찾을 수 없습니다: {msg}')
             # Anything else inside a started answer (out of GPU memory, server restart …)
