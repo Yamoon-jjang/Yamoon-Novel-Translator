@@ -186,9 +186,65 @@ def test_time_left_follows_the_work_not_the_paragraph_count(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(dlg.time, 'monotonic', lambda: now[0])
     # 25 minutes in: a third of the paragraphs (short dialogue) but a tenth of the work done.
-    me = SimpleNamespace(_counts=(3000, 9000, 0), _base=(now[0] - 1500, 0, 0.0),
-                         _stats={'work_total': 100000.0, 'work_done': 10000.0})
+    me = SimpleNamespace(_counts=(3000, 9000, 0), _base=(now[0] - 1500, 0, 0.0, 0),
+                         _stats={'work_total': 100000.0, 'work_done': 10000.0, 'run_done': 3000})
     per_min, left = dlg.RefinementRunDialog._pace(me)
     assert per_min == 120 and abs(left - 1500 * 9) < 1            # 225 minutes, not 50
-    me._stats = {}                                                  # a worker without work counts
+    me._stats = {}; me._base = (now[0] - 1500, 0)                  # a worker without work counts
     assert abs(dlg.RefinementRunDialog._pace(me)[1] - 3000) < 1
+
+
+def test_resumed_run_counts_only_its_own_work(tmp_path, monkeypatch):
+    """A stopped run is resumed: most paragraphs were finished, a few held (원문 보존) inside
+    finished groups are asked again. The paragraphs finished before the stop are reported before
+    the first request and never counted as this run's work (the estimate said 14 minutes for a
+    book of hours: 2026-12-01)."""
+    from novel_translator.ui import refinement_run_dialog as dlg
+    from types import SimpleNamespace
+    src = tmp_path / 'b.ko.txt'
+    paras = PARAS * 10                                     # 80 paragraphs, 10 groups of 8
+    src.write_text('\n\n'.join(paras), encoding='utf-8')
+    held = {4, 13, 22, 31, 40}                             # one held paragraph in each of the first 5 groups
+
+    stop = [False]
+    unrelated = '거대한 용이 하늘을 날아 성으로 향했다. 왕은 군대를 모아 전쟁을 준비했다. 백성들은 두려움에 떨었다.'
+    m = Model()
+    plain = m.translate
+
+    def first_translate(req, key):
+        text = plain(req, key).text
+        for pid in held:                                   # those paragraphs come back unrelated: held
+            text = re.sub(rf'(<P{pid:06d}>\n)[^\n]*', lambda mm: mm.group(1) + unrelated, text)
+        if m.edits >= 6:                                   # stop once six groups are done
+            stop[0] = True
+        return TranslationResponse(text)
+    m.translate = first_translate
+    kw = dict(checkpoint_dir=tmp_path / 'c', links_root=tmp_path / 'l', max_items=8)
+    r1 = run_refinement(src, tmp_path / 'o.txt', m, 'm', 'local', stop=lambda: stop[0], **kw)
+    assert r1['status'] == 'stopped' and r1['issues'] == len(held)
+    done_before = r1['done']
+    assert 30 <= done_before < 80 - len(held)
+
+    events, stats, progress = [], [], []
+    m2 = Model()
+    run_refinement(src, tmp_path / 'o.txt', m2, 'm', 'local',
+                   on_stats=lambda d: (stats.append(dict(d)), events.append(('stats', dict(d)))),
+                   event=lambda msg: events.append(('event', msg)),
+                   progress=lambda a, b, c: events.append(('progress', a)), **kw)
+    first = next(i for i, e in enumerate(events) if e[0] == 'event' and str(e[1]).startswith('윤문 요청'))
+    before = [e for e in events[:first]]
+    assert ('progress', done_before) in before                     # earlier work shown up front
+    last_stats = [e[1] for e in before if e[0] == 'stats'][-1]
+    assert last_stats['work_done'] == 0 and last_stats['run_paragraphs'] == 80 - done_before
+    final = stats[-1]
+    assert final['run_done'] == 80 - done_before and final['work_done'] == final['work_total']
+    # The window's estimate, a third of the way into this run's own work: what is left of
+    # this run, not of the paragraphs finished before.
+    third = next(d for d in stats if d['work_done'] >= final['work_total'] / 3)
+    now = [5000.0]
+    monkeypatch.setattr(dlg.time, 'monotonic', lambda: now[0])
+    me = SimpleNamespace(_counts=(done_before + third['run_done'], 80, 0),
+                         _base=(now[0] - 600, done_before, 0.0, 0), _stats=third)
+    left = dlg.RefinementRunDialog._pace(me)[1]
+    assert abs(left - 600 / third['work_done'] * (third['work_total'] - third['work_done'])) < 1
+    assert left > 600                                              # about twice the time spent, not minutes

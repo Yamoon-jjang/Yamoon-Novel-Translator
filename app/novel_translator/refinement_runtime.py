@@ -1077,18 +1077,34 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
              'retries': 0, 'reviews': 0, 'reply_last': 0.0, 'reply_total': 0.0, 'replies': 0,
              'changed': 0, 'identical': 0,
              'run_changed': 0, 'run_identical': 0,
-             # Work for the remaining-time estimate (v2.7.2): letters of the paragraphs plus a
-             # share for each request, counted as each group is passed. Paragraph counts
-             # made a book whose first part is short dialogue lines look about to finish.
-             'work_total': sum(len(p.text) for p in paragraphs) + GROUP_WORK * len(groups),
-             'work_done': 0}
+             # Work left for the remaining-time estimate (v2.7.2): letters of the paragraphs this
+             # run still has to edit plus a share for each request they need, and how much of it
+             # is done. Only this run's work counts: a stopped run that is resumed has finished
+             # paragraphs inside the groups it asks again (held ones are tried again), and
+             # counting those made the estimate far too short. Paragraph counts made a book whose
+             # first part is short dialogue lines look about to finish.
+             'work_total': 0.0, 'work_done': 0.0, 'run_paragraphs': 0, 'run_done': 0}
     low_rate_warned = [False]
+    todo_ids = set()          # filled once the finished paragraphs are known (below)
+
+    def plan_work():
+        todo_ids.clear()
+        todo_ids.update(str(p.pid) for p in paragraphs if str(p.pid) not in state['completed'])
+        groups_left = sum(1 for g in groups if any(str(p.pid) in todo_ids for p in g))
+        stats['work_total'] = float(sum(len(p.text) for p in paragraphs if str(p.pid) in todo_ids)
+                                    + GROUP_WORK * groups_left)
+        stats['run_paragraphs'] = len(todo_ids)
 
     def account(group):
-        """Add the work of a group just passed: its paragraphs kept or held (원문 보존), and
-        the request share in the same proportion. Paragraphs left unfinished by a stop are not counted."""
-        done = [p for p in group if str(p.pid) in state['completed'] or str(p.pid) in state['issues']]
-        stats['work_done'] += sum(len(p.text) for p in done) + GROUP_WORK * len(done) / max(1, len(group))
+        """Add the work of a group just asked: its paragraphs of this run now kept or held
+        (원문 보존), and the request share in the same proportion. Paragraphs left unfinished
+        by a stop are not counted."""
+        mine = [p for p in group if str(p.pid) in todo_ids]
+        if not mine or stop():
+            return
+        done = [p for p in mine if str(p.pid) in state['completed'] or str(p.pid) in state['issues']]
+        stats['work_done'] += sum(len(p.text) for p in done) + GROUP_WORK * len(done) / len(mine)
+        stats['run_done'] += len(done)
 
     def publish():
         if on_stats is not None:
@@ -1173,7 +1189,11 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     # The window shows this table at once (v2.6.2 보완 3), not only after the run ends.
     stats['guidance'] = guidance
     stats['guidance_source'] = state.get('guidance_source', 'none')
+    plan_work()
     publish()
+    # The paragraphs finished in earlier runs, shown before the first request (v2.7.2): the
+    # window counts its pace from there, so they are never taken for this run's work.
+    progress(len(state['completed']),len(paragraphs),len(state['issues']))
     for index, group in enumerate(groups):
         if stop():
             save()
@@ -1181,7 +1201,6 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             return {'status':'stopped', 'done':len(state['completed']), 'total':len(paragraphs),
                     'issues':len(state['issues']), 'seconds':elapsed()}
         if all(str(p.pid) in state['completed'] for p in group):
-            account(group)
             progress(len(state['completed']),len(paragraphs),len(state['issues']))
             continue
         stats['group'] = index + 1
