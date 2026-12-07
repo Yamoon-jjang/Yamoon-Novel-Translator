@@ -520,8 +520,23 @@ def apply_genders(rows, genders: dict | None) -> list[dict]:
             g = speaker_gender(r.get('speaker'), r.get('note'), genders)
             if g in ('male', 'female'):
                 r = dict(r, address=address_for_gender(a, g))
+            elif _contradicts(a, r.get('note')):
+                r = dict(r, address='')   # 경묵 → 소가애: 관계 "오빠", 호칭 "언니" — unsure, left to the context
         out.append(r)
     return out
+
+
+# The speaker's gender a 호칭 implies (언니 is said by a woman, 누나 by a man).
+_ADDRESS_SAYS = {'언니': 'female', '오빠': 'female', '오라버니': 'female', '누나': 'male', '누님': 'male'}
+
+
+def _contradicts(address: str, note) -> bool:
+    """A 호칭 and a one-word relation note that cannot both be right for an unknown speaker."""
+    m = _ADDRESS_TAIL.match(address or '')
+    said = _ADDRESS_SAYS.get(m.group('word')) if m else None
+    n = re.sub(r'\s+', '', str(note or ''))
+    role = _ROLE_OF.get(n)
+    return bool(said and role and said != role)
 
 
 def parse_table(text: str, names: dict[str, str]) -> list[dict]:
@@ -566,6 +581,7 @@ def parse_table(text: str, names: dict[str, str]) -> list[dict]:
                 note = ' '.join(re.findall(r'[(（]([^)）]{1,30})[)）]', rest))
                 found.append((hits[0], hits[1], rest, note, ''))
     rows, seen = [], set()
+    known_names = {str(v).strip() for v in (names or {}).values() if str(v).strip()}
     for speaker, listener, level_text, note, address in found:
         speaker = ko_names.get(_clean_name(speaker), ''); listener = ko_names.get(_clean_name(listener), '')
         level = normalize_level(level_text) if level_text in LEVELS else _first_level(level_text)
@@ -577,8 +593,11 @@ def parse_table(text: str, names: dict[str, str]) -> list[dict]:
         seen.add(key)
         note = re.sub(r'\s+', ' ', str(note or '')).strip(' ,:;-')
         level = _elder_level(note, level, speaker, listener)
+        address = clean_address(address, speaker, listener)
+        if address in known_names:
+            address = ''          # a name is not a form of address (할머니 → 권가: "소애")
         rows.append({'speaker': speaker, 'listener': listener, 'level': level, 'note': note[:40],
-                     'address': clean_address(address, speaker, listener)})
+                     'address': address})
         if len(rows) >= MAX_ROWS:
             break
     return rows

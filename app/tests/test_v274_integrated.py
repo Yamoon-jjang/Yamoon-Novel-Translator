@@ -564,7 +564,7 @@ def test_family_role_speakers_and_relation_notes_fix_the_address_without_an_over
             {'speaker': '갑', 'listener': '을', 'level': '반말', 'note': '남동생-누나', 'address': '언니'},
             {'speaker': '경묵', 'listener': '소가애', 'level': '해요체', 'note': '오빠', 'address': '언니'}]
     got = [r['address'] for r in apply_genders(rows, {})]
-    assert got == ['누나', '언니', '누나', '언니']        # 경묵: unknown without the overview, left as it is
+    assert got == ['누나', '언니', '누나', '']           # 경묵: gender unknown and 관계 "오빠" ≠ 호칭 "언니" → left to the context
     assert apply_genders(rows[3:], {'경묵': 'male'})[0]['address'] == '누나'
     assert speaker_gender('할머니') == 'female' and speaker_gender('X', '형제') == 'male' and speaker_gender('X', '남매') == ''
 
@@ -666,3 +666,16 @@ def test_a_failed_overview_is_said_plainly_and_the_table_still_comes(qt_app, san
         assert w._speech_rows() and not w.busy_bar.running()
     finally:
         w.close()
+
+
+def test_unsure_addresses_are_left_to_the_context():
+    """From the real answers of the v2.7.4 test build: a name is not an address, and a
+    호칭 that contradicts a one-word relation for a speaker of unknown gender is dropped."""
+    from novel_translator.speech_levels import parse_table, apply_genders
+    names = {'寒臨淵': '한림연', '蘇可艾': '소가애', '權嘉': '권가', '小艾': '소애', '京墨': '경묵'}
+    rows = parse_table('{"pairs":[{"speaker":"한림연","listener":"권가","level":"반말","relation":"지인","address":"소애"}]}', names)
+    assert rows[0]['address'] == ''
+    r = [{'speaker': '경묵', 'listener': '소가애', 'level': '해요체', 'note': '오빠', 'address': '언니'},
+         {'speaker': '경묵', 'listener': '소가애', 'level': '해요체', 'note': '동생', 'address': '언니'}]
+    assert [x['address'] for x in apply_genders(r, {})] == ['', '언니']
+    assert apply_genders(r[:1], {'경묵': 'male'})[0]['address'] == '누나'
