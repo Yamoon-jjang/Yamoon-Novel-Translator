@@ -450,7 +450,7 @@ def prepare_candidates(source: str, lang: str, common: dict, current: dict, find
 
 
 def _own_hits(source: str, earlier: dict, longer_names) -> dict:
-    """Shared-glossary hits that occur often enough on their own (2026-12): a Chinese or
+    """Shared-glossary hits that occur often enough on their own (v2.7.4): a Chinese or
     Japanese entry found mostly inside a longer name of this book (雨晴 inside 林雨晴) is
     not pulled in as a candidate. Counted the way common_terms.hits counts."""
     from . import common_terms
@@ -515,7 +515,7 @@ def candidate_contexts(text: str, cands: list[tuple[str, int]], limit: int = 80,
 
 def cjk_candidate_contexts(text: str, cands: list[tuple[str, int]], limit: int = 70, width: int = 16) -> dict[str, str]:
     """One short line from the book for each of the most frequent Chinese / Japanese
-    candidates (2026-12), so the local model can tell a name from an ordinary word or a
+    candidates (v2.7.4), so the local model can tell a name from an ordinary word or a
     broken piece of a longer name. Like the English lines: for the local model only."""
     text = text or ''
     out: dict[str, str] = {}
@@ -961,7 +961,7 @@ def korean_collisions(terms: dict[str, str], focus=None) -> list[tuple[str, list
     it is given, so an earlier "keep both" choice is not asked again. Spellings of one
     word (Susan / SUSAN, full- and half-width, 陆沉星 / 陸沉星) are not a collision."""
     import unicodedata
-    from .zh_variants import to_simplified
+    from .zh_variants import name_key
     groups: dict[str, list[str]] = {}
     for src, ko in (terms or {}).items():
         s = (src or '').strip(); k = re.sub(r'\s+', '', (ko or '').strip())
@@ -973,11 +973,107 @@ def korean_collisions(terms: dict[str, str], focus=None) -> list[tuple[str, list
         if len(sources) < 2:
             continue
         # Simplified and Traditional spellings of one name (陆沉星 / 陸沉星) are one character,
-        # not a collision (2026-12).
-        if len({to_simplified(unicodedata.normalize('NFKC', s)).casefold() for s in sources}) < 2:
+        # not a collision (v2.7.4).
+        # Also variant forms (錢枙 / 錢梔), Japanese shinjitai (銭 / 錢) and an invisible
+        # mark inside a name.
+        if len({name_key(s) for s in sources}) < 2:
             continue
         if wanted is not None and not wanted.intersection(sources):
             continue
         shown = next((ko.strip() for s, ko in terms.items() if s.strip() == sources[0]), k)
         out.append((shown, sources))
+    return out
+
+
+# ------------------------------------------------------------ 겹침 창 제안 (v2.7.4)
+# A surname + a word for a family, a house, a title or a form of address (權家 권가,
+# 寒總 한총, 蘇小姐 소소저) reads like a person's name in Korean and collides with one
+# (權嘉 권가). The 한글 이름 겹침 window offers the Korean way of saying it.
+FORM_SUFFIXES = (
+    # (source endings, Korean the model usually wrote for them, suggestion)
+    (('家',), ('가',), '{b}씨 집안'),
+    (('氏',), ('씨',), '{b}씨'),
+    (('族', '氏族'), ('족', '씨족'), '{b}씨 일족'),
+    (('府', '宅', '邸', '公館', '公馆'), ('부', '택', '저', '공관'), '{b}씨 저택'),
+    (('集團', '集团', '集團公司', '集团公司'), ('집단', '그룹', '집단공사'), '{b} 그룹'),
+    (('氏集團', '氏集团'), ('씨집단', '씨 집단', '씨그룹'), '{b}씨 그룹'),
+    (('總', '总', '總裁', '总裁'), ('총', '총재'), '{b} 대표'),
+    (('董', '董事長', '董事长'), ('동', '동사장'), '{b} 회장'),
+    (('少', '少爺', '少爷'), ('소', '소야'), '{b} 도련님'),
+    (('大少', '大少爺', '大少爷'), ('대소', '대소야'), '{b}씨 집안 큰도련님'),
+    (('二少', '二少爺', '二少爷'), ('이소', '이소야'), '{b}씨 집안 둘째 도련님'),
+    (('三少', '三少爺', '三少爷'), ('삼소', '삼소야'), '{b}씨 집안 셋째 도련님'),
+    (('四少', '四少爺', '四少爷'), ('사소', '사소야'), '{b}씨 집안 넷째 도련님'),
+    (('五少', '五少爺', '五少爷'), ('오소', '오소야'), '{b}씨 집안 다섯째 도련님'),
+    (('小姐',), ('소저',), '{b} 아가씨'),
+    (('大小姐',), ('대소저',), '{b}씨 집안 큰아가씨'),
+    (('二小姐',), ('이소저',), '{b}씨 집안 둘째 아가씨'),
+    (('三小姐',), ('삼소저',), '{b}씨 집안 셋째 아가씨'),
+    (('夫人', '太太', '老夫人'), ('부인', '태태', '노부인'), '{b} 부인'),
+    (('老爺', '老爷', '老爺子', '老爷子', '老', '老太爺', '老太爷'), ('노야', '노야자', '노', '노태야'), '{b} 어르신'),
+    (('老太太', '老太君'), ('노태태', '노태군'), '{b} 노마님'),
+    (('先生',), ('선생',), '{b} 선생'),
+    (('老闆', '老板'), ('노판',), '{b} 사장'),
+    (('教授',), ('교수',), '{b} 교수'),
+    (('醫生', '医生'), ('의생',), '{b} 의사'),
+    (('掌櫃', '掌柜'), ('장궤',), '{b} 주인장'),
+    (('公子',), ('공자',), '{b} 공자'),
+    (('姑娘',), ('고낭',), '{b} 낭자'),
+    (('王爺', '王爷'), ('왕야',), '{b}왕'),
+    (('將軍', '将军'), ('장군',), '{b} 장군'),
+    (('大人',), ('대인',), '{b} 대인'),
+    (('門', '门'), ('문',), '{b}문'),
+)
+
+
+def form_suggestion(src: str, ko: str) -> str:
+    """The Korean way of saying surname + family/title word, or '' (權家 권가 -> 권씨 집안)."""
+    src = str(src or '').strip(); ko = re.sub(r'\s+', '', str(ko or ''))
+    if src in ('王府', '王爺', '王爷', '老爺', '老爷', '夫人', '小姐', '少爺', '少爷'):
+        return ''                           # a title on its own, not a surname + title
+    for endings, ko_endings, pattern in sorted(FORM_SUFFIXES, key=lambda f: -max(len(e) for e in f[0])):
+        end = next((e for e in sorted(endings, key=len, reverse=True) if src.endswith(e) and len(src) > len(e)), '')
+        if not end:
+            continue
+        head = len(src) - len(end)
+        if head > 3:
+            return ''                       # not a surname in front
+        k_end = next((e for e in sorted(ko_endings, key=len, reverse=True) if ko.endswith(e) and len(ko) > len(e)), '')
+        base = ko[:-len(k_end)] if k_end else (ko[:head] if len(ko) > head else '')
+        if not re.fullmatch(r'[가-힣]{1,3}', base or ''):
+            return ''
+        out = pattern.format(b=base)
+        return out if out != ko else ''
+    return ''
+
+
+def collision_suggestions(groups, counts=None) -> dict[str, str]:
+    """{source: suggested Korean} for the 한글 이름 겹침 window: a surname + family/title
+    word gets its Korean form, and when two such forms still read the same (寒家 / 韓家 ->
+    한씨 집안) the less frequent one shows its surname character (한(韓)씨 집안)."""
+    counts = dict(counts or {})
+    out: dict[str, str] = {}
+    for ko, sources in groups or []:
+        made = {s: form_suggestion(s, ko) for s in sources}
+        made = {s: v for s, v in made.items() if v}
+        if not made:
+            continue
+        # every name of the group as it would read afterwards
+        final = {s: made.get(s, ko) for s in sources}
+        by_text: dict[str, list[str]] = {}
+        for s, v in final.items():
+            by_text.setdefault(re.sub(r'\s+', '', v), []).append(s)
+        for _text, same in by_text.items():
+            if len(same) < 2:
+                continue
+            same.sort(key=lambda s: -counts.get(s, 0))
+            for s in same[1:]:
+                v = final[s]
+                han = s[0]
+                m = re.match(r'^([가-힣])', v)
+                if m:
+                    final[s] = f'{m.group(1)}({han})' + v[1:]
+        for s in sources:
+            if final[s] != ko:
+                out[s] = final[s]
     return out

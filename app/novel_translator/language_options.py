@@ -45,7 +45,7 @@ def option_spec(profile_id: str) -> dict:
 
 
 USER_GUIDELINES_KEY = '__user_guidelines__'
-# Chinese books (2026-12): China-only names keep their Chinese form. Sent with every request
+# Chinese books (v2.7.4): China-only names keep their Chinese form. Sent with every request
 # like the reader's guidelines, never part of the job identity (nothing is translated again).
 CHINA_NAMES_KEY = '__china_only_names__'
 CHINA_NAMES_RULE = ('CHINA-ONLY NAMES (this replaces the platform example 抖音 → 틱톡 in the language rules): things that exist '
@@ -70,7 +70,7 @@ def prompt_instructions(language_options: dict | None) -> list[str]:
             out.append(INSTRUCTIONS[key])
     if language_options.get(CHINA_NAMES_KEY):
         out.append(CHINA_NAMES_RULE)
-    # 작품 개요 and the character genders (2026-12): reference only, never the job identity.
+    # 작품 개요 and the character genders (v2.7.4): reference only, never the job identity.
     overview_text = str(language_options.get(OVERVIEW_KEY) or '')
     overview = render_overview(overview_text) if overview_text.strip() else ''
     if overview:

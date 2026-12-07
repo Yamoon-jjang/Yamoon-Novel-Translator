@@ -1,4 +1,4 @@
-"""2026-12 통합 보완:
+"""v2.7.4 통합 보완:
 2. 간체·번체만 다른 같은 이름은 '한글 이름 겹침'이 아니고, 번체 문단도 간체 용어집 항목을 받는다.
 5. 긴 이름이 짧은 이름보다 먼저 전달되고, 확정된 긴 이름 안에서만 나오는 공용 용어는 끌려오지 않는다.
 7·3·4. 작품 개요(결말 제외)·인물 성별·말투표 호칭 칸·여러 표본 다수결·중일 후보 예문.
@@ -338,7 +338,7 @@ def test_the_overview_is_made_with_the_speech_table_and_used(qt_app, sandbox, mo
         assert speech and all('- 육침성: male' in u for u in speech)  # its genders go into the table question
         rows = w._speech_rows()
         first = next(r for r in rows if r['speaker'] == '육침성')
-        assert first['address'] == '언니'                              # shown as the model wrote it …
+        assert first['address'] == '누나'                              # corrected in the table by the overview's gender …
         overview = w.overview_box.toPlainText()
         assert '가족 소설' in overview and overview.endswith('인물 성별: 육침성(남), 소견설(여)')
         sent = started[0].kw.get('book_overview', '')
@@ -517,3 +517,152 @@ def test_the_refinement_keeps_the_summary_markers():
     from novel_translator.refinement_runtime import paragraph_guard
     assert paragraph_guard('[간략 요약]', '[간략한 요약]') == '소제목·짧은 줄'
     assert paragraph_guard('[요약 끝]', '요약 끝') == '소제목·짧은 줄'
+
+
+# ---------------------------------------------------------------- v2.7.4 시험판 보완
+def test_a_real_looping_answer_still_gives_its_overview():
+    """Gemma 4 26B wrote a good overview, then repeated one name in the gender list until
+    the answer was cut off: the overview must not be thrown away (user report)."""
+    from novel_translator.book_overview import parse_answer
+    raw = (Path(__file__).parent / 'data' / 'overview_loop_answer.txt').read_text(encoding='utf-8')
+    names = {'蘇可艾': '소가애', '寒臨淵': '한림연', '韓瀚': '한한', '小艾': '소애'}
+    res = parse_answer(raw, names)
+    assert res and res['overview'].startswith('이 소설은 현대 도시를 배경으로')
+    assert '\n\n' in res['overview']                                 # split into short paragraphs
+    assert res['genders'] == {'소애': 'female', '한림연': 'male', '한한': 'male'}
+
+
+def test_broken_answers_keep_the_overview():
+    from novel_translator.book_overview import parse_answer
+    body = '현대 도시를 배경으로 한 로맨스 소설입니다. 두 주인공이 계약 결혼으로 만납니다. ' * 4
+    names = {'A': '가나'}
+    # a raw line break inside the text
+    assert parse_answer('{"overview": "' + body + '\n둘째 문단입니다.", "characters": []}', names)['overview']
+    # cut off inside the overview: kept up to its last full sentence
+    cut = parse_answer('{"overview": "' + body + '그리고 이야기는 계', names)['overview']
+    assert cut.endswith('만납니다.') and '계' not in cut[-3:]
+    # prose without JSON
+    assert parse_answer(body, names)['overview'].startswith('현대 도시')
+    # a table answer is not an overview
+    assert parse_answer('{"pairs": [{"speaker": "a"}]}', names) is None
+
+
+def test_only_main_people_are_asked_about():
+    from novel_translator.book_overview import people_for_genders
+    names = {'我': '나', '蘇可艾': '소가애', '權家': '권씨 집안', '寒家': '한가', '海城': '해성', '寒氏集團': '한씨 그룹',
+             '寒臨淵': '한림연'}
+    names.update({f'人{i}': f'인물{i}' for i in range(30)})
+    got = people_for_genders(names, roles=('我',))
+    assert '我' not in got and '權家' not in got and '寒家' not in got and '海城' not in got and '寒氏集團' not in got
+    assert list(got)[:2] == ['蘇可艾', '寒臨淵'] and len(got) == 15
+
+
+def test_family_role_speakers_and_relation_notes_fix_the_address_without_an_overview():
+    from novel_translator.speech_levels import apply_genders, speaker_gender
+    rows = [{'speaker': '남동생', 'listener': '소애', 'level': '해요체', 'note': '', 'address': '언니'},
+            {'speaker': '소가형', 'listener': '소가애', 'level': '해요체', 'note': '자매', 'address': '누나'},
+            {'speaker': '갑', 'listener': '을', 'level': '반말', 'note': '남동생-누나', 'address': '언니'},
+            {'speaker': '경묵', 'listener': '소가애', 'level': '해요체', 'note': '오빠', 'address': '언니'}]
+    got = [r['address'] for r in apply_genders(rows, {})]
+    assert got == ['누나', '언니', '누나', '언니']        # 경묵: unknown without the overview, left as it is
+    assert apply_genders(rows[3:], {'경묵': 'male'})[0]['address'] == '누나'
+    assert speaker_gender('할머니') == 'female' and speaker_gender('X', '형제') == 'male' and speaker_gender('X', '남매') == ''
+
+
+def test_variant_forms_and_invisible_marks_are_one_name():
+    from novel_translator.term_extraction import korean_collisions
+    from novel_translator.zh_variants import name_key
+    assert name_key('錢枙') == name_key('錢梔') == name_key('钱栀')           # 이체자 (user's book)
+    assert name_key('銭梔') == name_key('錢梔')                                # Japanese shinjitai
+    assert name_key('陸​沉星') == name_key('陆沉星')                       # an invisible mark
+    assert name_key('寒家') != name_key('韓家') and name_key('權家') != name_key('權嘉')
+    got = korean_collisions({'寒家': '한가', '韓家': '한가', '權家': '권가', '權嘉': '권가', '錢枙': '전치', '錢梔': '전치'})
+    assert got == [('한가', ['寒家', '韓家']), ('권가', ['權家', '權嘉'])]
+
+
+def test_the_collision_window_suggests_the_korean_form_of_family_and_title_words():
+    from novel_translator.term_extraction import collision_suggestions, form_suggestion
+    got = collision_suggestions([('한가', ['寒家', '韓家']), ('권가', ['權家', '權嘉'])],
+                                {'寒家': 879, '韓家': 228, '權家': 872, '權嘉': 325})
+    assert got == {'寒家': '한씨 집안', '韓家': '한(韓)씨 집안', '權家': '권씨 집안'}
+    cases = {('寒總', '한총'): '한 대표', ('蘇小姐', '소소저'): '소 아가씨', ('寒四少', '한사소'): '한씨 집안 넷째 도련님',
+             ('寒老爺子', '한노야자'): '한 어르신', ('蘇府', '소부'): '소씨 저택', ('寒氏集團', '한씨집단'): '한씨 그룹',
+             ('權教授', '권교수'): '권 교수', ('蘇大小姐', '소대소저'): '소씨 집안 큰아가씨'}
+    for (src, ko), want in cases.items():
+        assert form_suggestion(src, ko) == want, (src, form_suggestion(src, ko))
+    for src, ko in (('林雨晴', '임우청'), ('權星', '권성'), ('王府', '왕부'), ('唐門', '당문'), ('小姐', '소저')):
+        assert form_suggestion(src, ko) == ''
+
+
+def test_the_collision_window_shows_the_suggestions(qt_app, sandbox, monkeypatch):
+    from novel_translator.ui import name_collision_dialog as nd
+    seen = {}
+    real = nd.NameCollisionDialog.__init__
+
+    def spy(self, groups, counts=None, speech_names=(), timeout=0, parent=None, suggestions=None):
+        seen['s'] = dict(suggestions or {})
+        real(self, groups, counts, speech_names, timeout, parent, suggestions)
+    monkeypatch.setattr(nd.NameCollisionDialog, '__init__', spy)
+    monkeypatch.setattr(nd.NameCollisionDialog, 'exec', lambda self: 0)
+    w = _window(monkeypatch)
+    try:
+        p = sandbox[0] / 'k.txt'; p.write_text('權家的人來了。權嘉笑了。' * 20, encoding='utf-8')
+        w._open_txt_path(str(p)); w._apply_profile('zh-ko')
+        from PySide6.QtWidgets import QTableWidgetItem
+        for a, b in {'權家': '권가', '權嘉': '권가'}.items():
+            r = w.term_table.rowCount(); w.term_table.insertRow(r)
+            w.term_table.setItem(r, 0, QTableWidgetItem(a)); w.term_table.setItem(r, 1, QTableWidgetItem(b))
+        note, _rebuild = w._review_name_collisions(['權家', '權嘉'], False)
+        assert seen['s'] == {'權家': '권씨 집안'} and '그대로 둠' in note
+    finally:
+        w.close()
+
+
+def test_the_busy_bar_glides_slowly_back_and_forth(qt_app):
+    from novel_translator.ui.busy_bar import BusyBar
+    b = BusyBar()
+    t0 = b._t0
+    pos = [b.position(t0 + x * b.PERIOD / 8) for x in range(9)]
+    assert pos[0] == pytest.approx(0) and pos[4] == pytest.approx(1) and pos[8] == pytest.approx(0, abs=1e-9)
+    assert all(abs(pos[i + 1] - pos[i]) <= 0.36 for i in range(8))   # no jumps
+    assert b.PERIOD >= 3.5                                            # slow
+    b.start(); assert b.running(); b.stop(); assert not b.running()
+
+
+@pytest.mark.overview
+def test_a_failed_overview_is_said_plainly_and_the_table_still_comes(qt_app, sandbox, monkeypatch):
+    root, cfg = sandbox
+    app_cfg = json.loads((cfg / 'app.json').read_text(encoding='utf-8'))
+    app_cfg.update(auto_extract_terms=False, auto_speech_table=True)
+    (cfg / 'app.json').write_text(json.dumps(app_cfg, ensure_ascii=False), encoding='utf-8')
+    started = []
+    monkeypatch.setattr(ui, 'TranslationWorker', _fake_worker(started))
+    w = _window(monkeypatch)
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *a, **k: None)
+    stages = []
+
+    class Prov:
+        def __init__(self, pid): pass
+        def translate(self, req, secret):
+            if 'Korean introduction' in req.system_prompt:
+                return TranslationResponse('{"characters": []}', 'STOP', {})          # no overview at all
+            return TranslationResponse(TABLE, 'STOP', {})
+    monkeypatch.setattr(ui, '_make_provider', lambda pid, *a, **k: Prov(pid))
+    monkeypatch.setattr(w, '_extraction_engines', lambda purpose='speech': [('local', '', 'm', '', None)])
+    p = root / 'book.txt'; p.write_text(BOOK, encoding='utf-8')
+    w._open_txt_path(str(p)); w._apply_profile('zh-ko')
+    from PySide6.QtWidgets import QTableWidgetItem
+    for a, b in BOOK_NAMES.items():
+        r = w.term_table.rowCount(); w.term_table.insertRow(r)
+        w.term_table.setItem(r, 0, QTableWidgetItem(a)); w.term_table.setItem(r, 1, QTableWidgetItem(b))
+    try:
+        w.start_translation()
+        assert _wait(qt_app, lambda: w._extracting(), 5)
+        assert not w.progress.isVisible() or w.busy_bar.running()
+        assert _wait(qt_app, lambda: bool(started) and not w._extracting(), 15)
+        log = w.error_view.toPlainText()
+        assert '작품 개요(요약) 사용 중' in log and '작품 개요를 만들지 못함' in log
+        assert '만들지 못함' in w._overview_title.text()
+        assert w._speech_rows() and not w.busy_bar.running()
+    finally:
+        w.close()

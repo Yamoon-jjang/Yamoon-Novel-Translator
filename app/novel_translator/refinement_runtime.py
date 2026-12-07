@@ -304,7 +304,7 @@ def refinement_prompt(paragraphs, previous: str = '', following: str = '', guida
     from .front_matter import is_marked_line
     for p in paragraphs:
         if is_marked_line(p.text, p.pid):
-            continue          # 육침성전(陆沉星传) · 작가: 陆沉 show their original on purpose (2026-12)
+            continue          # 육침성전(陆沉星传) · 작가: 陆沉 show their original on purpose (v2.7.4)
         for span in _FOREIGN_SPAN.findall(p.text):
             if span not in leftovers:
                 leftovers.append(span)
@@ -902,7 +902,7 @@ def paragraph_guard(original: str, body: str, pid: int | None = None) -> str:
     if pid is not None:
         from .front_matter import is_marked_line
         if is_marked_line(original, pid):
-            return '원문 병기 제목'     # 육침성전(陆沉星传): the original stays (2026-12)
+            return '원문 병기 제목'     # 육침성전(陆沉星传): the original stays (v2.7.4)
     if (not _LINE_MARK.search(original or '') and len(_HANGUL_CHAR.findall(original or '')) <= GUARD_TITLE_MAX
             and not _QUOTE_SPAN.search(original or '')):
         return '소제목·짧은 줄'      # "유괴된 레이부진", "옷을 벗겨내다": a heading is never rewritten

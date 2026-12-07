@@ -109,7 +109,7 @@ def _call_until_cancelled(provider, request, secret, cancelled):
 
 
 def _ask_analysis(thread, kind: str, what: str, system: str, user: str, local, parse, max_output: int, counter: dict):
-    """One analysis question to the engines in order (작품 개요, 2026-12); the first usable
+    """One analysis question to the engines in order (작품 개요, v2.7.4); the first usable
     answer wins. Returns the parsed answer, a falsy value when no engine gave one, or None
     when the user cancelled. Failures are reported the way the speech table reports them."""
     from ..providers.base import TranslationRequest
@@ -179,7 +179,8 @@ class SpeechExtractThread(QThread):
     done = Signal(bool, object)
     stage = Signal(str)   # what is being asked right now (shown with the elapsed time)
     attempt_failed = Signal(str)   # one engine's failed attempt, logged as it happens
-    overview_done = Signal(object)   # 작품 개요 made before the table (2026-12)
+    overview_done = Signal(object)   # 작품 개요 made before the table (v2.7.4)
+    overview_failed = Signal(str)    # … or why it could not be made
     def __init__(self, engines, prompts, parse, parent=None, fallback_prompts=None, local_prompts=None, local_fallback_prompts=None, overview=None):
         super().__init__(parent)
         self.overview=overview   # ((system, user), (local system, local user), names) or None
@@ -202,14 +203,17 @@ class SpeechExtractThread(QThread):
         from ..providers.base import TranslationRequest
         from ..speech_levels import MAX_ROWS, add_genders, vote_rows
         errors=[]; used=set(); requests=0
+        genders={}
         if self.overview:
             # 작품 개요 first: its character genders decide 누나 / 언니 in the table below.
             from ..book_overview import parse_answer, ANSWER_TOKENS
             (o_sys,o_user),o_local,o_names=self.overview
             counter={}
-            ov=_ask_analysis(self,'작품 개요','작품 개요 만들기',o_sys,o_user,o_local,lambda t: parse_answer(t,o_names),ANSWER_TOKENS,counter)
+            ov=_ask_analysis(self,'작품 개요','① 작품 개요(요약) 만들기',o_sys,o_user,o_local,lambda t: parse_answer(t,o_names),ANSWER_TOKENS,counter)
             if ov is None:
                 self.done.emit(False,'사용자 취소'); return
+            if not ov:
+                self.overview_failed.emit(' · '.join(dict.fromkeys(counter.get('errors') or [])) or '쓸 수 있는 답 없음')
             if ov:
                 self.overview_done.emit(ov)
                 genders=ov.get('genders') or {}
@@ -258,11 +262,12 @@ class SpeechExtractThread(QThread):
             return []
 
         # One 6,000-character sample per request; a long book gets up to three samples from
-        # different parts of it (2026-12), and a pair seen in several takes the level most
+        # different parts of it (v2.7.4), and a pair seen in several takes the level most
         # of them chose. A short book is still one request, as before.
         results=[]; failed_main=0
         for n,(system,user) in enumerate(self.prompts):
             what='전체 대사 분석' if len(self.prompts)==1 else f'대사 분석 {n+1}/{len(self.prompts)}묶음'
+            if self.overview: what='② 말투 '+what.replace('대사 ','')
             result=analyse(system,user,what,self.local_prompts[n] if n<len(self.local_prompts) else None)
             if result is None:
                 self.done.emit(False,'사용자 취소'); return
@@ -270,6 +275,9 @@ class SpeechExtractThread(QThread):
             else: failed_main+=1
         if results:
             rows,voted=vote_rows(results)
+            # 호칭 as the speaker's gender says it, in the table the user sees too (v2.7.4).
+            from ..speech_levels import apply_genders
+            rows=apply_genders(rows,genders)
             self.done.emit(True,{'rows':rows[:MAX_ROWS], 'parts':len(self.prompts),'failed':failed_main,
                                  'errors':errors,'used':sorted(used),
                                  'requests':requests,'conflicts':0,'voted':voted})
@@ -283,7 +291,7 @@ class SpeechExtractThread(QThread):
         for part_no,(system,user) in enumerate(self.fallback_prompts,1):
             if self._cancelled():
                 self.done.emit(False,'사용자 취소'); return
-            result=analyse(system,user,f'나눠서 분석 {part_no}/{len(self.fallback_prompts)}묶음',
+            result=analyse(system,user,('② 말투 ' if self.overview else '')+f'나눠서 분석 {part_no}/{len(self.fallback_prompts)}묶음',
                            self.local_fallback_prompts[part_no-1] if part_no<=len(self.local_fallback_prompts) else None)
             if result is None:
                 self.done.emit(False,'사용자 취소'); return
@@ -300,7 +308,8 @@ class SpeechExtractThread(QThread):
                     # Only conflicting speech levels are uncertain.
                     if grouped[key]['level'] != row['level']:
                         conflicts.add(key)
-        rows=[row for key,row in grouped.items() if key not in conflicts][:MAX_ROWS]
+        from ..speech_levels import apply_genders
+        rows=apply_genders([row for key,row in grouped.items() if key not in conflicts][:MAX_ROWS],genders)
         if not rows:
             self.done.emit(False,' · '.join(dict.fromkeys(errors)) or '확실한 인물 관계 없음')
             return
@@ -820,7 +829,7 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(lambda i: self.tabs.widget(i) is getattr(self,'_overview_page',None) and self._refresh_overview_quietly())
 
         memory=QWidget(); mv=QVBoxLayout(memory)
-        # 작품 개요 (2026-12): made automatically with the speech table, editable, sent as reference.
+        # 작품 개요 (v2.7.4): made automatically with the speech table, editable, sent as reference.
         from ..book_overview import OverviewStore
         self.overview_store=OverviewStore(DATA_DIR)
         ov_row=QHBoxLayout(); ov_title=QLabel('작품 개요 (자동 · 결말 제외)'); ov_title.setStyleSheet('font-weight:600;')
@@ -928,7 +937,9 @@ class MainWindow(QMainWindow):
         self.time_label.setToolTip('번역에 걸린 시간 (사용자 일시정지 시간 제외)')
         self._job_t0=None; self._job_paused_total=0.0; self._job_paused_at=None; self._last_job_seconds=None; self._prog=(0,0); self._prog_start=None
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
-        bottom.addWidget(self.status,2); bottom.addWidget(self.progress,3); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
+        from .busy_bar import BusyBar
+        self.busy_bar=BusyBar(); self.busy_bar.hide()   # analysis steps: a calm moving bar, not a stuck 0 % (v2.7.4)
+        bottom.addWidget(self.status,2); bottom.addWidget(self.progress,3); bottom.addWidget(self.busy_bar,3); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
         bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
@@ -949,11 +960,16 @@ class MainWindow(QMainWindow):
         if busy:
             self._analysis_label=label or caption; self._analysis_stage=''; self._analysis_t0=time.monotonic()
             self._analysis_timer.start()
+            if hasattr(self,'busy_bar'):
+                self.busy_bar.setFixedHeight(max(18,self.progress.sizeHint().height()))
+                self.progress.hide(); self.busy_bar.start()
             # Names / speech analysis is part of the work: before a single file's translation
             # it runs while nothing else holds the PC (v2.6.8).
             self._apply_sleep_prevention(True)
         else:
-            self._analysis_timer.stop(); self._analysis_t0=None
+            self._analysis_timer.stop(); self._analysis_t0=None; self._analysis_note=''
+            if hasattr(self,'busy_bar'):
+                self.busy_bar.stop(); self.progress.show()
             # Not let go here: the next step (speech table, the translation) follows at once.
             # Looked at again shortly after, when that step holds the PC or nothing does.
             auto=bool(getattr(self,'_analysis_is_auto',False))
@@ -1012,12 +1028,14 @@ class MainWindow(QMainWindow):
         # Short line beside the progress bar; the engine/stage detail goes to the API state.
         label=getattr(self,'_analysis_label','')
         short='말투표 만드는 중' if '말투표' in label else ('인명·용어 추출 중' if '용어' in label else label)
+        if stage[:1] in ('①','②'):
+            short=stage.split(' · ')[0].replace(' 만들기','').replace('작품 개요(요약)','작품 개요')
         line=f'{short} · 경과 {took}'
         if getattr(self,'_speech_skip',False):
             line+=' · 건너뛰는 중…'
         self.status.setText(line)
         if hasattr(self,'api_runtime_label'):
-            self.api_runtime_label.setText('API 상태 · '+' · '.join(x for x in (getattr(self,'_analysis_label',''),stage,f'경과 {took}') if x))
+            self.api_runtime_label.setText('API 상태 · '+' · '.join(x for x in (getattr(self,'_analysis_label',''),getattr(self,'_analysis_note',''),stage,f'경과 {took}') if x))
 
     def _speech_skippable(self) -> bool:
         """An automatic speech-table run before a translation can be skipped from the main
@@ -2413,7 +2431,7 @@ class MainWindow(QMainWindow):
             if ctx:
                 user_local=term_prompts(cands,'en',policy,existing,earlier=self._term_earlier,contexts=ctx)[1]
         elif self.pm.active.source_language in ('zh','ja'):
-            # Chinese / Japanese (2026-12): a short piece of the book for the frequent
+            # Chinese / Japanese (v2.7.4): a short piece of the book for the frequent
             # candidates, for the local model only (cloud engines still get no prose).
             from ..term_extraction import cjk_candidate_contexts
             try: ctx=cjk_candidate_contexts(source,cands)
@@ -2950,7 +2968,7 @@ class MainWindow(QMainWindow):
             return self.source_text or ''      # the folder file being prepared
         return self.preview.toPlainText() if self._preview_edited() else (self.source_text if self.input_mode=='single' else '')
 
-    # ------------------------------------------------------------ 작품 개요 (2026-12)
+    # ------------------------------------------------------------ 작품 개요 (v2.7.4)
     def _overview_key(self) -> str:
         # The sha of a 20 MB book takes a moment: worked out once per opened source text.
         src=getattr(self,'source_text',None)
@@ -2971,6 +2989,7 @@ class MainWindow(QMainWindow):
         key=self._overview_key()
         if key==self._overview_shown_key and not force: return
         self._flush_overview_save()
+        if key!=self._overview_shown_key: self._sync_overview_option()   # another book: no old "만들지 못함"
         self._overview_shown_key=key
         self._overview_filling=True
         try: self.overview_box.setPlainText(self.overview_store.get(key) if key else '')
@@ -3013,10 +3032,10 @@ class MainWindow(QMainWindow):
             text=getattr(self,'_batch_overview_last','') or ''
         return text
 
-    def _overview_request(self, source: str, names: dict, lang: str, force: bool = False):
+    def _overview_request(self, source: str, names: dict, lang: str, force: bool = False, roles=()):
         """The 작품 개요 question for the analysis thread, or None when the book has one
         already (or is a document, or 한 작품의 연속 파일 already made one)."""
-        from ..book_overview import sample_text, build_prompts
+        from ..book_overview import sample_text, build_prompts, people_for_genders
         if self.content_kind!='novel' or lang not in ('zh','ja','en') or not hasattr(self,'overview_store'): return None
         if not self._overview_enabled(): return None       # 고급 설정에서 끔
         if not force:
@@ -3025,7 +3044,10 @@ class MainWindow(QMainWindow):
                     and getattr(self,'_batch_overview_last','')): return None
         samples=sample_text(source,lang)
         if len(samples)<200: return None
-        return (build_prompts(samples,names,lang),build_prompts(samples,names,lang,as_json=True),dict(names))
+        # Only the main people are asked about (a long list of families and places made a
+        # local model repeat one name until the answer was cut off, v2.7.4).
+        people=people_for_genders(names,roles)
+        return (build_prompts(samples,people,lang),build_prompts(samples,people,lang,as_json=True),dict(people))
 
     def _overview_made(self, res, key: str, auto: bool):
         from ..book_overview import compose
@@ -3036,10 +3058,18 @@ class MainWindow(QMainWindow):
         self.overview_store.put(key,text)
         if getattr(self,'_batch_analysis',None) is not None and self._batch_analysis.get('continuous'):
             self._batch_overview_last=text
-        if key==self._overview_shown_key: self._refresh_overview_box(force=True)
+        if key in (self._overview_shown_key,self._overview_key()): self._refresh_overview_box(force=True)
+        self._overview_title.setText('작품 개요 (자동 · 결말 제외)')
         g=res.get('genders') or {}
+        first=re.split(r'(?<=[.!?])\s',str(res.get('overview','')).strip(),maxsplit=1)[0][:80]
         self._analysis_log(f'작품 개요 · 만듦 ({len(res.get("overview",""))}자'+(f' · 인물 성별 {len(g)}명' if g else '')
-                           +') · 작품 메모 탭에서 보고 고칠 수 있음 (참고용 · 고쳐도 다시 번역하지 않음)', auto)
+                           +f') · "{first}…" · 전체는 작품 메모 탭에서 보고 고칠 수 있음 (참고용 · 고쳐도 다시 번역하지 않음)', auto)
+
+    def _overview_failed(self, why: str, auto: bool):
+        """The overview could not be made: said plainly, the translation goes on without it."""
+        why=str(why or '').strip()[:160]
+        self._overview_title.setText('작품 개요 (만들지 못함 · [작품 개요 자동 생성]으로 다시 만들 수 있음)')
+        self._analysis_log(f'작품 개요를 만들지 못함 · {why} · 번역은 개요 없이 그대로 진행 · 작품 메모 탭의 [작품 개요 자동 생성]으로 다시 만들 수 있음', auto)
 
     def _generate_overview(self):
         if self._extracting():
@@ -3055,7 +3085,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,'원문 필요','TXT·PDF·EPUB 한 파일을 선택하거나 원문 창에 글을 붙여넣은 뒤 실행하세요.'); return
         lang=self.pm.active.source_language
         roster,_parse_names,_roles=self._speech_roster(source,self._speech_names(),lang)
-        req=self._overview_request(source,roster,lang,force=True)
+        req=self._overview_request(source,roster,lang,force=True,roles=_roles)
         if req is None:
             QMessageBox.information(self,'작품 개요','이 원문으로는 작품 개요를 만들 수 없습니다(중국어·일본어·영어 소설, 충분한 길이의 원문 필요).'); return
         if self.overview_box.toPlainText().strip():
@@ -3152,7 +3182,7 @@ class MainWindow(QMainWindow):
         # first rows of the glossary table). Answers may name any glossary entry or role.
         source=strip_marks(source)   # after the key: invisible marks never split a name (v2.6.3)
         roster,parse_names,roles=self._speech_roster(source,names,lang)
-        # Up to three 6,000-character samples from different parts of a long book (2026-12).
+        # Up to three 6,000-character samples from different parts of a long book (v2.7.4).
         samples=sample_dialogue(source,roster,cues=cues,limit=SAMPLE_CHARS*3) if len(roster)>=2 else ''
         if not samples:
             self._speech_fail='인물 말투표 · 원문에서 인물 이름이 나오는 대사를 찾지 못해 말투표 없이 번역합니다'; return False
@@ -3168,14 +3198,15 @@ class MainWindow(QMainWindow):
         fallback_prompts=[build_prompts(part,roster,lang) for part in parts]
         local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
         local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
-        overview=self._overview_request(source,roster,lang)
+        overview=self._overview_request(source,roster,lang,roles=roles)
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인물 말투표'; self._analysis_is_auto=auto; self._analysis_lines=[]
         self._analysis_log(('번역 전 ' if auto else '')+f'인물 말투표 만들기 시작 · 용어집 {len(names)}개 중 대사에 많이 나오는 인물 {len(roster)-len(roles)}명'
                            +(f' + 화자·가족 호칭 {len(roles)}개' if roles else '')
                            +(' ('+', '.join(list(roster.values())[:8])+(' …' if len(roster)>8 else '')+')' if roster else '')
                            +f' · 대사 표본 {len(samples):,}자'+(f'({len(main)}묶음)' if len(main)>1 else '')
-                           +(' · 작품 개요도 함께 만듦' if overview else '')+' · 엔진 '+self._analysis_engine_text(engines), auto)
+                           +(' · 작품 개요(요약) 사용 중 — 요약을 먼저 만든 뒤 말투표를 만들어 시간이 더 걸릴 수 있음' if overview else '')
+                           +' · 엔진 '+self._analysis_engine_text(engines), auto)
         self._lock_inputs(True); self.start.setEnabled(False)
         self.speech_generate.setEnabled(True); self.speech_generate.setText('말투표 생성 취소'); self.status.setText(('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · {provider_id}')
         self._speech_skip=False
@@ -3187,6 +3218,10 @@ class MainWindow(QMainWindow):
         if overview:
             okey=self._overview_key()
             self._term_thread.overview_done.connect(lambda res,k=okey,a=auto: self._overview_made(res,k,a))
+            self._term_thread.overview_failed.connect(lambda why,a=auto: self._overview_failed(why,a))
+            self._analysis_note='작품 개요(요약) 사용 중 · 시간이 더 걸릴 수 있음'
+        else:
+            self._analysis_note=''
         self._connect_stage(self._term_thread)
         self._speech_result=(False,'말투표 만들기가 종료되었습니다.')
         self._term_thread.done.connect(lambda ok,res:setattr(self,'_speech_result',(ok,res)))
@@ -3787,6 +3822,14 @@ class MainWindow(QMainWindow):
         from .name_collision_dialog import NameCollisionDialog
         wanted={x for _,srcs in groups for x in srcs}
         suggest={k:v for k,v in (getattr(self,'_name_suggestions',{}) or {}).items() if k in wanted}
+        # 權家 권가 vs 權嘉 권가: a surname + family/title word is offered in its Korean form
+        # (권씨 집안, 한 대표, 소 아가씨 …), v2.7.4.
+        try:
+            from ..term_extraction import collision_suggestions
+            for k,v in collision_suggestions(groups,counts).items():
+                suggest.setdefault(k,v)
+        except Exception:
+            pass
         self._name_suggestions={}
         dlg=NameCollisionDialog(groups,counts,held,timeout=180 if auto else 0,parent=self,**({'suggestions':suggest} if suggest else {}))
         self.tabs.setCurrentWidget(self.terms_tab)
@@ -5113,6 +5156,13 @@ class MainWindow(QMainWindow):
         if not getattr(self,'_live_started',False):
             self._live_started=True
             head=self.LIVE_HEADER+(f'\n── {self.source_path.name} ──' if self.input_mode=='folder' and self.source_path else '')
+            # 작품 개요 on: the same 간략 요약 the saved file starts with (v2.7.4).
+            try:
+                from ..book_overview import summary_block
+                block_s=summary_block(getattr(self.worker,'book_overview','') or '') if getattr(self.worker,'content_kind','novel')=='novel' else ''
+            except Exception:
+                block_s=''
+            if block_s: head+='\n\n'+block_s
             if self.input_mode=='folder' and self._result_text.strip():
                 self._result_text=self._result_text.rstrip()+'\n\n'+head   # folder: keep earlier files, add a file header
             else:

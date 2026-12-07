@@ -19,7 +19,7 @@ def extra_pack(lang: str) -> dict[str, str]:
 
 
 def override_pack(lang: str) -> dict[str, str]:
-    """Hints that replace the built-in profile's hint for the same word (2026-12: China-only
+    """Hints that replace the built-in profile's hint for the same word (v2.7.4: China-only
     names in their Chinese form, 抖音 -> 더우인). Kept out of the profile for the same reason
     as the supplement: the job identity stays the same, nothing is translated again."""
     extra_pack(lang)    # loads the file

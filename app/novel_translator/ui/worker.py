@@ -52,7 +52,7 @@ class TranslationWorker(QThread):
             profile=_copy.copy(profile); object.__setattr__(profile,'lexical_extra',dict(common_terms))
         from ..speech_levels import clean_rows
         self.speech_table = clean_rows(speech_table)   # per book; like the guidelines, NOT part of the job identity
-        self.book_overview = str(book_overview or '').strip()   # 작품 개요 (2026-12): reference only, NOT part of the job identity
+        self.book_overview = str(book_overview or '').strip()   # 작품 개요 (v2.7.4): reference only, NOT part of the job identity
         # 문장 스타일: like the guidelines, NOT part of the job identity (switching it does not restart a book),
         # but part of the translation-memory key so the two styles are never mixed by reuse.
         self.sentence_style = 'natural' if sentence_style == 'natural' else 'normal'
@@ -1270,7 +1270,7 @@ class TranslationWorker(QThread):
         return '\n'.join(out)
 
     def _front_labels(self) -> dict:
-        """The book's title / author lines shown with their original (2026-12): novels only,
+        """The book's title / author lines shown with their original (v2.7.4): novels only,
         worked out once per job from the whole book's paragraphs."""
         if getattr(self,'_front',None) is None:
             self._front={}

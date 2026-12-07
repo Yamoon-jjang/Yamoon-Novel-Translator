@@ -1,4 +1,4 @@
-"""작품 제목 · 작가 원문 병기 (2026-12).
+"""작품 제목 · 작가 원문 병기 (v2.7.4).
 
 A novel TXT usually starts with the book's title and its author before the first chapter:
 

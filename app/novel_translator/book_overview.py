@@ -1,4 +1,4 @@
-"""작품 개요 (2026-12): a short Korean introduction of the book for the translator.
+"""작품 개요 (v2.7.4): a short Korean introduction of the book for the translator.
 
 Before the speech table is built, the analysis engine reads excerpts from the first part
 of the book and writes what kind of novel it is (genre, period and setting, main
@@ -20,7 +20,8 @@ OVERVIEW_KEY = '__book_overview__'
 STORE_FILE = 'book_overviews.json'
 STORE_MAX = 400
 BODY_MAX = 1200           # characters sent with a translation request
-ANSWER_TOKENS = 3072
+ANSWER_TOKENS = 2560
+GENDER_NAMES_MAX = 15     # only the main people: a long list made a local model loop (v2.7.4)
 # Excerpts: zh/ja are about one token per character, English about 3.5 characters per
 # token. Both stay inside the local model's usual context (12,288) with the answer.
 SAMPLE_CHARS = {'zh': 5500, 'ja': 5500, 'en': 15000, 'ko': 5500}
@@ -84,9 +85,11 @@ def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool 
 1. overview: In Korean, about 500 characters (up to 1,000 if the book needs it), say what kind of novel this is:
    genre, period and setting (modern / historical / wuxia / xianxia / fantasy …), the main characters and how they
    are related, point of view, and tone. Use the Korean names above. Do NOT tell the ending or how conflicts are
-   resolved, and do not summarise chapter by chapter. Plain prose, no headings, no lists.
-2. characters: for each listed character the excerpts show, the gender: "male", "female" or "unknown".
-   Use the Korean names exactly as listed. Say "unknown" rather than guess.
+   resolved, and do not summarise chapter by chapter. Plain prose in 2 to 4 short paragraphs separated by a blank
+   line (\n\n), no headings, no lists.
+2. characters: for each character listed above, once, the gender: "male", "female" or "unknown".
+   Use the Korean names exactly as listed; never repeat a name and never add names that are not listed.
+   Say "unknown" rather than guess.
 
 [OUTPUT]
 Return ONLY one JSON object:
@@ -104,31 +107,110 @@ def _json_object(raw: str):
     if a < 0 or b <= a:
         return None
     try:
-        return json.loads(raw[a:b + 1])
+        return json.loads(raw[a:b + 1], strict=False)   # a raw line break inside the text is fine
     except ValueError:
         return None
+
+
+# Not people: a family, a house, a place, a company (their gender is never asked).
+_NOT_PERSON = re.compile(r'(?:家|府|族|氏|门|門|派|帮|幫|宗|教|城|市|省|州|县|縣|镇|鎮|村|山|河|湖|海|宫|宮|殿|楼|樓|阁|閣|'
+                         r'集团|集團|公司|国|國|界|域|谷|峰|岛|島|寺|观|觀|院|堂|庄|莊|街|路|区|區|京|都)$')
+
+
+def people_for_genders(names: dict[str, str], roles=(), limit: int = GENDER_NAMES_MAX) -> dict[str, str]:
+    """The main people (in the roster's order, the most frequent first) whose gender the
+    overview asks for: no family / place / company names and no family-role words."""
+    roles = set(roles or ())
+    out = {}
+    for src, ko in (names or {}).items():
+        if src in roles or ko in roles or _NOT_PERSON.search(str(src)):
+            continue
+        if re.search(r'(?:가|씨 집안|가문)$', str(ko)) and str(src).endswith(('家', '氏')):
+            continue
+        out[src] = ko
+        if len(out) >= limit:
+            break
+    return out
 
 
 def norm_gender(value) -> str:
     return _GENDER.get(str(value or '').strip().lower(), '')
 
 
-def parse_answer(raw: str, names: dict[str, str]) -> dict | None:
-    """{'overview': str, 'genders': {Korean name: 'male'|'female'}} or None when unusable."""
-    obj = _json_object(raw)
-    if not isinstance(obj, dict):
-        return None
-    body = ''
-    for k in ('overview', '개요', 'summary', 'introduction'):
-        if isinstance(obj.get(k), str) and obj[k].strip():
-            body = obj[k].strip(); break
+_OV_KEY = re.compile(r'"(?:overview|개요|summary|introduction)"\s*:\s*"', re.I)
+_PAIR = re.compile(r'\{\s*"(?:name|이름)"\s*:\s*"([^"\n]{1,20})"\s*,\s*"(?:gender|성별)"\s*:\s*"([^"\n]{0,12})"')
+
+
+def _salvage_overview(raw: str) -> str:
+    """The overview text from an answer that is not valid JSON (v2.7.4): cut off by the
+    output limit, a list that went round in a loop, a raw line break inside the text, or
+    plain prose without JSON. A good overview is never thrown away for its tail."""
+    raw = re.sub(r'(?is)<think>.*?</think>', '', str(raw or ''))
+    m = _OV_KEY.search(raw)
+    if m:
+        out, i, esc = [], m.end(), False
+        while i < len(raw):
+            ch = raw[i]
+            if esc:
+                out.append({'n': '\n', 't': ' ', '"': '"', '\\': '\\', '/': '/'}.get(ch, ch)); esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                break
+            else:
+                out.append(ch)
+            i += 1
+        text = ''.join(out).strip()
+        if i >= len(raw):           # cut off inside the text: up to its last full sentence
+            cut = max(text.rfind(x) for x in ('다.', '요.', '. ', '.\n', '!', '?'))
+            text = text[:cut + 2].strip() if cut > 40 else text
+        return text
+    if '{' not in raw and '"pairs"' not in raw:
+        return raw.strip()          # prose only
+    return ''
+
+
+def tidy_paragraphs(body: str) -> str:
+    """Short paragraphs for reading (v2.7.4): an overview written as one long block is
+    split after every two or three sentences; one the model already split is kept."""
+    body = re.sub(r'[ \t]+\n', '\n', str(body or '').strip())
     body = re.sub(r'\n{3,}', '\n\n', body)
+    if '\n' in body or len(body) < 220:
+        return body
+    sentences = [x.strip() for x in re.split(r'(?<=[.!?。])\s+', body) if x.strip()]
+    paras, cur = [], ''
+    for sent in sentences:
+        cur = (cur + ' ' + sent).strip()
+        if len(cur) >= 170 or cur.count('. ') >= 2:
+            paras.append(cur); cur = ''
+    if cur:
+        if paras and len(cur) < 60:
+            paras[-1] += ' ' + cur
+        else:
+            paras.append(cur)
+    return '\n\n'.join(paras)
+
+
+def parse_answer(raw: str, names: dict[str, str]) -> dict | None:
+    """{'overview': str, 'genders': {Korean name: 'male'|'female'}} or None when unusable.
+    A broken or cut-off answer still gives its overview and the genders it got to."""
+    obj = _json_object(raw)
+    body = ''
+    if isinstance(obj, dict):
+        for k in ('overview', '개요', 'summary', 'introduction'):
+            if isinstance(obj.get(k), str) and obj[k].strip():
+                body = obj[k].strip(); break
+    else:
+        obj = None
+        body = _salvage_overview(raw)
+    body = tidy_paragraphs(body)
     if len(re.findall(r'[가-힣]', body)) < 60:
         return None
     known = {str(v).strip(): str(v).strip() for v in (names or {}).values() if str(v).strip()}
     known.update({str(k).strip(): str(v).strip() for k, v in (names or {}).items() if str(k).strip() and str(v).strip()})
     genders = {}
-    chars = obj.get('characters') or obj.get('인물') or []
+    chars = (obj.get('characters') or obj.get('인물') or []) if obj else \
+        [{'name': a, 'gender': b} for a, b in _PAIR.findall(str(raw or ''))]
     if isinstance(chars, dict):
         chars = [{'name': k, 'gender': v} for k, v in chars.items()]
     for c in chars if isinstance(chars, list) else []:
@@ -226,7 +308,7 @@ class OverviewStore:
             pass
 
 
-# ---------------------------------------------------------------- result file (2026-12)
+# ---------------------------------------------------------------- result file (v2.7.4)
 # With 작품 개요 on, the result TXT starts with the overview as a short summary for the
 # reader. Only the result shows it: the translation record and the job are not changed.
 SUMMARY_HEAD = '[간략 요약]'

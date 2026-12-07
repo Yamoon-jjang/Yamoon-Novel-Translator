@@ -38,7 +38,7 @@ def pytest_configure(config):
 
 @pytest.fixture(autouse=True)
 def _isolated_book_overviews(tmp_path, monkeypatch, request):
-    """작품 개요 (2026-12): stored in a temporary folder. Tests written before the overview
+    """작품 개요 (v2.7.4): stored in a temporary folder. Tests written before the overview
     existed check the speech-table requests exactly, so the automatic overview step is off
     for them; tests marked `overview` run it."""
     try:

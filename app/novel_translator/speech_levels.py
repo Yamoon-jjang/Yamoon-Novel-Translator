@@ -279,7 +279,7 @@ def split_samples(samples: str, parts: int = 3) -> list[str]:
     return [o for o in out if o.strip()]
 
 
-# 호칭 column (2026-12): what the speaker calls the listener, fixed for the whole book, so a
+# 호칭 column (v2.7.4): what the speaker calls the listener, fixed for the whole book, so a
 # 姐 that was 누나 does not turn into 언니 halfway through.
 ADDRESS_HINT = ('the Korean word this speaker uses to address or refer to this listener when the excerpts show a '
                 'form of address or kinship word (누나, 언니, 형, 오빠, 사부님, 선배, 아가씨, 여보 …), chosen from the '
@@ -477,15 +477,49 @@ def address_for_gender(address: str, gender: str) -> str:
     return head + swap[word]
 
 
+# Words that carry the speaker's gender by themselves (a family role in the table, or the
+# speaker's side of a "누나-남동생" relation note): 남동생 never says 언니 (v2.7.4).
+ROLE_GENDER = {
+    'male': ('남동생', '오빠', '오라버니', '형', '형님', '아빠', '아버지', '아버님', '할아버지', '할아버님', '삼촌',
+             '외삼촌', '큰아버지', '작은아버지', '남편', '아들', '손자', '조카아들', '사위', '도련님', '아저씨',
+             '오빠·형', '형·오빠'),
+    'female': ('여동생', '언니', '누나', '누님', '엄마', '어머니', '어머님', '할머니', '할머님', '이모', '고모',
+               '큰어머니', '작은어머니', '숙모', '아내', '딸', '손녀', '며느리', '아가씨', '아주머니', '언니·누나',
+               '누나·언니'),
+}
+_ROLE_OF = {w: g for g, words in ROLE_GENDER.items() for w in words}
+_BOTH = {'자매': 'female', '형제': 'male'}
+
+
+def speaker_gender(speaker: str, note: str = '', genders: dict | None = None) -> str:
+    """'male' / 'female' / '' for the speaker of one row: the overview's genders first,
+    then a family-role speaker (남동생), then the relation note (자매, 형제, 남동생-누나)."""
+    sp = str(speaker or '').strip()
+    g = (genders or {}).get(sp, '')
+    if g in ('male', 'female'):
+        return g
+    if sp in _ROLE_OF:
+        return _ROLE_OF[sp]
+    n = re.sub(r'\s+', '', str(note or ''))
+    if n in _BOTH:
+        return _BOTH[n]
+    m = re.match(r'^([가-힣·]+)[-–~/→>]', n)
+    if m and m.group(1) in _ROLE_OF:
+        return _ROLE_OF[m.group(1)]
+    return ''
+
+
 def apply_genders(rows, genders: dict | None) -> list[dict]:
-    """Rows whose 호칭 matches the speaker's known gender (a model may still write 언니 for
-    a male speaker). Rows of speakers with no known gender are left as they are."""
+    """Rows whose 호칭 matches the speaker's gender (a model may still write 언니 for a male
+    speaker). The gender comes from the 작품 개요, a family-role speaker or the relation
+    note; rows whose speaker's gender is not known are left as they are."""
     out = []
     for r in rows or []:
-        g = (genders or {}).get(str(r.get('speaker') or '').strip(), '')
         a = str(r.get('address') or '')
-        if a and g in ('male', 'female'):
-            r = dict(r, address=address_for_gender(a, g))
+        if a:
+            g = speaker_gender(r.get('speaker'), r.get('note'), genders)
+            if g in ('male', 'female'):
+                r = dict(r, address=address_for_gender(a, g))
         out.append(r)
     return out
 
@@ -697,7 +731,7 @@ def render_instruction(rows, genders: dict | None = None) -> str:
 
 def vote_rows(results) -> tuple[list[dict], int]:
     """(rows, pairs the samples disagreed on) from the tables of several samples of one book
-    (2026-12). A pair keeps the level most samples chose (a tie: the earlier sample, which
+    (v2.7.4). A pair keeps the level most samples chose (a tie: the earlier sample, which
     is the earlier part of the book); its relation note and 호칭 come from the samples that
     chose that level, the most common one first. Pairs only one sample saw are kept."""
     order, levels, notes, addresses = [], {}, {}, {}

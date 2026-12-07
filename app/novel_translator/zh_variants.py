@@ -164,3 +164,44 @@ def to_simplified(text: str) -> str:
 
 def has_traditional(text: str) -> bool:
     return to_simplified(text) != str(text or '')
+
+
+# ------------------------------------------------------------ name comparison (v2.7.4)
+# Other spellings of one character that are not Simplified / Traditional: Japanese
+# shinjitai (銭 = 錢), Taiwan / Hong Kong variants (OpenCC JPVariants, TWVariants,
+# HKVariants, Apache License 2.0) and a few variant forms common in web novels (枙 = 梔).
+_VAR_FROM = (
+    '乗乱亘亜仏来仮伝偽価倹児内両刹剰剣剤労勲励勧匀区巻却参呉呪唖単嘘噛厳嘱圏国囲円図団増堕圧塁壊壌壮壱寿奥奨粧嬢学寝実写寛宝'
+    '将専対届属峡岳巌巣帯厠廃広庁弾弥弯彦径従徴徳恒悦恵悪悩惨応懐恋戦戯戸戻払抜拝挟挿掲掻揺捜掴択撃担拠拡摂撹収効勅叙数断晋晩'
+    '昼曁暦暁曽会桝査条桟稜楡栄楽楼枢様横検桜権欧歓歩歳歴帰残殻殴毎気汚没渉涙浄浅渇溌渓温湿滞満潜渋沢済涛浜沪滝瀬湾焔灯焼営炉'
+    '争犠状狭独猟獣献弁産画当畳疏痺痩痴発皐盗尽砕秘禄御禅礼祷税称稲頴穂穏穣竃窃粋粽絶糸経緑緒縁県縦総繋繍縄絵継続才繊欠缶連聡'
+    '声聴粛唇脱脳脚胆臓台与挙旧舎茘荘茎煙莱万蒋葱薫蔵芸薬芦処虚号蛍虫蝋蚕蛮装覚覧観触謡証訳誉読変譲豊予猫弐売頼賛贋践軽輌転辞'
+    '逓遙遅辺郷醋酔醗医醤醸釈舗録銭錬鉄鋳鉱閲関陥随険隠双雑鶏覇霊静顔顕余騒駆験駅髄体髪闘鼈鴎鹸塩麦麺麹黒黙点党斉斎歯齢竜亀啟'
+    '吃嫻媯么抬簷汙洩溈潀皂著睪灶韁參蒍裡核踴缽針鯰麵顎兑叁囱媪愠户捝揾敚敍枴棁榅枱氲涚濕煴緼腽卧蒀藴蜕衞輼醖鈎鋭鰛枙綫鷄鑑眞'
+    '卽旣靑淸敎吿'
+)
+_VAR_TO = (
+    '乘亂亙亞佛來假傳僞價儉兒內兩剎剩劍劑勞勳勵勸勻區卷卻參吳咒啞單噓嚙嚴囑圈國圍圓圖團增墮壓壘壞壤壯壹壽奧奬妝孃學寢實寫寬寶'
+    '將專對屆屬峽嶽巖巢帶廁廢廣廳彈彌彎彥徑從徵德恆悅惠惡惱慘應懷戀戰戲戶戾拂拔拜挾插揭搔搖搜摑擇擊擔據擴攝攪收效敕敘數斷晉晚'
+    '晝暨曆曉曾會枡查條棧棱榆榮樂樓樞樣橫檢櫻權歐歡步歲歷歸殘殼毆每氣污沒涉淚淨淺渴潑溪溫溼滯滿潛澀澤濟濤濱濾瀧瀨灣焰燈燒營爐'
+    '爭犧狀狹獨獵獸獻瓣產畫當疊疎痹瘦癡發皋盜盡碎祕祿禦禪禮禱稅稱稻穎穗穩穰竈竊粹糉絕絲經綠緖緣縣縱總繫繡繩繪繼續纔纖缺罐聯聰'
+    '聲聽肅脣脫腦腳膽臟臺與舉舊舍荔莊莖菸萊萬蔣蔥薰藏藝藥蘆處虛號螢蟲蠟蠶蠻裝覺覽觀觸謠證譯譽讀變讓豐豫貓貳賣賴贊贗踐輕輛轉辭'
+    '遞遥遲邊鄉酢醉醱醫醬釀釋鋪錄錢鍊鐵鑄鑛閱關陷隨險隱雙雜雞霸靈靜顏顯餘騷驅驗驛髓體髮鬥鱉鷗鹼鹽麥麪麴黑默點黨齊齋齒齡龍龜啓'
+    '喫嫺嬀幺擡檐污泄潙潨皁着睾竈繮蔘蔿裏覈踊鉢鍼鮎麪齶兌叄囪媼慍戶挩搵敓敘柺梲榲檯氳涗溼熅縕膃臥蒕蘊蛻衛轀醞鉤銳鰮梔線雞鑒真'
+    '即既青清教告'
+)
+assert len(_VAR_FROM) == len(_VAR_TO)
+_VARIANTS = str.maketrans(_VAR_FROM, _VAR_TO)
+_INVISIBLE = dict.fromkeys(i for i in (0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E, 0x3164, 0xFEFF, 0xFFA0)
+                           + tuple(range(0x200B, 0x2010)) + tuple(range(0x202A, 0x202F)) + tuple(range(0x2060, 0x2070))
+                           + tuple(range(0xFE00, 0xFE10)))
+
+
+def name_key(text: str) -> str:
+    """One spelling for comparing names: invisible marks dropped (a zero-width character
+    inside a name is invisible on screen), compatibility forms unified, variant forms
+    read as their standard character, then Simplified. Only for comparing: nothing in a
+    glossary, a translation or a file is ever rewritten with it."""
+    import unicodedata
+    t = unicodedata.normalize('NFKC', str(text or '')).translate(_INVISIBLE)
+    return to_simplified(t.translate(_VARIANTS)).casefold().strip()

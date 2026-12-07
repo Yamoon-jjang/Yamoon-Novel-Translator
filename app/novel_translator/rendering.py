@@ -98,7 +98,7 @@ def _same_book(existing: Path, new_text: str) -> bool:
     except OSError:
         return True    # unreadable: leave it to the atomic replace as before
     new = _normalized(new_text)[:SAME_BOOK_PREFIX]
-    # A 간략 요약 at the top (2026-12) may be new, edited or gone: the book is what follows it.
+    # A 간략 요약 at the top (v2.7.4) may be new, edited or gone: the book is what follows it.
     from .book_overview import strip_summary
     old, new = strip_summary(old), strip_summary(new)
     if not old.strip():
@@ -218,7 +218,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             # translation; a paragraph kept as source already has them (v2.6.3).
             body=restore_marks(paragraph.text,body)
             if front and paragraph.pid in front:
-                # The book's title / author line shows its original (2026-12, novels only).
+                # The book's title / author line shows its original (v2.7.4, novels only).
                 from .front_matter import apply as front_apply
                 body=front_apply(front[paragraph.pid],paragraph.text,body)
         else:
@@ -228,7 +228,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
         rendered.append(paragraph.prefix_before+body+paragraph.separator_after)
     text=''.join(rendered)
     if summary and text.strip():
-        # 작품 개요 on (2026-12): a short summary above the book, in the result only.
+        # 작품 개요 on (v2.7.4): a short summary above the book, in the result only.
         from .book_overview import summary_block
         block=summary_block(summary)
         if block:

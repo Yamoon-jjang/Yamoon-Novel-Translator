@@ -236,7 +236,7 @@ def relevant_terms(terms: dict[str, str], source: str) -> dict[str, str]:
     if not terms or len(terms) <= TERM_FILTER_MIN:
         return ordered_terms(terms)
     # Traditional and Simplified spellings of one name match each other (蘇見雪 in the
-    # paragraph, 苏见雪 in the glossary, 2026-12); only the comparison is converted.
+    # paragraph, 苏见雪 in the glossary, v2.7.4); only the comparison is converted.
     text = to_simplified(source or '')
     folded = text.casefold()
     return ordered_terms({a: b for a, b in terms.items()
@@ -246,7 +246,7 @@ def relevant_terms(terms: dict[str, str], source: str) -> dict[str, str]:
 def ordered_terms(terms: dict[str, str]) -> dict[str, str]:
     """The glossary as the model reads it: a longer source before any shorter source it
     contains (林雨晴 before 林雨), so a short name is not taken for the start of a longer
-    one (2026-12). Otherwise the user's order is kept. The job identity never uses this
+    one (v2.7.4). Otherwise the user's order is kept. The job identity never uses this
     order (it sorts the glossary itself), so nothing is translated again."""
     if not terms:
         return terms
