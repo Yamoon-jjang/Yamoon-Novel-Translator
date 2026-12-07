@@ -46,6 +46,12 @@ class AdvancedSettingsDialog(QDialog):
                                     '폴더(연속) 번역이면 파일마다 재정비까지 마친 뒤 다음 파일로 넘어갑니다.\n'
                                     '미번역이 남은 미완료 결과(.ko.partial.txt)도 재정비하며, 나중에 번역을 마치면 새로 번역된 문단만 다듬습니다.')
         root.addWidget(self.auto_refine)
+        self.book_overview=QCheckBox('작품 개요 사용 (말투표와 함께 자동으로 만들어 번역할 때 참고로 보냄)')
+        self.book_overview.setToolTip('켜면(기본) 번역 시작 때 말투표를 만들면서 작품 개요(장르·배경·주요 인물·관계, 결말 제외)와\n'
+                                      '인물 성별을 만들고, 번역 요청마다 참고로 함께 보냅니다. 성별은 말투표 호칭(누나·언니 등)을 맞추는 데 쓰입니다.\n'
+                                      '끄면 개요를 만들지 않고 번역에도 보내지 않습니다(이미 만든 개요는 지우지 않고 그대로 둠).\n'
+                                      '켜고 끄는 것만으로는 다시 번역하지 않습니다.')
+        root.addWidget(self.book_overview)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText('저장');buttons.button(QDialogButtonBox.Cancel).setText('취소')
         buttons.accepted.connect(self._save);buttons.rejected.connect(self._cancel);root.addWidget(buttons)
@@ -63,6 +69,7 @@ class AdvancedSettingsDialog(QDialog):
         self.prevent_sleep.setChecked(bool(cfg.get('prevent_sleep_while_running',True)))
         self.confirm_shutdown.setChecked(cfg.get('confirm_shutdown_after_finish',False) is True)
         self.auto_refine.setChecked(cfg.get('auto_refine_after_translation',False) is True)
+        self.book_overview.setChecked(cfg.get('book_overview',True) is not False)
         kind=self.content_kind.currentData()
         self.note.setText('소설: 대사·말투·인물 관계·원문 수위를 보존합니다. 균형 기준 약 800자, 이전 문맥 3,000자.' if kind=='novel' else '일반 문서: 사실·수치·용어·목록과 문서 구조를 보존합니다. 균형 기준 약 1,200자, 이전 문맥 1,000자.')
         self.note.setToolTip('분야를 바꾸면 고급 옵션에 해당 분야의 기본값이 적용됩니다. 저장 전에는 실제 설정이 변경되지 않습니다. 모델·API 키는 변경하지 않습니다.')
@@ -91,6 +98,7 @@ class AdvancedSettingsDialog(QDialog):
         cfg['prevent_sleep_while_running']=self.prevent_sleep.isChecked()
         cfg['confirm_shutdown_after_finish']=self.confirm_shutdown.isChecked()
         cfg['auto_refine_after_translation']=self.auto_refine.isChecked()
+        cfg['book_overview']=self.book_overview.isChecked()
         try:save_json(self.path,cfg)
         except Exception as e:
             QMessageBox.critical(self,'고급 설정 저장 실패',str(e));return

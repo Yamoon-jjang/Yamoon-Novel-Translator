@@ -25,8 +25,9 @@ class NameCollisionDialog(QDialog):
         note.setWordWrap(True); root.addWidget(note)
         suggestions = {str(k): str(v) for k, v in (suggestions or {}).items()}
         if suggestions:
-            tip = QLabel('철자에 맞춰 구별되는 한글 이름을 [고칠 한글 이름] 칸에 미리 채워 두었습니다(굵은 글씨). '
-                         '맞으면 [고친 대로 적용]만 누르세요. 같은 인물이면 [그대로 두기]를 누르세요.')
+            tip = QLabel('구별되는 한글 이름을 [고칠 한글 이름] 칸에 미리 채워 두었습니다(굵은 글씨) — 철자에 맞춘 이름, '
+                         '집안·호칭이면 "권씨 집안", "한 대표", "소 아가씨"처럼. 맞으면 [고친 대로 적용]만 누르세요. '
+                         '추천이 틀린 줄은 두 번 눌러 고치거나 원래 이름으로 되돌리세요. 같은 인물이면 [그대로 두기]를 누르세요.')
             tip.setWordWrap(True); tip.setObjectName('collisionSuggestNote'); root.addWidget(tip)
         total = sum(len(s) for _, s in self._groups)
         self.table = QTableWidget(total, 4, self)

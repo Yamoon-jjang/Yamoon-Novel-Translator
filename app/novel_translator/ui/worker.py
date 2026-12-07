@@ -43,7 +43,7 @@ class TranslationWorker(QThread):
                  api_keys, terms: dict[str, str], mode_id: str = 'balanced', output_dir: Path | None = None,
                  book_memory: str = '', language_options: dict | None = None, initial_context: str = '', restart_existing: bool = False,
                  openai_settings: dict | None = None, all_paragraphs=None, parent=None, local_settings: dict | None = None,
-                 engine_order: list[str] | None = None, speech_table=None, common_terms=None, sentence_style: str = 'normal'):
+                 engine_order: list[str] | None = None, speech_table=None, common_terms=None, sentence_style: str = 'normal', book_overview: str = ''):
         super().__init__(parent)
         if common_terms:
             # Shared-glossary hints ride on a copy of the profile; the job identity reads only
@@ -52,6 +52,7 @@ class TranslationWorker(QThread):
             profile=_copy.copy(profile); object.__setattr__(profile,'lexical_extra',dict(common_terms))
         from ..speech_levels import clean_rows
         self.speech_table = clean_rows(speech_table)   # per book; like the guidelines, NOT part of the job identity
+        self.book_overview = str(book_overview or '').strip()   # 작품 개요 (v2.7.4): reference only, NOT part of the job identity
         # 문장 스타일: like the guidelines, NOT part of the job identity (switching it does not restart a book),
         # but part of the translation-memory key so the two styles are never mixed by reuse.
         self.sentence_style = 'natural' if sentence_style == 'natural' else 'normal'
@@ -228,6 +229,10 @@ class TranslationWorker(QThread):
         from ..speech_levels import SPEECH_KEY
         extra={}
         if self.user_guidelines: extra[USER_GUIDELINES_KEY]=self.user_guidelines
+        from ..book_overview import OVERVIEW_KEY
+        from ..language_options import CHINA_NAMES_KEY
+        if getattr(self.profile,'source_language','')=='zh': extra[CHINA_NAMES_KEY]=True
+        if getattr(self,'book_overview',''): extra[OVERVIEW_KEY]=self.book_overview
         if getattr(self,'speech_table',None): extra[SPEECH_KEY]=self.speech_table
         if not extra:
             return self.language_options
@@ -1252,18 +1257,37 @@ class TranslationWorker(QThread):
         then the source's invisible marks. Only what is shown changes, not what is stored (v2.6.6)."""
         punct,quotes=self._punct_settings()
         out=[]
+        front=self._front_labels()
         for p in paragraphs:
             if p.pid not in parsed: continue
             body=html_line_breaks(strip_id_residue(parsed[p.pid],p.pid,p.text).strip())
             if punct: body=korean_punctuation(body,quotes)
-            out.append(restore_marks(p.text,body))
+            body=restore_marks(p.text,body)
+            if p.pid in front:
+                from ..front_matter import apply as front_apply
+                body=front_apply(front[p.pid],p.text,body)
+            out.append(body)
         return '\n'.join(out)
+
+    def _front_labels(self) -> dict:
+        """The book's title / author lines shown with their original (v2.7.4): novels only,
+        worked out once per job from the whole book's paragraphs."""
+        if getattr(self,'_front',None) is None:
+            self._front={}
+            if getattr(self,'content_kind','novel')=='novel':
+                try:
+                    from ..front_matter import front_labels
+                    paras=list(self.all_paragraphs) if getattr(self,'all_paragraphs',None) is not None else [p for c in self.chunks for p in c.paragraphs]
+                    self._front=front_labels(paras)
+                except Exception:
+                    self._front={}
+        return self._front
 
     def _write_snapshot(self, db, project_id: int):
         rows=db.all_chunks(project_id)
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes)
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '')
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started
         unstarted=sum(1 for r in failed if not_started(r))

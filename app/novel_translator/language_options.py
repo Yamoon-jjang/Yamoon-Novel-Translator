@@ -45,6 +45,14 @@ def option_spec(profile_id: str) -> dict:
 
 
 USER_GUIDELINES_KEY = '__user_guidelines__'
+# Chinese books (v2.7.4): China-only names keep their Chinese form. Sent with every request
+# like the reader's guidelines, never part of the job identity (nothing is translated again).
+CHINA_NAMES_KEY = '__china_only_names__'
+CHINA_NAMES_RULE = ('CHINA-ONLY NAMES (this replaces the platform example 抖音 → 틱톡 in the language rules): things that exist '
+                    'only in China keep their Chinese names, written in Hangul: apps, sites, companies, brands, foods, festivals, '
+                    'customs and institutions (微信 → 위챗, 百度 → 바이두, 抖音 → 더우인, 淘宝 → 타오바오, 红包 → 홍바오, 火锅 → 훠궈, '
+                    '高考 → 가오카오). Never replace them with a Korean counterpart or a made-up Korean paraphrase. Internet slang '
+                    'is still translated by meaning (单身狗 → 솔로).')
 USER_GUIDELINES_MAX = 3000
 
 
@@ -53,13 +61,22 @@ def prompt_instructions(language_options: dict | None) -> list[str]:
         return []
     out=[]
     from .speech_levels import SPEECH_KEY, render_instruction
+    from .book_overview import OVERVIEW_KEY, render_instruction as render_overview, split as split_overview
     for name, value in language_options.items():
-        if name in (USER_GUIDELINES_KEY, SPEECH_KEY):
+        if name in (USER_GUIDELINES_KEY, SPEECH_KEY, OVERVIEW_KEY, CHINA_NAMES_KEY):
             continue
         key=str(value)
         if key in INSTRUCTIONS:
             out.append(INSTRUCTIONS[key])
-    speech = render_instruction(language_options.get(SPEECH_KEY))
+    if language_options.get(CHINA_NAMES_KEY):
+        out.append(CHINA_NAMES_RULE)
+    # 작품 개요 and the character genders (v2.7.4): reference only, never the job identity.
+    overview_text = str(language_options.get(OVERVIEW_KEY) or '')
+    overview = render_overview(overview_text) if overview_text.strip() else ''
+    if overview:
+        out.append(overview)
+    genders = split_overview(overview_text)[1] if overview_text.strip() else {}
+    speech = render_instruction(language_options.get(SPEECH_KEY), genders)
     if speech:
         out.append(speech)
     guide = str(language_options.get(USER_GUIDELINES_KEY) or '').strip()[:USER_GUIDELINES_MAX]

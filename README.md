@@ -79,9 +79,18 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 </tr>
 <tr>
 <td><sub><b>확정 용어집</b> — 번역을 시작할 때 인명 · 지명 · 문파 이름을 자동으로 뽑아 고정합니다. 책마다 쌓이는 <b>공용 용어집</b>은 다음 책에도 그대로 쓰입니다. 번역 뒤 한국어 표기만 고치면 다시 번역하지 않고 저장된 번역의 이름과 조사만 바꾸며, "하늘색"처럼 이름으로 시작하는 다른 낱말은 건드리지 않습니다.</sub></td>
-<td><sub><b>인물 말투표</b> — 중국어 · 영어에는 존댓말 문법이 없어 청크마다 말투가 흔들립니다. 누가 누구에게 반말 · 해요체 · 합쇼체 · 하게체를 쓰는지 한 번 정해 책 전체에 적용합니다. 만드는 동안 엔진과 경과 시간이 표시되고, 기다리기 싫으면 건너뛰고 바로 번역할 수 있습니다. 1인칭 소설은 화자가 아들인지 딸인지에 따라 姐를 누나 · 언니로, 哥를 형 · 오빠로 맞춰 옮깁니다.</sub></td>
+<td><sub><b>인물 말투표</b> — 중국어 · 영어에는 존댓말 문법이 없어 청크마다 말투가 흔들립니다. 누가 누구에게 반말 · 해요체 · 합쇼체 · 하게체를 쓰는지 한 번 정해 책 전체에 적용합니다. 만드는 동안 엔진과 경과 시간이 표시되고, 기다리기 싫으면 건너뛰고 바로 번역할 수 있습니다. 1인칭 소설은 화자가 아들인지 딸인지에 따라 姐를 누나 · 언니로, 哥를 형 · 오빠로 맞춰 옮깁니다. v2.7.4부터는 <b>호칭 칸</b>(육침성 → 소견설: 누나)으로 3인칭 소설도 같은 인물의 호칭이 중간에 누나 ↔ 언니로 바뀌지 않게 고정합니다.</sub></td>
 </tr>
 </table>
+
+### 어떤 소설인지 먼저 알고 번역 (v2.7.4)
+
+- **작품 개요(간략 요약)** — 말투표를 만들 때 엔진이 원문 앞부분과 책 앞 70% 곳곳을 읽고, 어떤 소설인지(장르 · 시대와 배경 · 주요 인물과 관계 · 분위기)를 500~1,000자로 적습니다. **결말은 넣지 않습니다**(책의 마지막 30%는 읽지도 않음). 작품 메모 탭에서 보고 고칠 수 있고, 번역 요청마다 참고로 함께 가며, 결과 파일 맨 위에 `[간략 요약]`으로 들어갑니다. 고급 설정에서 끌 수 있고, 고쳐도 · 꺼도 다시 번역하지 않습니다.
+- **누나 · 언니가 흔들리지 않게** — 개요와 함께 주요 인물의 성별을 받아, 말투표 **호칭** 칸의 누나/언니 · 형/오빠를 화자 성별에 맞추고 책 전체에서 바꾸지 말라고 함께 보냅니다. 개요가 없어도 남동생 · 오빠 · 할머니 같은 가족 호칭 화자나 "자매 · 형제" 관계로 바로잡습니다.
+- **글자 모양만 다른 같은 이름** — 간체 · 번체(陆沉星 · 陸沉星), 이체자(錢枙 · 錢梔), 일본식 글자(銭 · 錢), 숨은 보이지 않는 문자만 다른 이름은 같은 인물로 보고 겹침 창에 넣지 않으며, 번체 문단도 간체 용어집 항목을 받습니다.
+- **집안 · 호칭은 한국식으로** — `權家`(권씨 집안)가 사람 이름 `權嘉`(권가)와 겹치면 겹침 창이 **권씨 집안**을 미리 채워 둡니다. 家 · 氏 · 府 · 集團 · 總 · 董 · 少爺 · 四少 · 小姐 · 夫人 · 老爺 · 先生 · 老闆 · 教授 · 公子 · 姑娘 · 將軍 등 대표 형식을 모두 다루고, 寒家 · 韓家처럼 한국어로 같아지면 **한(韓)씨 집안**처럼 한자를 붙입니다.
+- **중국에만 있는 것은 중국식으로** — 위챗 · 바이두 · 더우인 · 훠궈 · 가오카오. 한국 것으로 억지로 바꾸지 않습니다.
+- **작품 제목은 한글(원문), 작가는 원문** — `육침성전(陆沉星传)` · `작가: 陆沉`. 장 제목과 본문은 한글만이고, 미번역으로 잡히지 않으며 재정비도 그 줄은 그대로 둡니다.
 
 ### 끊겨도, 거부돼도, 이어서
 
@@ -139,7 +148,8 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 - 문단 번호 검증, 생략 · 순화 흔적 감지, 남은 한자 · 가나 감지, 미완료 구간 재시도
 - 확정 용어집 자동 추출 · 공용 용어집 · 인물 말투표 · 작품 메모 · 번역 지침 (용어가 수백 개인 긴 책은 요청마다 그 원문에 나오는 용어만 보내 가볍게)
 - 공용 용어집은 항목마다 **마지막으로 쓴 날**을 기록해, 가득 차면 [오래 안 쓴 항목 고르기]로 오래 쓰지 않은 항목부터 정리
-- 서로 다른 인물이 같은 한글 이름으로 추출되면(Susan · Suzanne → 둘 다 "스잔") 번역 전에 알려 고치게 하고, 고친 이름은 인물 말투표에도 그대로 반영
+- 서로 다른 인물이 같은 한글 이름으로 추출되면(Susan · Suzanne → 둘 다 "스잔") 번역 전에 알려 고치게 하고(집안 · 호칭은 "권씨 집안"처럼 추천 표기를 미리 채움), 고친 이름은 인물 말투표에도 그대로 반영 — 간체 · 번체 · 이체자만 다른 같은 이름은 묻지 않음
+- 작품 개요(결말 제외 간략 요약) · 인물 성별로 누나/언니 · 형/오빠 고정, 결과 맨 위 간략 요약, 작품 제목 한글(원문) 병기
 - 이름이 아닌 일반 낱말 · 호칭(sister · bro · dear, 宝贝 · 娘子 · あなた, 公司 등)과 한자가 남은 표기는 추출에서 아예 빼고, 예전에 들어간 것도 추출 때 정리 — 직접 넣은 항목은 그대로
 - 모델 고르기 · 양자화 · VRAM · 컨텍스트 설정부터 용어집 · 말투표 · 재정비 요령까지 담은 **자세한 사용 설명서**(프로그램의 [사용 설명서] 버튼)
 - 번역 결과 실시간 보기(폴더 번역 중에도 번역 중인 파일의 원문 · 결과를 오가며 보기), 줄마다 잘린 옛 TXT · BOM 없는 UTF-16도 읽기, 붙여넣은 글 바로 번역, 출력 폴더 지정, 창 위치 · 크기 기억, 최근 연 파일 20개(번역 진행 정도 표시), 이어 번역해도 정확한 남은 예상 시간
@@ -184,7 +194,8 @@ Its goal is faithful translation: no embellishment, no rewriting, no omissions. 
 
 - **No missing paragraphs** — every paragraph is numbered and checked on return; Ollama is asked for structured output, and any missing paragraph is re-requested on its own
 - **Consistent names** — glossary of names, places and terms is extracted automatically and shared across books; folder runs build one per file too (per book for separate novels, one shared and only extended for the volumes of one novel), and a stopped file always resumes with the glossary it was started with
-- **Consistent Korean speech levels** — a character speech-level table (honorific / casual, etc.) is applied across the whole book
+- **Consistent Korean speech levels** — a character speech-level table (honorific / casual, etc.) is applied across the whole book, with a fixed form of address per pair (누나 / 언니 follows the speaker's gender) since v2.7.4
+- **Book overview** — a short spoiler-free introduction of the novel (genre, setting, main characters) is made before translating, sent as reference with every request and put at the top of the result; can be turned off
 - **Refusal fallback** — refused paragraphs move to the next engine in your chosen order; successful paragraphs are never discarded
 - **Resumable** — translation memory lets you stop and continue (if you change the glossary or other job settings in between, the app shows what changed and asks before re-translating anything already done); untranslated parts are retried automatically (also for every file in a folder run), and only what is still left is reported; source files are never modified
 - **PDF / EPUB** — text extraction with header, footer and page-number cleanup and ruby (furigana) removal; export to reader-friendly PDF or EPUB

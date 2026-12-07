@@ -178,7 +178,7 @@ def test_other_key_names_and_level_words_are_understood():
     assert _one('해요체', key='speech level') == '해요체'
     assert _one('敬语') == '해요체' and _one('非敬语') == '반말' and _one('タメ口') == '반말'
     rows = parse_table(json.dumps({'pairs': [{'说话者': '린위', '听者': '사부', '语气': '敬语'}]}, ensure_ascii=False), NAMES_KO)
-    assert rows == [{'speaker': '린위', 'listener': '사부', 'level': '해요체', 'note': ''}]
+    assert rows == [{'speaker': '린위', 'listener': '사부', 'level': '해요체', 'note': '', 'address': ''}]
 
 
 def test_tab_lines_are_read_as_before():

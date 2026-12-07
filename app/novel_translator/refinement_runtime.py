@@ -301,7 +301,10 @@ def refinement_prompt(paragraphs, previous: str = '', following: str = '', guida
     # them back into the edit (hidden_marks, v2.6.3).
     tagged = '\n\n'.join(f'<P{p.pid:06d}>\n{escape_protocol_literals(strip_marks(p.text))}' for p in paragraphs)
     leftovers = []
+    from .front_matter import is_marked_line
     for p in paragraphs:
+        if is_marked_line(p.text, p.pid):
+            continue          # 육침성전(陆沉星传) · 작가: 陆沉 show their original on purpose (v2.7.4)
         for span in _FOREIGN_SPAN.findall(p.text):
             if span not in leftovers:
                 leftovers.append(span)
@@ -817,7 +820,8 @@ def prune_refinement_jobs(keep_days: int, root: Path | None = None) -> int:
 
 def _residue_paragraphs(paragraphs, texts=None) -> int:
     texts = texts or {}
-    return sum(1 for p in paragraphs if _FOREIGN.search(texts.get(str(p.pid), p.text)))
+    from .front_matter import is_marked_line
+    return sum(1 for p in paragraphs if _FOREIGN.search(texts.get(str(p.pid), p.text)) and not is_marked_line(p.text, p.pid))
 
 
 _LEAD_SPACE = re.compile(r'^[ \t\u3000]*')
@@ -891,10 +895,14 @@ def _speech_parts(text: str):
     return len(spans), inside, outside
 
 
-def paragraph_guard(original: str, body: str) -> str:
+def paragraph_guard(original: str, body: str, pid: int | None = None) -> str:
     """Why this edit of one paragraph must not be kept ('' when it may)."""
     if same_result(original, body):
         return ''
+    if pid is not None:
+        from .front_matter import is_marked_line
+        if is_marked_line(original, pid):
+            return '원문 병기 제목'     # 육침성전(陆沉星传): the original stays (v2.7.4)
     if (not _LINE_MARK.search(original or '') and len(_HANGUL_CHAR.findall(original or '')) <= GUARD_TITLE_MAX
             and not _QUOTE_SPAN.search(original or '')):
         return '소제목·짧은 줄'      # "유괴된 레이부진", "옷을 벗겨내다": a heading is never rewritten
@@ -935,7 +943,7 @@ def guard_paragraphs(parts, bodies, book=None) -> dict:
     paragraphs around each one, so an edit that copied one of them in is caught."""
     held = {}
     for p, b in zip(parts, bodies):
-        why = paragraph_guard(p.text, b)
+        why = paragraph_guard(p.text, b, p.pid)
         if not why:
             others = ()
             if book:

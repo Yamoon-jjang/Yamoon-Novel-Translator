@@ -32,6 +32,31 @@ def _isolated_local_models_cache(tmp_path, monkeypatch):
     yield
 
 
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'overview: the test exercises the automatic 작품 개요 step')
+
+
+@pytest.fixture(autouse=True)
+def _isolated_book_overviews(tmp_path, monkeypatch, request):
+    """작품 개요 (v2.7.4): stored in a temporary folder. Tests written before the overview
+    existed check the speech-table requests exactly, so the automatic overview step is off
+    for them; tests marked `overview` run it."""
+    try:
+        from novel_translator import book_overview
+    except Exception:
+        yield; return
+    store_dir = tmp_path / 'overviews'
+    real_init = book_overview.OverviewStore.__init__
+    monkeypatch.setattr(book_overview.OverviewStore, '__init__', lambda self, base: real_init(self, store_dir))
+    if request.node.get_closest_marker('overview') is None:
+        try:
+            from novel_translator.ui import main_window
+            monkeypatch.setattr(main_window.MainWindow, '_overview_request', lambda self, *a, **k: None)
+        except Exception:
+            pass
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _collect_qt_garbage_on_the_main_thread():
     """Free each test's leftover Qt objects here, on the main thread. Left to Python's cyclic
