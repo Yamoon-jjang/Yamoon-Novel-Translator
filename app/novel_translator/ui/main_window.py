@@ -108,6 +108,68 @@ def _call_until_cancelled(provider, request, secret, cancelled):
     return box['resp']
 
 
+def _ask_analysis(thread, kind: str, what: str, system: str, user: str, local, parse, max_output: int, counter: dict):
+    """One analysis question to the engines in order (작품 개요, 2026-12); the first usable
+    answer wins. Returns the parsed answer, a falsy value when no engine gave one, or None
+    when the user cancelled. Failures are reported the way the speech table reports them."""
+    from ..providers.base import TranslationRequest
+    errors=counter.setdefault('errors',[])
+    for provider_id,secret,model,endpoint,opts in thread.engines:
+        if thread._cancelled():
+            return None
+        label=ENGINE_LABELS.get(provider_id,provider_id)
+        try:
+            counter['requests']=counter.get('requests',0)+1
+            thread.stage.emit(f'{what} · {label} 요청 중')
+            as_json=provider_id=='local' and local is not None
+            sys_p,user_p=local if as_json else (system,user)
+            resp=_call_until_cancelled(_make_provider(provider_id,endpoint,opts),
+                TranslationRequest(model,sys_p,user_p,timeout=40,purpose='json' if as_json else 'analysis',cancel=thread._cancelled,
+                                   max_output=max_output,partial_ok=True),
+                secret,thread._cancelled)
+            if thread._cancelled():
+                return None
+            parsed=parse(resp.text)
+        except Exception as e:
+            if thread._cancelled():
+                return None
+            k=getattr(getattr(e,'kind',None),'value','') or type(e).__name__
+            errors.append(f'{label} {k}')
+            detail=str(e).strip().replace('\n',' ')[:100]
+            thread.attempt_failed.emit(f'{what} · {label} 실패 · {k}'+(f' · {detail}' if detail and detail!=k else ''))
+            continue
+        if parsed:
+            _save_analysis_answer(kind, what, label, model, resp.text)
+            return parsed
+        errors.append(f'{label} 쓸 수 있는 답 없음')
+        thread.attempt_failed.emit(f'{what} · {label} · 답은 왔지만 쓸 수 없음'+_answer_excerpt(resp.text))
+        _save_analysis_answer(kind, what, label, model, resp.text)
+    return {}
+
+
+class OverviewThread(QThread):
+    """작품 개요 only (the button on the 작품 메모 tab)."""
+    done = Signal(bool, object)
+    stage = Signal(str)
+    attempt_failed = Signal(str)
+    def __init__(self, engines, overview, parent=None):
+        super().__init__(parent)
+        self.engines=list(engines); self.overview=overview
+    def requestInterruption(self):
+        self._cancel_requested=True
+        super().requestInterruption()
+    def _cancelled(self):
+        return getattr(self,'_cancel_requested',False) or self.isInterruptionRequested()
+    def run(self):
+        from ..book_overview import parse_answer, ANSWER_TOKENS
+        (system,user),local,names=self.overview
+        counter={}
+        res=_ask_analysis(self,'작품 개요','작품 개요 만들기',system,user,local,lambda t: parse_answer(t,names),ANSWER_TOKENS,counter)
+        if res is None: self.done.emit(False,'사용자 취소')
+        elif res: self.done.emit(True,res)
+        else: self.done.emit(False,' · '.join(dict.fromkeys(counter.get('errors') or [])) or '쓸 수 있는 답 없음')
+
+
 class SpeechExtractThread(QThread):
     """Prefer one full-context analysis; use split excerpts only if it fails.
 
@@ -117,8 +179,10 @@ class SpeechExtractThread(QThread):
     done = Signal(bool, object)
     stage = Signal(str)   # what is being asked right now (shown with the elapsed time)
     attempt_failed = Signal(str)   # one engine's failed attempt, logged as it happens
-    def __init__(self, engines, prompts, parse, parent=None, fallback_prompts=None, local_prompts=None, local_fallback_prompts=None):
+    overview_done = Signal(object)   # 작품 개요 made before the table (2026-12)
+    def __init__(self, engines, prompts, parse, parent=None, fallback_prompts=None, local_prompts=None, local_fallback_prompts=None, overview=None):
         super().__init__(parent)
+        self.overview=overview   # ((system, user), (local system, local user), names) or None
         self.engines=list(engines)
         self.prompts=list(prompts)
         self.fallback_prompts=list(fallback_prompts or [])
@@ -136,8 +200,23 @@ class SpeechExtractThread(QThread):
 
     def run(self):
         from ..providers.base import TranslationRequest
-        from ..speech_levels import MAX_ROWS
+        from ..speech_levels import MAX_ROWS, add_genders, vote_rows
         errors=[]; used=set(); requests=0
+        if self.overview:
+            # 작품 개요 first: its character genders decide 누나 / 언니 in the table below.
+            from ..book_overview import parse_answer, ANSWER_TOKENS
+            (o_sys,o_user),o_local,o_names=self.overview
+            counter={}
+            ov=_ask_analysis(self,'작품 개요','작품 개요 만들기',o_sys,o_user,o_local,lambda t: parse_answer(t,o_names),ANSWER_TOKENS,counter)
+            if ov is None:
+                self.done.emit(False,'사용자 취소'); return
+            if ov:
+                self.overview_done.emit(ov)
+                genders=ov.get('genders') or {}
+                if genders:
+                    add=lambda pairs: [(sp,add_genders(up,genders)) for sp,up in pairs]
+                    self.prompts=add(self.prompts); self.fallback_prompts=add(self.fallback_prompts)
+                    self.local_prompts=add(self.local_prompts); self.local_fallback_prompts=add(self.local_fallback_prompts)
 
         def analyse(system, user, what, local=None):
             nonlocal requests
@@ -178,16 +257,23 @@ class SpeechExtractThread(QThread):
                 _save_analysis_answer('인물 말투표', what, label, model, resp.text)
             return []
 
-        # One 6,000-character sample supplies a coherent view of all the evidence.
+        # One 6,000-character sample per request; a long book gets up to three samples from
+        # different parts of it (2026-12), and a pair seen in several takes the level most
+        # of them chose. A short book is still one request, as before.
+        results=[]; failed_main=0
         for n,(system,user) in enumerate(self.prompts):
-            result=analyse(system,user,'전체 대사 분석',self.local_prompts[n] if n<len(self.local_prompts) else None)
+            what='전체 대사 분석' if len(self.prompts)==1 else f'대사 분석 {n+1}/{len(self.prompts)}묶음'
+            result=analyse(system,user,what,self.local_prompts[n] if n<len(self.local_prompts) else None)
             if result is None:
                 self.done.emit(False,'사용자 취소'); return
-            if result:
-                self.done.emit(True,{'rows':result[:MAX_ROWS], 'parts':1,'failed':0,
-                                     'errors':errors,'used':sorted(used),
-                                     'requests':requests,'conflicts':0})
-                return
+            if result: results.append(result)
+            else: failed_main+=1
+        if results:
+            rows,voted=vote_rows(results)
+            self.done.emit(True,{'rows':rows[:MAX_ROWS], 'parts':len(self.prompts),'failed':failed_main,
+                                 'errors':errors,'used':sorted(used),
+                                 'requests':requests,'conflicts':0,'voted':voted})
+            return
 
         # A failed/empty full sample alone is not sufficient evidence; split only now.
         if not self.fallback_prompts:
@@ -731,8 +817,29 @@ class MainWindow(QMainWindow):
             combo.setFocusPolicy(Qt.StrongFocus); combo.installEventFilter(self._wheel_guard)
         # Opening the tab always shows it from the top, where the options are.
         self.tabs.currentChanged.connect(lambda i: self.tabs.widget(i) is self.lang_scroll and self.lang_scroll.verticalScrollBar().setValue(0))
+        self.tabs.currentChanged.connect(lambda i: self.tabs.widget(i) is getattr(self,'_overview_page',None) and self._refresh_overview_quietly())
 
         memory=QWidget(); mv=QVBoxLayout(memory)
+        # 작품 개요 (2026-12): made automatically with the speech table, editable, sent as reference.
+        from ..book_overview import OverviewStore
+        self.overview_store=OverviewStore(DATA_DIR)
+        ov_row=QHBoxLayout(); ov_title=QLabel('작품 개요 (자동 · 결말 제외)'); ov_title.setStyleSheet('font-weight:600;')
+        ov_row.addWidget(ov_title); ov_row.addStretch(1)
+        self.overview_generate=QPushButton('작품 개요 자동 생성'); self.overview_generate.clicked.connect(self._generate_overview)
+        self.overview_generate.setToolTip('원문 앞부분과 책 앞 70% 곳곳의 글을 엔진에 보내 어떤 소설인지(장르·배경·주요 인물·관계·분위기)를\n'
+                                          '약 500~1,000자로 받습니다. 결말은 넣지 않습니다. 인물 성별도 함께 받아 말투표의 호칭(누나·언니 등)에 씁니다.\n'
+                                          '번역 시작 때 말투표를 자동으로 만들면 개요도 그때 함께 만들어집니다.')
+        ov_row.addWidget(self.overview_generate); mv.addLayout(ov_row)
+        self.overview_box=QPlainTextEdit(); self.overview_box.setMaximumHeight(170)
+        self.overview_box.setPlaceholderText('번역을 시작할 때 말투표와 함께 자동으로 만들어집니다. 고쳐 써도 다시 번역하지 않고 다음 번역부터 참고합니다.\n'
+                                             '마지막 줄 "인물 성별: 이름(남), 이름(여)"는 호칭(누나·언니, 형·오빠)을 고정하는 데 쓰입니다.')
+        self.overview_box.setToolTip('번역할 때 참고로만 함께 보냅니다(번역문에 넣지 않음). 고쳐도 처음부터 다시 번역하지 않습니다.')
+        self._overview_filling=False; self._overview_dirty=False; self._overview_shown_key=None
+        self._overview_timer=QTimer(self); self._overview_timer.setSingleShot(True); self._overview_timer.setInterval(800)
+        self._overview_timer.timeout.connect(self._flush_overview_save)
+        self.overview_box.textChanged.connect(self._overview_edited)
+        mv.addWidget(self.overview_box)
+        self._overview_page=memory
         mem_help=QLabel('작품 전체에서 유지해야 할 인물 관계·말투·세계관 정보를 간단히 적으세요. 예: “A는 B에게 반말, B는 A에게 존댓말.” 너무 긴 줄거리 전체를 넣기보다는 번역 일관성에 필요한 사실만 적는 것이 좋습니다.')
         mem_help.setWordWrap(True); mv.addWidget(mem_help)
         self.book_memory=QPlainTextEdit(); self.book_memory.setPlaceholderText('예) 하야토 → 미사키: 반말\n미사키 → 하야토: 존댓말\n두 사람은 연인 관계\n왕레이는 천현문의 장로')
@@ -2051,6 +2158,9 @@ class MainWindow(QMainWindow):
             pass
 
     def _load_workspace(self):
+        # 작품 개요 of the newly opened source: after the source text is read (the caller
+        # decodes it right after this), so a moment later.
+        if hasattr(self,'overview_box'): QTimer.singleShot(0,self._refresh_overview_quietly)
         key=self._workspace_key()
         if not key:return
         state=self.workspace_store.get(key)
@@ -2299,6 +2409,14 @@ class MainWindow(QMainWindow):
             except Exception: ctx={}
             if ctx:
                 user_local=term_prompts(cands,'en',policy,existing,earlier=self._term_earlier,contexts=ctx)[1]
+        elif self.pm.active.source_language in ('zh','ja'):
+            # Chinese / Japanese (2026-12): a short piece of the book for the frequent
+            # candidates, for the local model only (cloud engines still get no prose).
+            from ..term_extraction import cjk_candidate_contexts
+            try: ctx=cjk_candidate_contexts(source,cands)
+            except Exception: ctx={}
+            if ctx:
+                user_local=term_prompts(cands,self.pm.active.source_language,policy,existing,earlier=self._term_earlier,contexts=ctx)[1]
         self._term_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인명·용어 추출'; self._analysis_is_auto=auto; self._analysis_lines=[]
         self._analysis_log(('번역 전 ' if auto else '')+f'인명·용어 추출 시작 · 후보 {len(cands)}개'
@@ -2675,11 +2793,12 @@ class MainWindow(QMainWindow):
     def _build_speech_tab(self):
         from ..speech_levels import LEVELS, LEVEL_HINTS
         tab=QWidget(); v=QVBoxLayout(tab)
-        help=QLabel('인물끼리 서로 어떤 말투(반말·존댓말)를 쓰는지 정해 두면, 책 전체에서 같은 두 사람의 말투가 흔들리지 않습니다. '
+        help=QLabel('인물끼리 서로 어떤 말투(반말·존댓말)와 호칭(누나·언니·형·오빠 등)을 쓰는지 정해 두면, 책 전체에서 같은 두 사람의 말투와 호칭이 흔들리지 않습니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
                     '틀린 줄만 고치거나 지우세요. 고쳐도 처음부터 다시 번역하지 않고 다음 요청부터 적용됩니다.')
         help.setWordWrap(True); help.setStyleSheet('color:#4b5563;'); v.addWidget(help)
-        self.speech_table=QTableWidget(0,4); self.speech_table.setHorizontalHeaderLabels(['화자','상대','말투','관계·메모'])
+        self.speech_table=QTableWidget(0,5); self.speech_table.setHorizontalHeaderLabels(['화자','상대','말투','호칭','관계·메모'])
+        self.speech_table.horizontalHeaderItem(3).setToolTip('화자가 상대를 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
         hh=self.speech_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch)
         self.speech_table.verticalHeader().setVisible(False); self.speech_table.setMinimumHeight(150)
         self.speech_table.setToolTip('\n'.join(f'{lv}: {LEVEL_HINTS[lv]}' for lv in LEVELS))
@@ -2688,7 +2807,7 @@ class MainWindow(QMainWindow):
         self.speech_add=QPushButton('말투 추가'); self.speech_add.clicked.connect(lambda: self._add_speech_row({}))
         self.speech_delete=QPushButton('말투 삭제'); self.speech_delete.clicked.connect(self._delete_speech_rows)
         self.speech_generate=QPushButton('말투표 자동 생성'); self.speech_generate.clicked.connect(self._generate_speech)
-        self.speech_generate.setToolTip('확정 용어집의 인물 이름과 원문 대사 일부(책 전체에서 고르게 약 6천 자)를 엔진에 보내, 누가 누구에게 어떤 말투를 쓰는지 표로 받습니다. 요청 1회.')
+        self.speech_generate.setToolTip('확정 용어집의 인물 이름과 원문 대사 일부(책 전체에서 고르게, 긴 책은 약 6천 자씩 최대 3묶음)를 엔진에 보내,\n누가 누구에게 어떤 말투·호칭을 쓰는지 표로 받습니다. 작품 개요가 없으면 먼저 개요(인물 성별 포함)를 만듭니다.')
         self.auto_speech=QCheckBox('번역 시작 시 자동 생성')
         self.auto_speech.setToolTip('말투표가 비어 있으면 번역을 시작할 때 한 번 자동으로 만듭니다(파일·붙여넣은 글). 실패해도 번역은 그대로 시작합니다.\n폴더 번역: 각 파일 독립 작품이면 파일마다 따로, 한 작품의 연속 파일이면 새 인물이 나온 파일에서 새 짝만 더합니다(이미 있는 줄은 그대로).')
         try: self.auto_speech.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('auto_speech_table',True)))
@@ -2720,7 +2839,8 @@ class MainWindow(QMainWindow):
             lv=normalize_level(r.get('level','')) or '반말'; combo.setCurrentIndex(max(0,combo.findText(lv)))
             combo.currentIndexChanged.connect(lambda _i: (self._save_workspace(), self._update_speech_tab_title()))
             self.speech_table.setCellWidget(i,2,combo)
-            self.speech_table.setItem(i,3,QTableWidgetItem(str(r.get('note',''))))
+            self.speech_table.setItem(i,3,QTableWidgetItem(str(r.get('address',''))))
+            self.speech_table.setItem(i,4,QTableWidgetItem(str(r.get('note',''))))
         finally:
             self._filling_speech=False
         if not r: self.speech_table.setCurrentCell(i,0); self.speech_table.editItem(self.speech_table.item(i,0))
@@ -2751,7 +2871,7 @@ class MainWindow(QMainWindow):
         for i in range(self.speech_table.rowCount()):
             cell=lambda c: (self.speech_table.item(i,c).text().strip() if self.speech_table.item(i,c) else '')
             combo=self.speech_table.cellWidget(i,2)
-            rows.append({'speaker':cell(0),'listener':cell(1),'level':combo.currentText() if combo else '','note':cell(3)})
+            rows.append({'speaker':cell(0),'listener':cell(1),'level':combo.currentText() if combo else '','address':cell(3),'note':cell(4)})
         return clean_rows(rows)
 
     def _address_note(self) -> str:
@@ -2827,6 +2947,144 @@ class MainWindow(QMainWindow):
             return self.source_text or ''      # the folder file being prepared
         return self.preview.toPlainText() if self._preview_edited() else (self.source_text if self.input_mode=='single' else '')
 
+    # ------------------------------------------------------------ 작품 개요 (2026-12)
+    def _overview_key(self) -> str:
+        # The sha of a 20 MB book takes a moment: worked out once per opened source text.
+        src=getattr(self,'source_text',None)
+        cache=getattr(self,'_overview_key_cache',None)
+        if src and cache is not None and cache[0] is src:
+            return cache[1]
+        key=self._source_sha()
+        if src and key:
+            self._overview_key_cache=(src,key)
+        if not key:
+            src=self._speech_source() if hasattr(self,'preview') else ''
+            key=hashlib.sha256(src.encode('utf-8')).hexdigest() if src.strip() else ''
+        return key
+
+    def _refresh_overview_box(self, force: bool = False):
+        """Show the 작품 개요 of the source now open (kept per source text)."""
+        if not hasattr(self,'overview_box'): return
+        key=self._overview_key()
+        if key==self._overview_shown_key and not force: return
+        self._flush_overview_save()
+        self._overview_shown_key=key
+        self._overview_filling=True
+        try: self.overview_box.setPlainText(self.overview_store.get(key) if key else '')
+        finally: self._overview_filling=False
+
+    def _refresh_overview_quietly(self):
+        try: self._refresh_overview_box()
+        except Exception: pass
+
+    def _overview_edited(self):
+        if self._overview_filling: return
+        self._overview_dirty=True; self._overview_timer.start()
+
+    def _flush_overview_save(self):
+        if not getattr(self,'_overview_dirty',False): return
+        self._overview_dirty=False
+        if self._overview_shown_key:
+            self.overview_store.put(self._overview_shown_key,self.overview_box.toPlainText())
+
+    def _overview_for_job(self) -> str:
+        """The 작품 개요 the job sends as reference ('' for a document)."""
+        if self.content_kind!='novel' or not hasattr(self,'overview_store'): return ''
+        try:
+            self._refresh_overview_box(); self._flush_overview_save()
+            text=self.overview_store.get(self._overview_key())
+        except Exception:
+            text=''
+        if not text and self.input_mode=='folder' and self.batch_relation.currentData()=='continuous':
+            text=getattr(self,'_batch_overview_last','') or ''
+        return text
+
+    def _overview_request(self, source: str, names: dict, lang: str, force: bool = False):
+        """The 작품 개요 question for the analysis thread, or None when the book has one
+        already (or is a document, or 한 작품의 연속 파일 already made one)."""
+        from ..book_overview import sample_text, build_prompts
+        if self.content_kind!='novel' or lang not in ('zh','ja','en') or not hasattr(self,'overview_store'): return None
+        if not force:
+            if self.overview_store.get(self._overview_key()): return None
+            if (getattr(self,'_batch_analysis',None) is not None and self._batch_analysis.get('continuous')
+                    and getattr(self,'_batch_overview_last','')): return None
+        samples=sample_text(source,lang)
+        if len(samples)<200: return None
+        return (build_prompts(samples,names,lang),build_prompts(samples,names,lang,as_json=True),dict(names))
+
+    def _overview_made(self, res, key: str, auto: bool):
+        from ..book_overview import compose
+        if not isinstance(res,dict) or not key: return
+        text=compose(res.get('overview',''),res.get('genders') or {})
+        if key==self._overview_shown_key: self._flush_overview_save()
+        if self.overview_store.get(key): return       # written by hand meanwhile: kept
+        self.overview_store.put(key,text)
+        if getattr(self,'_batch_analysis',None) is not None and self._batch_analysis.get('continuous'):
+            self._batch_overview_last=text
+        if key==self._overview_shown_key: self._refresh_overview_box(force=True)
+        g=res.get('genders') or {}
+        self._analysis_log(f'작품 개요 · 만듦 ({len(res.get("overview",""))}자'+(f' · 인물 성별 {len(g)}명' if g else '')
+                           +') · 작품 메모 탭에서 보고 고칠 수 있음 (참고용 · 고쳐도 다시 번역하지 않음)', auto)
+
+    def _generate_overview(self):
+        if self._extracting():
+            if isinstance(self._term_thread, OverviewThread):
+                self._term_thread.requestInterruption(); self.overview_generate.setEnabled(False)
+                self.status.setText('작품 개요 생성 취소 요청 · 중단하는 중…')
+            return
+        if self.worker and self.worker.isRunning(): return
+        if self.content_kind!='novel':
+            QMessageBox.information(self,'작품 개요','작품 개요는 소설 번역에서만 만듭니다.'); return
+        source=strip_marks(self._speech_source())
+        if not source.strip():
+            QMessageBox.information(self,'원문 필요','TXT·PDF·EPUB 한 파일을 선택하거나 원문 창에 글을 붙여넣은 뒤 실행하세요.'); return
+        lang=self.pm.active.source_language
+        roster,_parse_names,_roles=self._speech_roster(source,self._speech_names(),lang)
+        req=self._overview_request(source,roster,lang,force=True)
+        if req is None:
+            QMessageBox.information(self,'작품 개요','이 원문으로는 작품 개요를 만들 수 없습니다(중국어·일본어·영어 소설, 충분한 길이의 원문 필요).'); return
+        if self.overview_box.toPlainText().strip():
+            if QMessageBox.question(self,'작품 개요 다시 만들기','지금 작품 개요를 새로 만든 것으로 바꿀까요?')!=QMessageBox.Yes: return
+        engines=self._extraction_engines()
+        if not engines:
+            QMessageBox.warning(self,'작품 개요','쓸 수 있는 엔진이 없습니다. API 설정에서 엔진을 준비해 주세요.'); return
+        self._overview_target=self._overview_key()
+        self._analysis_kind='작품 개요'; self._analysis_is_auto=False; self._analysis_lines=[]
+        self._analysis_log('작품 개요 만들기 시작 · 엔진 '+self._analysis_engine_text(engines), False)
+        self._lock_inputs(True); self.start.setEnabled(False)
+        self.overview_generate.setEnabled(True); self.overview_generate.setText('개요 생성 취소')
+        self._set_analysis_busy(True,'작품 개요 만드는 중…','작품 개요 만드는 중')
+        self._term_thread=OverviewThread(engines,req,self)
+        self._connect_stage(self._term_thread)
+        self._overview_result=(False,'작품 개요 만들기가 종료되었습니다.')
+        self._term_thread.done.connect(lambda ok,res:setattr(self,'_overview_result',(ok,res)))
+        self._term_thread.finished.connect(self._overview_finished); self._term_thread.start()
+        self._update_ready_state()
+
+    def _overview_finished(self):
+        from ..book_overview import compose
+        ok,res=self._overview_result; thread=self._term_thread; self._term_thread=None
+        if thread is not None: thread.deleteLater()
+        took=self._analysis_took()
+        self._lock_inputs(False); self.overview_generate.setText('작품 개요 자동 생성'); self._set_analysis_busy(False)
+        if getattr(self,'_close_after_extract',False):
+            self.close(); return
+        key=getattr(self,'_overview_target','')
+        if ok and isinstance(res,dict) and key:
+            text=compose(res.get('overview',''),res.get('genders') or {})
+            self.overview_store.put(key,text)
+            if key==self._overview_shown_key: self._refresh_overview_box(force=True)
+            g=res.get('genders') or {}
+            note=f'작품 개요 · 만듦 ({len(res.get("overview",""))}자'+(f' · 인물 성별 {len(g)}명' if g else '')+f') · 걸린 시간 {took}'
+            self.on_worker_issue(note); self.status.setText(note)
+            self.tabs.setCurrentWidget(self.book_memory.parentWidget())
+        elif res=='사용자 취소':
+            self.status.setText('작품 개요 만들기 취소됨')
+        else:
+            note=f'작품 개요 만들기 실패 · {str(res)[:200]}'+(f' · 걸린 시간 {took}' if took else '')
+            self.on_worker_issue(note); QMessageBox.warning(self,'작품 개요',note)
+        self._update_ready_state()
+
     def _speech_auto_due(self) -> bool:
         # _speech_force_once: names were just split in the 한글 이름 겹침 window and the user
         # asked for a new speech table, so it is built even with the automatic option off.
@@ -2868,7 +3126,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,'말투표 자동 생성',self._speech_fail)
 
     def _begin_speech_extraction(self, auto: bool) -> bool:
-        from ..speech_levels import sample_dialogue, build_prompts, parse_table, split_samples
+        from ..speech_levels import sample_dialogue, build_prompts, parse_table, split_samples, SAMPLE_CHARS
         from ..lexical_guidance import extra_pack
         self._speech_fail=''
         names=self._speech_names(); source=self._speech_source(); lang=self.pm.active.source_language
@@ -2879,24 +3137,30 @@ class MainWindow(QMainWindow):
         # first rows of the glossary table). Answers may name any glossary entry or role.
         source=strip_marks(source)   # after the key: invisible marks never split a name (v2.6.3)
         roster,parse_names,roles=self._speech_roster(source,names,lang)
-        samples=sample_dialogue(source,roster,cues=cues) if len(roster)>=2 else ''
+        # Up to three 6,000-character samples from different parts of a long book (2026-12).
+        samples=sample_dialogue(source,roster,cues=cues,limit=SAMPLE_CHARS*3) if len(roster)>=2 else ''
         if not samples:
             self._speech_fail='인물 말투표 · 원문에서 인물 이름이 나오는 대사를 찾지 못해 말투표 없이 번역합니다'; return False
         engines=self._extraction_engines()
         if not engines:
             self._speech_fail='인물 말투표 · 쓸 수 있는 엔진이 없어 말투표 없이 번역합니다'; return False
         provider_id=engines[0][0]
-        prompts=[build_prompts(samples,roster,lang)]
-        parts=split_samples(samples)
+        if len(samples)<=int(SAMPLE_CHARS*1.2):
+            main=[samples]; parts=split_samples(samples)               # a short book: one request, as before
+        else:
+            main=split_samples(samples,parts=min(3,-(-len(samples)//SAMPLE_CHARS))); parts=split_samples(samples,parts=6)
+        prompts=[build_prompts(m,roster,lang) for m in main]
         fallback_prompts=[build_prompts(part,roster,lang) for part in parts]
-        local_prompts=[build_prompts(samples,roster,lang,as_json=True)]
+        local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
         local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
+        overview=self._overview_request(source,roster,lang)
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인물 말투표'; self._analysis_is_auto=auto; self._analysis_lines=[]
         self._analysis_log(('번역 전 ' if auto else '')+f'인물 말투표 만들기 시작 · 용어집 {len(names)}개 중 대사에 많이 나오는 인물 {len(roster)-len(roles)}명'
                            +(f' + 화자·가족 호칭 {len(roles)}개' if roles else '')
                            +(' ('+', '.join(list(roster.values())[:8])+(' …' if len(roster)>8 else '')+')' if roster else '')
-                           +f' · 대사 표본 {len(samples):,}자 · 엔진 '+self._analysis_engine_text(engines), auto)
+                           +f' · 대사 표본 {len(samples):,}자'+(f'({len(main)}묶음)' if len(main)>1 else '')
+                           +(' · 작품 개요도 함께 만듦' if overview else '')+' · 엔진 '+self._analysis_engine_text(engines), auto)
         self._lock_inputs(True); self.start.setEnabled(False)
         self.speech_generate.setEnabled(True); self.speech_generate.setText('말투표 생성 취소'); self.status.setText(('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · {provider_id}')
         self._speech_skip=False
@@ -2904,7 +3168,10 @@ class MainWindow(QMainWindow):
                                 ('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명')
         self._term_thread=SpeechExtractThread(engines,prompts,lambda text,n=dict(parse_names): parse_table(text,n),self,
                                               fallback_prompts=fallback_prompts,local_prompts=local_prompts,
-                                              local_fallback_prompts=local_fallback)
+                                              local_fallback_prompts=local_fallback,overview=overview)
+        if overview:
+            okey=self._overview_key()
+            self._term_thread.overview_done.connect(lambda res,k=okey,a=auto: self._overview_made(res,k,a))
         self._connect_stage(self._term_thread)
         self._speech_result=(False,'말투표 만들기가 종료되었습니다.')
         self._term_thread.done.connect(lambda ok,res:setattr(self,'_speech_result',(ok,res)))
@@ -2954,7 +3221,8 @@ class MainWindow(QMainWindow):
         if ok and not stale:
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
             requests=info.get('requests',0); conflicts=info.get('conflicts',0)
-            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 말투 충돌 {conflicts}쌍 제외' if conflicts else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
+            voted=info.get('voted',0)
+            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 말투 충돌 {conflicts}쌍 제외' if conflicts else '')+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍은 많이 나온 쪽으로' if voted else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
             note=(f'인물 말투표 자동 생성 · {len(rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in rows[:6])+(' …' if len(rows)>6 else '')
                   if rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
         else:
@@ -3978,6 +4246,8 @@ class MainWindow(QMainWindow):
                 combo=self.speech_table.cellWidget(r,2)
                 if combo is not None: combo.setEnabled(not locked)
         self.book_memory.setReadOnly(bool(locked))
+        if hasattr(self,'overview_box'):
+            self.overview_box.setReadOnly(bool(locked)); self.overview_generate.setEnabled(not locked)
         self.preview.setReadOnly(bool(locked) or self.input_mode=='folder' or getattr(self,'_preview_mode','source')=='result')
         for w in (self.health_btn,self.advanced_btn,self.api_btn,self.reset_settings_btn,self.single_btn,self.recent_btn,self.folder_btn,self.out_btn,self.out_reset,self.lang,self.model,self.alt_model,self.mode,self.encoding,self.lang_option,self.term_add,self.term_delete,self.term_import,self.term_export,self.term_extract,self.name_option,self.speech_add,self.speech_delete,self.speech_generate,self.auto_speech,self.use_common,self.common_btn,self.batch_memory_common,self.restart_btn,self.batch_exclude_btn,self.batch_rescan_btn):
             w.setEnabled(not locked)
@@ -3991,6 +4261,8 @@ class MainWindow(QMainWindow):
         if locked and task is not None and task.isRunning():
             if isinstance(task, SpeechExtractThread):
                 self.speech_generate.setEnabled(not task.isInterruptionRequested())
+            elif isinstance(task, OverviewThread):
+                self.overview_generate.setEnabled(not task.isInterruptionRequested())
             elif isinstance(task, TermExtractThread):
                 self.term_extract.setEnabled(not task.isInterruptionRequested())
 
@@ -4365,6 +4637,7 @@ class MainWindow(QMainWindow):
                             'auto_sha':getattr(self,'_auto_terms_sha',''),'speech_done':bool(getattr(self,'_speech_done_saved',False)),
                             'declined':bool(getattr(self,'_terms_declined_saved',False))}
         self._batch_scope=None; self._batch_job_terms=None; self._batch_analysis=None; self._batch_notes={}
+        self._batch_overview_last=''   # 한 작품의 연속 파일: the first file's 작품 개요 serves the rest
         if not isinstance(getattr(self,'_batch_marks',None),dict): self._batch_marks={}
         if not isinstance(getattr(self,'_batch_auto_terms',None),set): self._batch_auto_terms=set()
         if not isinstance(getattr(self,'_batch_auto_speech',None),set): self._batch_auto_speech=set()
@@ -4713,7 +4986,7 @@ class MainWindow(QMainWindow):
     def _make_worker(self,p,raw,chunks,key_records,model):
         seed_context=self.batch_context if self.input_mode=='folder' and self.batch_relation.currentData()=='continuous' else ''
         terms=self._batch_job_terms if (self.input_mode=='folder' and getattr(self,'_batch_job_terms',None) is not None) else self._terms()
-        return TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value())
+        return TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value(),book_overview=self._overview_for_job())
 
     def _confirm_identity_change(self, keys, model) -> bool:
         """Single file, user present: an earlier job on this source holds translation that the

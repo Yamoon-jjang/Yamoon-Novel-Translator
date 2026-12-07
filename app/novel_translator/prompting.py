@@ -2,6 +2,7 @@ from __future__ import annotations
 import re
 from .profiles import LanguageProfile
 from .language_options import prompt_instructions
+from .zh_variants import to_simplified
 
 PROMPT_VERSION = '12'
 
@@ -233,10 +234,28 @@ def relevant_terms(terms: dict[str, str], source: str) -> dict[str, str]:
     TERM_FILTER_MIN or fewer). Generous on purpose: a term is kept when it, a part of a
     multi-word name or two neighbouring characters of a Han/kana name appear in the source."""
     if not terms or len(terms) <= TERM_FILTER_MIN:
-        return terms
-    text = source or ''
+        return ordered_terms(terms)
+    # Traditional and Simplified spellings of one name match each other (蘇見雪 in the
+    # paragraph, 苏见雪 in the glossary, 2026-12); only the comparison is converted.
+    text = to_simplified(source or '')
     folded = text.casefold()
-    return {a: b for a, b in terms.items() if str(a).strip() and _term_matches(str(a).strip(), text, folded)}
+    return ordered_terms({a: b for a, b in terms.items()
+                          if str(a).strip() and _term_matches(to_simplified(str(a).strip()), text, folded)})
+
+
+def ordered_terms(terms: dict[str, str]) -> dict[str, str]:
+    """The glossary as the model reads it: a longer source before any shorter source it
+    contains (林雨晴 before 林雨), so a short name is not taken for the start of a longer
+    one (2026-12). Otherwise the user's order is kept. The job identity never uses this
+    order (it sorts the glossary itself), so nothing is translated again."""
+    if not terms:
+        return terms
+    keys = [str(k).strip() for k in terms]
+    nested = len(keys) > 400 or any(a != b and a and a in b for a in keys for b in keys)
+    if not nested:
+        return terms
+    # sorted() is stable: entries of the same length keep the user's order.
+    return dict(sorted(terms.items(), key=lambda kv: -len(str(kv[0]).strip())))
 
 
 def build_user_prompt(chunk_text: str, terms: dict[str, str], previous_context: str = '', recovery_mode: bool = False, book_memory: str = '', language_options: dict | None = None, lexical_guidance: dict[str,str] | None = None, recovery_reason: str = 'format') -> str:

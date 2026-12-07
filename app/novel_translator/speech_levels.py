@@ -279,6 +279,32 @@ def split_samples(samples: str, parts: int = 3) -> list[str]:
     return [o for o in out if o.strip()]
 
 
+# 호칭 column (2026-12): what the speaker calls the listener, fixed for the whole book, so a
+# 姐 that was 누나 does not turn into 언니 halfway through.
+ADDRESS_HINT = ('the Korean word this speaker uses to address or refer to this listener when the excerpts show a '
+                'form of address or kinship word (누나, 언니, 형, 오빠, 사부님, 선배, 아가씨, 여보 …), chosen from the '
+                'speaker\'s gender and their relationship; empty when the excerpts show none. Never a name alone.')
+ADDRESS_MAX = 12
+
+
+def gender_block(genders: dict | None) -> str:
+    """Known genders of the listed characters, for the speech-table question."""
+    rows = [(n, g) for n, g in (genders or {}).items() if g in ('male', 'female')]
+    if not rows:
+        return ''
+    return ('[CHARACTER GENDERS — from an earlier reading of the book]\n'
+            + '\n'.join(f'- {n}: {"male" if g == "male" else "female"}' for n, g in rows[:60])
+            + '\nA male speaker calls an older woman 누나 and an older man 형; a female speaker calls them 언니 and 오빠.')
+
+
+def add_genders(user_prompt: str, genders: dict | None) -> str:
+    """The speech-table question with the character genders added (before the level list)."""
+    block = gender_block(genders)
+    if not block or '[KOREAN SPEECH LEVELS]' not in user_prompt:
+        return user_prompt
+    return user_prompt.replace('[KOREAN SPEECH LEVELS]', block + '\n\n[KOREAN SPEECH LEVELS]', 1)
+
+
 def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool = False) -> tuple[str, str]:
     lang_name = {'zh': 'Chinese', 'ja': 'Japanese', 'en': 'English', 'ko': 'Korean'}.get(lang, 'source-language')
     roster = '\n'.join(f'- {src} = {ko}' for src, ko in list(names.items())[:60])
@@ -308,8 +334,9 @@ Choose from these by the relationship the excerpts show, then keep it fixed for 
 
 [OUTPUT]
 One line per directed pair, at most {MAX_ROWS} lines, using the Korean names exactly as listed above:
-화자<TAB>상대<TAB>말투<TAB>관계(짧은 한국어)
+화자<TAB>상대<TAB>말투<TAB>관계(짧은 한국어)<TAB>호칭
 말투 must be one of: {', '.join(LEVELS)}.
+호칭 = {ADDRESS_HINT}
 List only pairs where the excerpts make the speaker and the listener clear. If nothing is clear, output nothing."""
     if any(v == NARRATOR for v in (names or {}).values()) or any(k.count('/') for k in (names or {})):
         user = user.replace('[KOREAN SPEECH LEVELS]', '[ROLES IN THE LIST]\n'
@@ -326,10 +353,11 @@ List only pairs where the excerpts make the speaker and the listener clear. If n
         # Local models: Ollama's JSON mode keeps the answer readable (a tab-separated table is
         # often rewritten with spaces, arrows or a literal "<TAB>"). Same question, same rules.
         user = user.split('[OUTPUT]')[0] + f"""[OUTPUT]
-Return ONLY one JSON object: {{"pairs": [{{"speaker": "...", "listener": "...", "level": "...", "relation": "..."}}]}}
+Return ONLY one JSON object: {{"pairs": [{{"speaker": "...", "listener": "...", "level": "...", "relation": "...", "address": "..."}}]}}
 - speaker / listener: the Korean names exactly as listed above
 - level: one of {', '.join(LEVELS)}
 - relation: a short Korean note (모녀, 사제, 친구 …)
+- address: {ADDRESS_HINT}
 At most {MAX_ROWS} pairs. List only pairs where the excerpts make the speaker and the listener clear.
 If nothing is clear, return {{"pairs": []}}."""
         system = system.replace('Output plain text lines only.', 'Output one JSON object only.')
@@ -340,14 +368,16 @@ _JSON_ITEM = re.compile(r'\{[^{}]*\}')
 _KEY = {'speaker': 'speaker', '화자': 'speaker', 'from': 'speaker',
         'listener': 'listener', '상대': 'listener', 'to': 'listener',
         'level': 'level', '말투': 'level', 'speech_level': 'level',
-        'relation': 'note', '관계': 'note', 'note': 'note'}
+        'relation': 'note', '관계': 'note', 'note': 'note',
+        'address': 'address', '호칭': 'address', 'form_of_address': 'address'}
 # The same keys as models also write them (speechLevel, speech level, register, addressee).
 _KEY_LOOSE = {re.sub(r'[\s_\-]', '', k): v for k, v in _KEY.items()}
 _KEY_LOOSE.update({'speechlevel': 'level', 'speechstyle': 'level', 'register': 'level', 'politeness': 'level',
                    'formality': 'level', 'honorificlevel': 'level', '말투수준': 'level', '높임': 'level',
                    'addressee': 'listener', 'target': 'listener', 'relationship': 'note',
                    '说话者': 'speaker', '说话人': 'speaker', '听者': 'listener', '听话者': 'listener', '对象': 'listener',
-                   '语气': 'level', '语体': 'level', '关系': 'note', '話者': 'speaker', '相手': 'listener', '口調': 'level', '関係': 'note'})
+                   '语气': 'level', '语体': 'level', '关系': 'note', '話者': 'speaker', '相手': 'listener', '口調': 'level', '関係': 'note',
+                   'formofaddress': 'address', 'addressterm': 'address', 'calls': 'address', '称呼': 'address', '呼び方': 'address'})
 
 
 def _key_field(k) -> str:
@@ -355,8 +385,8 @@ def _key_field(k) -> str:
     return _KEY.get(k.lower()) or _KEY.get(k) or _KEY_LOOSE.get(re.sub(r'[\s_\-]', '', k.lower()), '')
 
 
-def _json_rows(raw: str) -> list[tuple[str, str, str, str]]:
-    """(speaker, listener, level, note) from every {...} item in a JSON answer, also when
+def _json_rows(raw: str) -> list[tuple[str, str, str, str, str]]:
+    """(speaker, listener, level, note, address) from every {...} item in a JSON answer, also when
     the answer was cut off before the closing brackets."""
     import json
     out = []
@@ -373,7 +403,7 @@ def _json_rows(raw: str) -> list[tuple[str, str, str, str]]:
             if field and isinstance(v, str) and field not in row:
                 row[field] = v
         if 'speaker' in row and 'listener' in row:
-            out.append((row['speaker'], row['listener'], row.get('level', ''), row.get('note', '')))
+            out.append((row['speaker'], row['listener'], row.get('level', ''), row.get('note', ''), row.get('address', '')))
     return out
 
 
@@ -414,6 +444,52 @@ def _elder_level(note: str, level: str, speaker: str = '', listener: str = '') -
     return level
 
 
+_ADDRESS_JUNK = re.compile(r'^(?:없음|없다|none|n/?a|null|-|—|이름|name|호칭 없음)$', re.I)
+
+
+def clean_address(address, speaker: str = '', listener: str = '') -> str:
+    """A usable 호칭: short Korean, not "none", not just the listener's own name."""
+    a = re.sub(r'\s+', ' ', str(address or '')).strip().strip('"“”\'‘’`*()（）[]').strip()
+    if not a or _ADDRESS_JUNK.match(a) or len(a) > ADDRESS_MAX or not re.search(r'[가-힣]', a):
+        return ''
+    if re.search(r'[A-Za-z一-龥぀-ヿ]', a):
+        return ''
+    if listener and a == str(listener).strip():
+        return ''      # a name is not a form of address
+    return a
+
+
+# A male speaker says 누나/형, a female speaker 언니/오빠 (for the same older sister / brother).
+_ADDRESS_FOR = {'male': {'언니': '누나', '오빠': '형', '오라버니': '형님'},
+                'female': {'누나': '언니', '누님': '언니', '형': '오빠', '형님': '오라버니'}}
+_ADDRESS_TAIL = re.compile(r'^(?P<head>.*?)(?P<word>오라버니|언니|오빠|누나|누님|형님|형)$')
+
+
+def address_for_gender(address: str, gender: str) -> str:
+    """The 호칭 as a speaker of that gender says it (단단 언니 -> 단단 누나 for a man)."""
+    swap = _ADDRESS_FOR.get(gender)
+    m = _ADDRESS_TAIL.match(address or '') if swap else None
+    if not m or m.group('word') not in swap:
+        return address
+    head, word = m.group('head'), m.group('word')
+    if word in ('형', '형님') and head and not head.endswith(' '):
+        return address    # 사형 · 의형 · 노형님 are titles, not a brother: never 사오빠
+    return head + swap[word]
+
+
+def apply_genders(rows, genders: dict | None) -> list[dict]:
+    """Rows whose 호칭 matches the speaker's known gender (a model may still write 언니 for
+    a male speaker). Rows of speakers with no known gender are left as they are."""
+    out = []
+    for r in rows or []:
+        g = (genders or {}).get(str(r.get('speaker') or '').strip(), '')
+        a = str(r.get('address') or '')
+        if a and g in ('male', 'female'):
+            r = dict(r, address=address_for_gender(a, g))
+        out.append(r)
+    return out
+
+
 def parse_table(text: str, names: dict[str, str]) -> list[dict]:
     """Strict about the content, tolerant about the shape: both people must be known
     characters (Korean or original name), the level must be one of LEVELS, no self-pairs,
@@ -435,7 +511,8 @@ def parse_table(text: str, names: dict[str, str]) -> list[dict]:
             line = re.sub(r'^(?:[-*•]|\d+[.)])\s*', '', line)
             parts = [p.strip() for p in re.split(r'\t|\s*\|\s*|\s*→\s*|\s*->\s*|\s*=>\s*', line) if p.strip()]
             if len(parts) >= 3 and _clean_name(parts[0]) in ko_names and _clean_name(parts[1]) in ko_names:
-                found.append((_clean_name(parts[0]), _clean_name(parts[1]), parts[2], parts[3] if len(parts) > 3 else ''))
+                found.append((_clean_name(parts[0]), _clean_name(parts[1]), parts[2], parts[3] if len(parts) > 3 else '',
+                              parts[4] if len(parts) > 4 else ''))
                 continue
             # Any other shape: the first two known names in the line, in order, are the
             # speaker and the listener; the first speech level after them is the level.
@@ -453,9 +530,9 @@ def parse_table(text: str, names: dict[str, str]) -> list[dict]:
             if len(hits) == 2 and row_like:   # a row, not a sentence of commentary
                 rest = line[pos:]
                 note = ' '.join(re.findall(r'[(（]([^)）]{1,30})[)）]', rest))
-                found.append((hits[0], hits[1], rest, note))
+                found.append((hits[0], hits[1], rest, note, ''))
     rows, seen = [], set()
-    for speaker, listener, level_text, note in found:
+    for speaker, listener, level_text, note, address in found:
         speaker = ko_names.get(_clean_name(speaker), ''); listener = ko_names.get(_clean_name(listener), '')
         level = normalize_level(level_text) if level_text in LEVELS else _first_level(level_text)
         if not speaker or not listener or speaker == listener or not level:
@@ -466,7 +543,8 @@ def parse_table(text: str, names: dict[str, str]) -> list[dict]:
         seen.add(key)
         note = re.sub(r'\s+', ' ', str(note or '')).strip(' ,:;-')
         level = _elder_level(note, level, speaker, listener)
-        rows.append({'speaker': speaker, 'listener': listener, 'level': level, 'note': note[:40]})
+        rows.append({'speaker': speaker, 'listener': listener, 'level': level, 'note': note[:40],
+                     'address': clean_address(address, speaker, listener)})
         if len(rows) >= MAX_ROWS:
             break
     return rows
@@ -546,11 +624,12 @@ def clean_rows(rows) -> list[dict]:
         try:
             sp = str(r.get('speaker') or '').strip(); li = str(r.get('listener') or '').strip()
             lv = normalize_level(r.get('level') or ''); note = str(r.get('note') or '').strip()[:40]
+            address = clean_address(r.get('address') or '', sp, li)
         except AttributeError:
             continue
         if not sp or not li or sp == li or not lv or (sp, li) in seen:
             continue
-        seen.add((sp, li)); out.append({'speaker': sp, 'listener': li, 'level': lv, 'note': note})
+        seen.add((sp, li)); out.append({'speaker': sp, 'listener': li, 'level': lv, 'note': note, 'address': address})
     gender = narrator_gender(out)
     if gender:
         resolved, seen = [], set()
@@ -559,10 +638,12 @@ def clean_rows(rows) -> list[dict]:
             li = _ROLE_BY_GENDER.get(r['listener'], {}).get(gender, r['listener'])
             if sp == li or (sp, li) in seen:
                 continue
-            note = r['note']
+            note = r['note']; address = r.get('address', '')
             if NARRATOR in (sp, li) and note:
                 note = _note_for(gender, note)    # "아는 언니" from a man's point of view is "아는 누나"
-            seen.add((sp, li)); resolved.append(dict(r, speaker=sp, listener=li, note=note))
+            if sp == NARRATOR and address:
+                address = address_for_gender(address, gender)
+            seen.add((sp, li)); resolved.append(dict(r, speaker=sp, listener=li, note=note, address=address))
         out = resolved
     return out[:60]
 
@@ -577,11 +658,17 @@ def merge_rows(kept, new) -> tuple[list[dict], int]:
     return merged, sum(1 for r in merged if (r['speaker'], r['listener']) not in have)
 
 
-def render_instruction(rows) -> str:
-    rows = clean_rows(rows)
+def render_instruction(rows, genders: dict | None = None) -> str:
+    rows = apply_genders(clean_rows(rows), genders)
     if not rows:
         return ''
-    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: {r['level']}" + (f" ({r['note']})" if r['note'] else '') for r in rows)
+    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: {r['level']}"
+                     + (f", 호칭 '{r['address']}'" if r.get('address') else '')
+                     + (f" ({r['note']})" if r['note'] else '') for r in rows)
+    if any(r.get('address') for r in rows):
+        body += ('\n(호칭 = what this speaker calls this listener in Korean. Whenever the speaker addresses or refers to the '
+                 'listener with a kinship or address word (姐/哥/弟/妹, 师兄/师姐, お姉さん, sis …), write exactly this 호칭, '
+                 'every time and in every chapter; never switch it (누나 ↔ 언니, 형 ↔ 오빠) from one passage to the next.)')
     roles = {r['speaker'] for r in rows} | {r['listener'] for r in rows}
     if NARRATOR in roles or roles & {ko for lang, pairs in ROLE_TERMS.items() if lang != 'ko' for ko, _ in pairs}:
         body += (f'\n({NARRATOR} = the first-person narrator; 엄마, 아빠, 오빠·형 and the like are the family/address '
@@ -606,3 +693,35 @@ def render_instruction(rows) -> str:
             'pairs, use exactly this Korean speech level and keep it the same throughout the book; narration is not affected; '
             'when the speaker or the listener is unclear, infer them from context first; these override the reader\'s style '
             'preferences but never the fixed rules):\n' + body)
+
+
+def vote_rows(results) -> tuple[list[dict], int]:
+    """(rows, pairs the samples disagreed on) from the tables of several samples of one book
+    (2026-12). A pair keeps the level most samples chose (a tie: the earlier sample, which
+    is the earlier part of the book); its relation note and 호칭 come from the samples that
+    chose that level, the most common one first. Pairs only one sample saw are kept."""
+    order, levels, notes, addresses = [], {}, {}, {}
+    for rows in results or []:
+        for r in rows or []:
+            key = (r.get('speaker'), r.get('listener'))
+            if not key[0] or not key[1]:
+                continue
+            if key not in levels:
+                order.append(key); levels[key] = []
+            levels[key].append(r.get('level'))
+            notes.setdefault((key, r.get('level')), []).append(str(r.get('note') or ''))
+            addresses.setdefault((key, r.get('level')), []).append(str(r.get('address') or ''))
+    out, voted = [], 0
+    for key in order:
+        seen = levels[key]
+        if len(set(seen)) > 1:
+            voted += 1
+        best = max(dict.fromkeys(seen), key=lambda lv: (seen.count(lv), -seen.index(lv)))
+        def common(values):
+            values = [v for v in values if v]
+            return max(dict.fromkeys(values), key=values.count) if values else ''
+        out.append({'speaker': key[0], 'listener': key[1], 'level': best,
+                    'note': common(notes.get((key, best), [])),
+                    'address': (common(addresses.get((key, best), []))
+                                or common([a for lv in seen for a in addresses.get((key, lv), [])]))})
+    return out, voted

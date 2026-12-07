@@ -442,8 +442,32 @@ def prepare_candidates(source: str, lang: str, common: dict, current: dict, find
         earlier = {a: b for a, b in earlier.items() if not en_ordinary_word(a, stats)}   # junk stored by an older version
         ordinary = {a for a in current if en_ordinary_word(a, stats)}
     known = {k for k, _ in cands}
+    # Only names already confirmed for this book count as the longer name: a frequent junk
+    # candidate (小葵慢) must never hide a real shared name (小葵).
+    earlier = _own_hits(source, earlier, set(current or {}))
     cands = cands + [(a, source.count(a)) for a in earlier if a not in known]
     return cands, earlier, ordinary
+
+
+def _own_hits(source: str, earlier: dict, longer_names) -> dict:
+    """Shared-glossary hits that occur often enough on their own (2026-12): a Chinese or
+    Japanese entry found mostly inside a longer name of this book (雨晴 inside 林雨晴) is
+    not pulled in as a candidate. Counted the way common_terms.hits counts."""
+    from . import common_terms
+    out = {}
+    for a, b in (earlier or {}).items():
+        a = str(a)
+        longer = sorted((k for k in longer_names if isinstance(k, str) and len(k) > len(a) and a in k),
+                        key=len, reverse=True)
+        if not longer or a.isascii():
+            out[a] = b
+            continue
+        rest = source
+        for k in longer:
+            rest = rest.replace(k, '\x00')
+        if common_terms.present_in(rest, {a: b}):
+            out[a] = b
+    return out
 
 
 def candidate_contexts(text: str, cands: list[tuple[str, int]], limit: int = 80, width: int = 45, stats=None) -> dict[str, str]:
@@ -489,6 +513,28 @@ def candidate_contexts(text: str, cands: list[tuple[str, int]], limit: int = 80,
     return out
 
 
+def cjk_candidate_contexts(text: str, cands: list[tuple[str, int]], limit: int = 70, width: int = 16) -> dict[str, str]:
+    """One short line from the book for each of the most frequent Chinese / Japanese
+    candidates (2026-12), so the local model can tell a name from an ordinary word or a
+    broken piece of a longer name. Like the English lines: for the local model only."""
+    text = text or ''
+    out: dict[str, str] = {}
+    if not text:
+        return out
+    for k, _n in cands:
+        if len(out) >= limit:
+            break
+        i = text.find(k)
+        if i < 0:
+            continue
+        # prefer a use inside dialogue or narration with text on both sides
+        a = max(0, i - width); b = min(len(text), i + len(k) + width)
+        line = re.sub(r'\s+', ' ', text[a:b]).strip()
+        if line:
+            out[k] = line
+    return out
+
+
 def build_prompts(cands: list[tuple[str, int]], lang: str, name_policy: str = '', existing: dict | None = None,
                   earlier: dict | None = None, contexts: dict | None = None) -> tuple[str, str]:
     lang_name = {'zh': 'Chinese', 'ja': 'Japanese', 'en': 'English'}.get(lang, lang)
@@ -531,9 +577,13 @@ def build_prompts(cands: list[tuple[str, int]], lang: str, name_policy: str = ''
     if lang == 'en':
         system += EN_RULES
     ctx = ''
-    if contexts:
+    if contexts and lang == 'en':
         ctx = ('\n\nEXAMPLE USE (one line from the novel, only for candidates that are also ordinary English words; '
                'use it to tell a name from a word):\n' + '\n'.join(f'{k}\t{v}' for k, v in contexts.items()))
+    elif contexts:
+        ctx = ('\n\nEXAMPLE USE (one short piece of the novel around each frequent candidate; use it to tell a name from an '
+               'ordinary word or phrase, and to see the whole name when a candidate is only part of it):\n'
+               + '\n'.join(f'{k}\t{v}' for k, v in contexts.items()))
     policy = f'\n\nNAME POLICY: {name_policy}' if name_policy else ''
     user = f'CANDIDATES (string<TAB>count):\n{rows}{keep}{seen}{ctx}{policy}\n\nReturn the JSON object now.'
     return system, user
@@ -909,8 +959,9 @@ def korean_collisions(terms: dict[str, str], focus=None) -> list[tuple[str, list
     translation would merge two characters into one. [(korean, [sources])], only groups
     that include an entry of `focus` (the entries this extraction added or changed) when
     it is given, so an earlier "keep both" choice is not asked again. Spellings of one
-    word (Susan / SUSAN, full- and half-width) are not a collision."""
+    word (Susan / SUSAN, full- and half-width, 陆沉星 / 陸沉星) are not a collision."""
     import unicodedata
+    from .zh_variants import to_simplified
     groups: dict[str, list[str]] = {}
     for src, ko in (terms or {}).items():
         s = (src or '').strip(); k = re.sub(r'\s+', '', (ko or '').strip())
@@ -921,7 +972,9 @@ def korean_collisions(terms: dict[str, str], focus=None) -> list[tuple[str, list
     for k, sources in groups.items():
         if len(sources) < 2:
             continue
-        if len({unicodedata.normalize('NFKC', s).casefold() for s in sources}) < 2:
+        # Simplified and Traditional spellings of one name (陆沉星 / 陸沉星) are one character,
+        # not a collision (2026-12).
+        if len({to_simplified(unicodedata.normalize('NFKC', s)).casefold() for s in sources}) < 2:
             continue
         if wanted is not None and not wanted.intersection(sources):
             continue

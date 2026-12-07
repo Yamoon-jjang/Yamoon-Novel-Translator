@@ -158,7 +158,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -214,6 +214,10 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             # The source's invisible marks (zero-width characters) are written back into the
             # translation; a paragraph kept as source already has them (v2.6.3).
             body=restore_marks(paragraph.text,body)
+            if front and paragraph.pid in front:
+                # The book's title / author line shows its original (2026-12, novels only).
+                from .front_matter import apply as front_apply
+                body=front_apply(front[paragraph.pid],paragraph.text,body)
         else:
             # Never create a hole in the readable output. The raw source is safer
             # than a missing scene and enables DB-less mixed-language retry later.

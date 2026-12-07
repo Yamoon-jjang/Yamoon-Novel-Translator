@@ -18,6 +18,15 @@ def extra_pack(lang: str) -> dict[str, str]:
     return dict(d) if isinstance(d, dict) else {}
 
 
+def override_pack(lang: str) -> dict[str, str]:
+    """Hints that replace the built-in profile's hint for the same word (2026-12: China-only
+    names in their Chinese form, 抖音 -> 더우인). Kept out of the profile for the same reason
+    as the supplement: the job identity stays the same, nothing is translated again."""
+    extra_pack(lang)    # loads the file
+    d = (_EXTRA_CACHE['data'].get('override') or {}).get(lang, {})
+    return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+
+
 def exclusions(lang: str) -> dict[str, list[str]]:
     """config/lexicon_exclude.json: words that contain a pack entry but mean something else
     (主人公 contains 主人, 在下面 contains 在下). Occurrences inside them are not hints."""
@@ -78,6 +87,7 @@ def relevant_guidance(profile, source_text: str, limit: int = 60) -> dict[str,st
     merged=dict(getattr(profile,'lexical_extra',None) or {})
     merged.update(extra)
     merged.update(data)
+    merged.update(override_pack(getattr(profile,'source_language','')))
     curated=set(data)|set(extra)
     data=merged
     hits=[]

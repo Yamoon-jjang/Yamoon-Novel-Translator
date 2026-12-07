@@ -151,7 +151,8 @@ def test_a_split_name_rebuilds_an_existing_speech_table(qt_app, sandbox, monkeyp
         assert _wait(qt_app, lambda: bool(started) and not w._extracting(), 15)
         assert _FakeDialog.seen[0][2] == {'스잔', '조너선'}
         speech = _speech_prompts(calls)
-        assert len(speech) == 1 and 'Suzanne = 스잔느' in speech[0]
+        # a long book is asked in up to three samples (2026-12); each carries the new name
+        assert 1 <= len(speech) <= 3 and all('Suzanne = 스잔느' in p for p in speech)
         assert all('스잔' != r['speaker'] or r['listener'] != '조너선' for r in w._speech_rows())
         assert w._speech_force_once is False
     finally:
@@ -238,7 +239,7 @@ def test_editing_a_name_the_speech_table_does_not_use_asks_nothing(qt_app, sandb
         _fill(w, {'Susan': '스잔', 'Suzanne': '스잔', 'Jonathan': '조너선', 'Margaret': '마거릿'})
         w._set_speech_rows([{'speaker': '조너선', 'listener': '마거릿', 'level': '반말', 'note': ''}])
         _edit(qt_app, w, 'Suzanne', '스잔느')
-        assert w._speech_rows()[0] == {'speaker': '조너선', 'listener': '마거릿', 'level': '반말', 'note': ''}
+        assert w._speech_rows()[0] == {'speaker': '조너선', 'listener': '마거릿', 'level': '반말', 'note': '', 'address': ''}
     finally:
         w.close()
 
