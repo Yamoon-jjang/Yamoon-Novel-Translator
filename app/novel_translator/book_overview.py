@@ -224,3 +224,26 @@ class OverviewStore:
             atomic_write_text(self.path, json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8', newline='\n')
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------- result file (2026-12)
+# With 작품 개요 on, the result TXT starts with the overview as a short summary for the
+# reader. Only the result shows it: the translation record and the job are not changed.
+SUMMARY_HEAD = '[간략 요약]'
+SUMMARY_TAIL = '[요약 끝]'
+_SUMMARY_AT_START = re.compile(r'^﻿?' + re.escape(SUMMARY_HEAD) + r'[^\n]*\n.*?' + re.escape(SUMMARY_TAIL) + r'[^\n]*(?:\n[ \t　]*)*',
+                               re.S)
+
+
+def summary_block(text: str) -> str:
+    """The block written above the translation ('' when there is no overview)."""
+    body = split(text)[0].strip()
+    if not body:
+        return ''
+    return f'{SUMMARY_HEAD}\n{body[:BODY_MAX]}\n{SUMMARY_TAIL}'
+
+
+def strip_summary(text: str) -> str:
+    """The result text without a leading 간략 요약 block (to compare two results of a book)."""
+    t = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    return _SUMMARY_AT_START.sub('', t, count=1)

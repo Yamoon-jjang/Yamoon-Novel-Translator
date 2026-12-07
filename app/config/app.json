@@ -59,6 +59,7 @@
   "prevent_sleep_while_running": true,
   "confirm_shutdown_after_finish": false,
   "auto_refine_after_translation": false,
+  "book_overview": true,
   "mixed_language_passthrough": {
     "enabled": true,
     "target_language": "ko",

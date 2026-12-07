@@ -431,3 +431,89 @@ def test_continuous_files_make_one_overview(qt_app, world, monkeypatch):
         _no_double_translation(world)
     finally:
         w.close()
+
+
+@pytest.mark.overview
+def test_the_overview_can_be_switched_off_in_the_advanced_settings(qt_app, sandbox, monkeypatch):
+    root, cfg = sandbox
+    app_cfg = json.loads((cfg / 'app.json').read_text(encoding='utf-8'))
+    assert app_cfg.get('book_overview', True) is True                 # on by default
+    app_cfg.update(auto_extract_terms=False, auto_speech_table=True, book_overview=False)
+    (cfg / 'app.json').write_text(json.dumps(app_cfg, ensure_ascii=False), encoding='utf-8')
+    started = []
+    monkeypatch.setattr(ui, 'TranslationWorker', _fake_worker(started))
+    w = _window(monkeypatch)
+    monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *a, **k: None)
+    calls = []
+
+    class Prov:
+        def __init__(self, pid): pass
+        def translate(self, req, secret):
+            calls.append(req.system_prompt)
+            return TranslationResponse(TABLE, 'STOP', {})
+    monkeypatch.setattr(ui, '_make_provider', lambda pid, *a, **k: Prov(pid))
+    monkeypatch.setattr(w, '_extraction_engines', lambda purpose='speech': [('gemini', 'k', 'm', '', None)])
+    p = root / 'book.txt'; p.write_text(BOOK, encoding='utf-8')
+    w._open_txt_path(str(p)); w._apply_profile('zh-ko')
+    from PySide6.QtWidgets import QTableWidgetItem
+    for a, b in BOOK_NAMES.items():
+        r = w.term_table.rowCount(); w.term_table.insertRow(r)
+        w.term_table.setItem(r, 0, QTableWidgetItem(a)); w.term_table.setItem(r, 1, QTableWidgetItem(b))
+    for _ in range(5): qt_app.processEvents()
+    w.overview_store.put(w._overview_key(), '이미 만든 개요다. ' * 20)
+    try:
+        w._sync_overview_option()
+        assert not w.overview_generate.isVisibleTo(w) and '꺼짐' in w._overview_title.text()
+        w.start_translation()
+        assert _wait(qt_app, lambda: bool(started) and not w._extracting(), 15)
+        assert calls and not any('Korean introduction' in s for s in calls)     # not made
+        assert started[0].kw.get('book_overview', '') == ''                     # not sent
+        assert w.overview_store.get(w._overview_key())                          # nor deleted
+    finally:
+        w.close()
+
+
+def test_the_advanced_settings_keep_the_overview_switch(qt_app, sandbox, monkeypatch):
+    from novel_translator.ui import advanced_dialog as ad
+    root, cfg = sandbox
+    w = _window(monkeypatch)
+    try:
+        dlg = ad.AdvancedSettingsDialog(w)
+        assert dlg.book_overview.isChecked()
+        dlg.book_overview.setChecked(False); dlg._save()
+        assert json.loads(Path(dlg.path).read_text(encoding='utf-8'))['book_overview'] is False
+        assert ad.AdvancedSettingsDialog(w).book_overview.isChecked() is False
+    finally:
+        w.close()
+
+
+def test_the_result_starts_with_a_short_summary_when_the_overview_is_on(tmp_path):
+    from novel_translator.rendering import render_snapshot, _same_book
+    from novel_translator.chunking import split_paragraphs
+    from novel_translator.book_overview import strip_summary, summary_block
+    text = '第一章 开始\n\n他来了。'
+    ps = split_paragraphs(text)
+    tr = '\n'.join(f'<P{p.pid:06d}>\n{k}' for p, k in zip(ps, ['제1장 시작', '그가 왔다.']))
+    rows = [{'chunk_index': 0, 'status': 'COMPLETED', 'translation': tr, 'source_text': '\n'.join(f'<P{p.pid:06d}>' for p in ps),
+             'error_type': None, 'error_message': None}]
+    src = tmp_path / 'b.txt'; src.write_text(text, encoding='utf-8')
+    overview = '무협 소설이다. 육침성이 강호에 나간다.\n\n인물 성별: 육침성(남)'
+    out, *_ = render_snapshot([], rows, src, tmp_path / 'o', tmp_path / 'x', ps, owners_root=tmp_path, summary=overview)
+    got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    assert got.startswith('[간략 요약]\n무협 소설이다. 육침성이 강호에 나간다.\n[요약 끝]\n\n제1장 시작')
+    assert '인물 성별' not in got
+    assert strip_summary(got).startswith('제1장 시작') and strip_summary('제1장 시작') == '제1장 시작'
+    # the same book with an edited, new or removed summary is still the same book (no .bak)
+    assert _same_book(Path(out), summary_block('다른 요약이다.') + '\n\n' + strip_summary(got))
+    assert _same_book(Path(out), strip_summary(got))
+    assert not _same_book(Path(out), '전혀 다른 책이다.')
+    # off (no overview): exactly as before
+    out2, *_ = render_snapshot([], rows, tmp_path / 'c.txt', tmp_path / 'o2', tmp_path / 'x', ps, owners_root=tmp_path)
+    assert Path(out2).read_text(encoding='utf-8-sig').replace('\r\n', '\n').startswith('제1장 시작')
+    assert summary_block('') == '' and summary_block('인물 성별: 육침성(남)') == ''
+
+
+def test_the_refinement_keeps_the_summary_markers():
+    from novel_translator.refinement_runtime import paragraph_guard
+    assert paragraph_guard('[간략 요약]', '[간략한 요약]') == '소제목·짧은 줄'
+    assert paragraph_guard('[요약 끝]', '요약 끝') == '소제목·짧은 줄'

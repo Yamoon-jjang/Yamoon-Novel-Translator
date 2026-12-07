@@ -98,6 +98,9 @@ def _same_book(existing: Path, new_text: str) -> bool:
     except OSError:
         return True    # unreadable: leave it to the atomic replace as before
     new = _normalized(new_text)[:SAME_BOOK_PREFIX]
+    # A 간략 요약 at the top (2026-12) may be new, edited or gone: the book is what follows it.
+    from .book_overview import strip_summary
+    old, new = strip_summary(old), strip_summary(new)
     if not old.strip():
         return True    # an empty file holds nothing to keep
     return old == new or new.startswith(old) or old.startswith(new)
@@ -158,7 +161,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = ''):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -224,6 +227,12 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             body=html_line_breaks(paragraph.text)
         rendered.append(paragraph.prefix_before+body+paragraph.separator_after)
     text=''.join(rendered)
+    if summary and text.strip():
+        # 작품 개요 on (2026-12): a short summary above the book, in the result only.
+        from .book_overview import summary_block
+        block=summary_block(summary)
+        if block:
+            text=block+'\n\n'+text
     owners=_load_owners(owners_root); me=_path_key(source_path); owners_changed=False
 
     def other_book(path: Path) -> bool:

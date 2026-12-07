@@ -824,6 +824,7 @@ class MainWindow(QMainWindow):
         from ..book_overview import OverviewStore
         self.overview_store=OverviewStore(DATA_DIR)
         ov_row=QHBoxLayout(); ov_title=QLabel('작품 개요 (자동 · 결말 제외)'); ov_title.setStyleSheet('font-weight:600;')
+        self._overview_title=ov_title
         ov_row.addWidget(ov_title); ov_row.addStretch(1)
         self.overview_generate=QPushButton('작품 개요 자동 생성'); self.overview_generate.clicked.connect(self._generate_overview)
         self.overview_generate.setToolTip('원문 앞부분과 책 앞 70% 곳곳의 글을 엔진에 보내 어떤 소설인지(장르·배경·주요 인물·관계·분위기)를\n'
@@ -840,6 +841,7 @@ class MainWindow(QMainWindow):
         self.overview_box.textChanged.connect(self._overview_edited)
         mv.addWidget(self.overview_box)
         self._overview_page=memory
+        self._sync_overview_option()
         mem_help=QLabel('작품 전체에서 유지해야 할 인물 관계·말투·세계관 정보를 간단히 적으세요. 예: “A는 B에게 반말, B는 A에게 존댓말.” 너무 긴 줄거리 전체를 넣기보다는 번역 일관성에 필요한 사실만 적는 것이 좋습니다.')
         mem_help.setWordWrap(True); mv.addWidget(mem_help)
         self.book_memory=QPlainTextEdit(); self.book_memory.setPlaceholderText('예) 하야토 → 미사키: 반말\n미사키 → 하야토: 존댓말\n두 사람은 연인 관계\n왕레이는 천현문의 장로')
@@ -1182,6 +1184,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self,'고급 설정 열기 실패',f'{type(e).__name__}: {e}'); return
         if dlg.exec():
             self._sync_auto_refine_box()
+            self._sync_overview_option()
             new_kind=canonical_kind(dlg.cfg.get('content_kind'))
             if new_kind!=self.content_kind:
                 self.content_kind=new_kind; self.mode.setCurrentIndex(self.mode.findData('balanced'))
@@ -2987,9 +2990,20 @@ class MainWindow(QMainWindow):
         if self._overview_shown_key:
             self.overview_store.put(self._overview_shown_key,self.overview_box.toPlainText())
 
+    def _overview_enabled(self) -> bool:
+        """고급 설정 · 작품 개요 사용 (on by default)."""
+        try: return load_json(CONFIG_DIR/'app.json').get('book_overview',True) is not False
+        except Exception: return True
+
+    def _sync_overview_option(self):
+        if not hasattr(self,'overview_box'): return
+        on=self._overview_enabled()
+        self.overview_generate.setVisible(on)
+        self._overview_title.setText('작품 개요 (자동 · 결말 제외)' if on else '작품 개요 (꺼짐 · 고급 설정에서 켤 수 있음 · 번역에 보내지 않음)')
+
     def _overview_for_job(self) -> str:
-        """The 작품 개요 the job sends as reference ('' for a document)."""
-        if self.content_kind!='novel' or not hasattr(self,'overview_store'): return ''
+        """The 작품 개요 the job sends as reference ('' for a document, or when it is off)."""
+        if self.content_kind!='novel' or not hasattr(self,'overview_store') or not self._overview_enabled(): return ''
         try:
             self._refresh_overview_box(); self._flush_overview_save()
             text=self.overview_store.get(self._overview_key())
@@ -3004,6 +3018,7 @@ class MainWindow(QMainWindow):
         already (or is a document, or 한 작품의 연속 파일 already made one)."""
         from ..book_overview import sample_text, build_prompts
         if self.content_kind!='novel' or lang not in ('zh','ja','en') or not hasattr(self,'overview_store'): return None
+        if not self._overview_enabled(): return None       # 고급 설정에서 끔
         if not force:
             if self.overview_store.get(self._overview_key()): return None
             if (getattr(self,'_batch_analysis',None) is not None and self._batch_analysis.get('continuous')
