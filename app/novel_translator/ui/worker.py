@@ -503,12 +503,12 @@ class TranslationWorker(QThread):
     # Paragraph IDs per local request (config local_llm.max_paragraphs_per_request). 12 until
     # v2.5.8; 20 sends short-line novels in about a third fewer requests. Groups are evenly
     # sized, so a 27~40 paragraph chunk becomes two requests of 14~20 instead of three or four.
-    # 30 since v2.7.41: chunks of 21~30 paragraphs are common in dialogue-heavy novels and
+    # 30 since v2.7.5 (24 in v2.7.41, 20 before): chunks of 21~30 paragraphs are common in dialogue-heavy novels and
     # each extra request re-reads the whole prompt (3~4 s with a 26B model). The adaptive
     # cap below (never under 20) and the step back to LOCAL_SAFE_PARAGRAPHS still guard a
     # model that misplaces IDs in them.
     LOCAL_DEFAULT_PARAGRAPHS = 30
-    # Shipped defaults of earlier builds (20 until v2.7.4, 24 in the first v2.7.41 build);
+    # Shipped defaults of earlier builds (20 until v2.7.4, 24 in v2.7.41);
     # a config still holding one follows the new default.
     LOCAL_OLD_DEFAULTS = frozenset({20, 24})
     # Step back to LOCAL_SAFE_PARAGRAPHS for the rest of a file once requests above it have
@@ -1149,7 +1149,7 @@ class TranslationWorker(QThread):
                     and any(len(pt.paragraphs) > LOCAL_SAFE_PARAGRAPHS for pt in parts)):
                 # Recovery requests are not checked for a one-line shift, which is safe only
                 # while each piece holds 12 paragraphs or fewer. Halves of a 25~30 paragraph
-                # request (v2.7.41 cap) would hold 13~15, so the retry goes in pieces of at
+                # request (v2.7.5 cap) would hold 13~15, so the retry goes in pieces of at
                 # most 12 instead. Requests of 24 or fewer split exactly as before.
                 parts = self._paragraph_groups(chunk, LOCAL_SAFE_PARAGRAPHS)
             if len(parts) <= 1 or (len(parts) == 1 and parts[0].source_text == chunk.source_text):
