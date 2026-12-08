@@ -2,7 +2,7 @@
 
 Before the speech table is built, the analysis engine reads excerpts from the first part
 of the book and writes what kind of novel it is (genre, period and setting, main
-characters and their relationships, tone) in about 500 to 1,000 Korean characters, never
+characters and their relationships, mood and writing style) in about 800 to 1,300 Korean characters, never
 the ending, plus the gender of each listed character. The overview is shown on the
 작품 메모 tab, where it can be edited, and goes with every translation request as
 reference only. The genders fix the forms of address (누나 / 언니) in the speech table.
@@ -19,8 +19,8 @@ from pathlib import Path
 OVERVIEW_KEY = '__book_overview__'
 STORE_FILE = 'book_overviews.json'
 STORE_MAX = 400
-BODY_MAX = 1200           # characters sent with a translation request
-ANSWER_TOKENS = 2560
+BODY_MAX = 1500           # characters sent with a translation request
+ANSWER_TOKENS = 3072
 GENDER_NAMES_MAX = 15     # only the main people: a long list made a local model loop (v2.7.4)
 # Excerpts: zh/ja are about one token per character, English about 3.5 characters per
 # token. Both stay inside the local model's usual context (12,288) with the answer.
@@ -82,11 +82,19 @@ def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool 
 {samples}
 
 [TASK]
-1. overview: In Korean, about 500 characters (up to 1,000 if the book needs it), say what kind of novel this is:
+1. overview: In Korean, about 800 characters (up to 1,300 if the book needs it), say what kind of novel this is,
+   in some detail:
    genre, period and setting (modern / historical / wuxia / xianxia / fantasy …), the main characters and how they
-   are related, point of view, and tone. Use the Korean names above. Do NOT tell the ending or how conflicts are
-   resolved, and do not summarise chapter by chapter. Plain prose in 2 to 4 short paragraphs separated by a blank
+   are related, and point of view. Use the Korean names above. Do NOT tell the ending or how conflicts are
+   resolved, and do not summarise chapter by chapter. Plain prose in 3 to 5 short paragraphs separated by a blank
    line (\n\n), no headings, no lists.
+   The LAST paragraph describes the writing style and mood as the excerpts show them, concretely, in one to three
+   Korean sentences: the overall mood (comic, light, warm, tense, dark, heavy and solemn, melancholic, erotic …)
+   and how strong it is, and the narration (dry, lyrical, fast-paced, ornate, plain …). Mention how the characters
+   talk ONLY when it is clearly unusual for this kind of book (heavy dialect, archaic speech, constant crude or
+   punning banter …); for ordinary dialogue say nothing about it. Prefer specific wording such as "호쾌하면서도
+   유치하지 않은 코믹함이 깔려 있고, 서술은 빠르고 담백하다" over vague words like "재미있다". Describe only what
+   the excerpts show.
 2. characters: for each character listed above, once, the gender: "male", "female" or "unknown".
    Use the Korean names exactly as listed; never repeat a name and never add names that are not listed.
    Say "unknown" rather than guess.
@@ -258,7 +266,8 @@ def render_instruction(text: str) -> str:
     out = []
     if body:
         out.append('BOOK OVERVIEW (reference only, written for the translator: genre, setting and main characters of THIS '
-                   'book. Use it only to choose fitting Korean vocabulary, period register and forms of address. Never '
+                   'book, and its mood and writing style. Use it only to choose fitting Korean vocabulary, period register, forms of '
+                   'address and a Korean tone that matches the book\'s mood. Never '
                    'output it, never add anything from it to a translation, and never let it change what the SOURCE says):\n'
                    + body[:BODY_MAX])
     rows = [f'{n}: {"male" if g == "male" else "female"}' for n, g in genders.items()]
@@ -317,12 +326,89 @@ _SUMMARY_AT_START = re.compile(r'^﻿?' + re.escape(SUMMARY_HEAD) + r'[^\n]*\n.*
                                re.S)
 
 
-def summary_block(text: str) -> str:
-    """The block written above the translation ('' when there is no overview)."""
+def _size_label(size: int) -> str:
+    size = max(0, int(size or 0))
+    if size >= 1024 * 1024:
+        return f'{size / (1024 * 1024):.2f}MB'      # 1.23MB
+    if size >= 1024:
+        return f'{size / 1024:.2f}KB'               # 502.09KB
+    return f'{size}B'
+
+
+def count_chars(text: str) -> int:
+    """Characters without spaces and line breaks (how Korean readers count a book)."""
+    return len(re.sub(r'\s+', '', str(text or '')))
+
+
+_CJK = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+
+
+def count_words(text: str):
+    """Words split by spaces (Korean 어절, English words); None for Chinese / Japanese,
+    which do not put spaces between words."""
+    text = str(text or '')
+    solid = count_chars(text)
+    if not solid:
+        return 0
+    if len(_CJK.findall(text)) > solid * 0.3:
+        return None
+    return len(re.findall(r'\S+', text))
+
+
+def _count_parts(text: str) -> list[str]:
+    total = len(re.sub(r'[\r\n\ufeff]+', '', text))
+    parts = [f'총 {total:,}자(공백 제외 {count_chars(text):,}자)']
+    words = count_words(text)
+    if words is not None:
+        parts.append(f'단어 {words:,}개')
+    return parts
+
+
+def source_info(size_bytes: int, texts) -> str:
+    """'원문 정보 · 파일 크기 · 총 글자 수 · 단어 · 문단' under the 간략 요약 (reference only,
+    never sent to the engine)."""
+    texts = [str(t or '') for t in (texts or ())]
+    text = '\n'.join(texts)
+    if not size_bytes and not count_chars(text):
+        return ''
+    parts = ([f'파일 크기 {_size_label(size_bytes)}'] if size_bytes else []) + _count_parts(text)
+    parts.append(f'문단 {sum(1 for t in texts if t.strip()):,}개')
+    return '원문 정보 · ' + ' · '.join(parts)
+
+
+RESULT_PENDING = '※ 번역이 끝나면 번역문의 용량과 글자 수가 함께 표시됩니다.'
+
+
+def is_info_line(text: str) -> bool:
+    """A 원문 정보 / 번역 결과 / pending line of the 간략 요약 (the refinement keeps it as it is)."""
+    t = str(text or '').strip()
+    return t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+
+
+def result_info(size_bytes: int, body: str) -> str:
+    """'번역 결과 · 파일 크기 · 총 글자 수 · 단어' of the finished result file (the file is
+    the basis: written only when the whole book is translated, never sent to the engine)."""
+    if not count_chars(body):
+        return ''
+    parts = ([f'파일 크기 {_size_label(size_bytes)}'] if size_bytes else []) + _count_parts(body)
+    return '번역 결과 · ' + ' · '.join(parts)
+
+
+def file_size(text: str) -> int:
+    """Bytes of `text` as the result TXT is written (UTF-8 with BOM, CRLF line breaks)."""
+    t = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    return len(('\ufeff' + t.replace('\n', '\r\n')).encode('utf-8'))
+
+
+def summary_block(text: str, info: str = '') -> str:
+    """The block written above the translation ('' when there is no overview).
+    `info` (원문 정보, then 번역 결과 once the book is finished) goes at its bottom."""
     body = split(text)[0].strip()
     if not body:
         return ''
-    return f'{SUMMARY_HEAD}\n{body[:BODY_MAX]}\n{SUMMARY_TAIL}'
+    info = '\n'.join(ln.strip() for ln in str(info or '').splitlines() if ln.strip()
+                     and SUMMARY_HEAD not in ln and SUMMARY_TAIL not in ln)
+    return f'{SUMMARY_HEAD}\n{body[:BODY_MAX]}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
 
 
 def strip_summary(text: str) -> str:

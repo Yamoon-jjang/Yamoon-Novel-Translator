@@ -500,7 +500,8 @@ def test_the_result_starts_with_a_short_summary_when_the_overview_is_on(tmp_path
     overview = '무협 소설이다. 육침성이 강호에 나간다.\n\n인물 성별: 육침성(남)'
     out, *_ = render_snapshot([], rows, src, tmp_path / 'o', tmp_path / 'x', ps, owners_root=tmp_path, summary=overview)
     got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
-    assert got.startswith('[간략 요약]\n무협 소설이다. 육침성이 강호에 나간다.\n[요약 끝]\n\n제1장 시작')
+    assert got.startswith('[간략 요약]\n무협 소설이다. 육침성이 강호에 나간다.\n\n번역 결과 · 파일 크기 ')   # no source line given
+    assert '\n[요약 끝]\n\n제1장 시작' in got
     assert '인물 성별' not in got
     assert strip_summary(got).startswith('제1장 시작') and strip_summary('제1장 시작') == '제1장 시작'
     # the same book with an edited, new or removed summary is still the same book (no .bak)
@@ -679,3 +680,85 @@ def test_unsure_addresses_are_left_to_the_context():
          {'speaker': '경묵', 'listener': '소가애', 'level': '해요체', 'note': '동생', 'address': '언니'}]
     assert [x['address'] for x in apply_genders(r, {})] == ['', '언니']
     assert apply_genders(r[:1], {'경묵': 'male'})[0]['address'] == '누나'
+
+
+def test_overview_asks_for_mood_and_style_but_dialogue_only_when_unusual():
+    """v2.7.4 (re-release): the overview ends with a concrete mood / narration paragraph;
+    how characters talk is described only for books where it is clearly unusual."""
+    from novel_translator.book_overview import build_prompts, render_instruction
+    _, user = build_prompts('「你好」他说。', {'林凡': '임범'}, 'zh')
+    assert 'LAST paragraph' in user and 'mood' in user and 'narration' in user
+    assert 'ONLY when it is clearly unusual' in user and 'say nothing about it' in user
+    assert '호쾌하면서도' in user and '결말' not in user and 'Do NOT tell the ending' in user
+    out = render_instruction('무협 소설이다.\n\n호쾌한 코믹함이 깔려 있다.')
+    assert "matches the book's mood" in out and 'never let it change what the SOURCE says' in out
+
+
+def test_model_catalog_new_models_keep_defaults():
+    """New Gemini / OpenAI models are selectable; the defaults (and so running jobs) do not change."""
+    import json
+    from novel_translator.config import CONFIG_DIR
+    from novel_translator.ui.api_dialog import gemini_model_rows, openai_model_rows
+    models = json.loads((CONFIG_DIR / 'models.json').read_text(encoding='utf-8'))['models']
+    ids = [m['id'] for m in models]
+    assert len(ids) == len(set(ids))
+    for mid in ('gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash',
+                'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra'):
+        assert mid in ids
+    assert gemini_model_rows()[0]['id'] == 'gemini-3.1-flash-lite'
+    providers = json.loads((CONFIG_DIR / 'providers.json').read_text(encoding='utf-8'))
+    text = json.dumps(providers)
+    assert '"default_model": "gemini-3.1-flash-lite"' in text and '"default_model": "gpt-6.1-sol"' in text
+    for m in models:
+        if m['id'] != 'gemini-flash-latest':
+            assert m['price_input_per_m'] > 0 and m['price_output_per_m'] > 0
+        for lv in m.get('thinking_levels', []):
+            assert lv in {'minimal', 'low', 'medium', 'high'}
+    assert {r['id'] for r in openai_model_rows()} >= {'gpt-6.2-sol', 'gpt-6.1-terra'}
+
+
+def test_a_finished_result_shows_its_own_size_and_length_under_the_summary(tmp_path):
+    """Re-release: 파일 크기 (of the result file itself) · 총 글자 수 · 단어 under the 간략 요약,
+    only once the whole book is translated."""
+    import re
+    from novel_translator.rendering import render_snapshot
+    from novel_translator.chunking import split_paragraphs
+    from novel_translator.book_overview import result_info, _size_label, count_words, RESULT_PENDING, source_info
+    assert source_info(514141, ['第一章 开始', '他来了。']) == '원문 정보 · 파일 크기 502.09KB · 총 10자(공백 제외 9자) · 문단 2개'
+    text = '第一章 开始\n\n他来了。\n\n她走了。'
+    ps = split_paragraphs(text)
+    ko = ['제1장 시작', '그가 왔다.', '그녀가 갔다.']
+    def rows(n_done):
+        tr = '\n'.join(f'<P{p.pid:06d}>\n{k}' for p, k in list(zip(ps, ko))[:n_done])
+        return [{'chunk_index': 0, 'status': 'COMPLETED' if n_done == len(ps) else 'FAILED', 'translation': tr,
+                 'source_text': '\n'.join(f'<P{p.pid:06d}>' for p in ps), 'error_type': None, 'error_message': None}]
+    src = tmp_path / 'b.txt'; src.write_text(text, encoding='utf-8')
+    from novel_translator.book_overview import source_info, RESULT_PENDING
+    sinfo = source_info(src.stat().st_size, [p.text for p in ps])
+    assert sinfo.startswith('원문 정보 · 파일 크기 ') and '단어' not in sinfo and '문단 3개' in sinfo
+    out, failed, *_ = render_snapshot([], rows(3), src, tmp_path / 'o', tmp_path / 'x', ps, owners_root=tmp_path,
+                                      summary='무협 소설이다.', source_info=sinfo)
+    assert not failed
+    got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    line = [ln for ln in got.split('\n') if ln.startswith('번역 결과 · ')][0]
+    assert f'파일 크기 {_size_label(Path(out).stat().st_size)}' in line      # the real size of this file
+    body = got.split('[요약 끝]\n\n', 1)[1]
+    solid = len(''.join(body.split()))
+    assert f'공백 제외 {solid:,}자' in line and '단어 6개' in line
+    assert RESULT_PENDING not in got
+    # with the source's line: 원문 정보 stays, the result line comes under it
+    out3, *_ = render_snapshot([], rows(3), tmp_path / 'd.txt', tmp_path / 'o3', tmp_path / 'x', ps, owners_root=tmp_path,
+                               summary='무협 소설이다.', source_info='원문 정보 · 파일 크기 20B · 총 10자(공백 제외 9자) · 문단 3개')
+    got3 = Path(out3).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    assert '\n\n원문 정보 · 파일 크기 20B' in got3 and '문단 3개\n번역 결과 · 파일 크기 ' in got3
+    # not finished: the source's line and the note, no result line
+    out2, failed2, *_ = render_snapshot([], rows(1), tmp_path / 'c.txt', tmp_path / 'o2', tmp_path / 'x', ps,
+                                        owners_root=tmp_path, summary='무협 소설이다.', source_info='원문 정보 · 파일 크기 20B')
+    got2 = Path(out2).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
+    assert failed2 and '번역 결과 · ' not in got2 and '원문 정보 · 파일 크기 20B\n' + RESULT_PENDING + '\n[요약 끝]' in got2
+    from novel_translator.refinement_runtime import paragraph_guard
+    assert paragraph_guard('번역 결과 · 파일 크기 1.23MB · 총 3자(공백 제외 3자)', '번역 결과는 1.23MB') != ''
+    assert paragraph_guard(RESULT_PENDING, '번역이 끝나면 표시됩니다.') != ''
+    assert _size_label(514141) == '502.09KB' and _size_label(3 * 1024 * 1024) == '3.00MB'
+    assert count_words('第一章 开始 他来了') is None and count_words('그가 왔다. 정말로') == 3
+    assert result_info(0, '') == ''

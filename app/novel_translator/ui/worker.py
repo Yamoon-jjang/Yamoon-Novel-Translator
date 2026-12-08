@@ -1283,11 +1283,25 @@ class TranslationWorker(QThread):
                     self._front={}
         return self._front
 
+    def source_info(self) -> str:
+        """원문 정보 under the 간략 요약 (file size · characters · words · paragraphs), kept once."""
+        if getattr(self,'_source_info',None) is None:
+            try:
+                from ..book_overview import source_info
+                size=len(self.source_bytes or b'')
+                try:
+                    if self.source_path and Path(self.source_path).is_file(): size=Path(self.source_path).stat().st_size
+                except Exception: pass
+                self._source_info=source_info(size,[getattr(p,'text','') for p in (self.all_paragraphs or [])])
+            except Exception:
+                self._source_info=''
+        return self._source_info
+
     def _write_snapshot(self, db, project_id: int):
         rows=db.all_chunks(project_id)
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '')
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info())
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started
         unstarted=sum(1 for r in failed if not_started(r))

@@ -161,7 +161,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = ''):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = ''):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -229,8 +229,19 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
     text=''.join(rendered)
     if summary and text.strip():
         # 작품 개요 on (v2.7.4): a short summary above the book, in the result only.
-        from .book_overview import summary_block
-        block=summary_block(summary)
+        from .book_overview import summary_block, result_info, file_size, RESULT_PENDING
+        src_line=(source_info or '').strip()
+        block=summary_block(summary,(src_line+'\n' if src_line else '')+RESULT_PENDING)
+        if block and not failed:
+            # Finished book: the size and length of THIS result file go under the source's
+            # (the line itself is part of the file, so the size is settled in a few passes).
+            def info(size): return (src_line+'\n' if src_line else '')+result_info(size,text)
+            size=0
+            for _ in range(4):
+                new_size=file_size(summary_block(summary,info(size))+'\n\n'+text)
+                if new_size==size: break
+                size=new_size
+            block=summary_block(summary,info(size))
         if block:
             text=block+'\n\n'+text
     owners=_load_owners(owners_root); me=_path_key(source_path); owners_changed=False
