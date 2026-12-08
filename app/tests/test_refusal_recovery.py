@@ -28,8 +28,14 @@ def _context(prompt: str) -> str:
 
 
 def _korean(body: str) -> str:
+    """Korean filler as long as the source. Since v2.7.52 each block carries a syllable taken
+    from the source text, so two different source lines never come back as the same Korean
+    (the same Korean for different lines is how a translation twice in one chunk shows)."""
+    import hashlib
     n=max(18,min(4000,len(body)))
-    return ('한국어번역문장'*((n//7)+2))[:n]
+    h=hashlib.md5(str(body).encode('utf-8')).digest()
+    marks=[chr(0xAC00+(b*37+i*101)%11172) for i,b in enumerate(h)]
+    return ''.join('한국어번역문장'+marks[i%16] for i in range(n//8+2))[:n]
 
 
 class ScriptedProvider:

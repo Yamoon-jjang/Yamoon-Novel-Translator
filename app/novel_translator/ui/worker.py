@@ -14,7 +14,7 @@ from ..chunking import split_chunk_for_retry, Chunk, Paragraph, estimate_tokens 
 from ..translation_settings import canonical_kind
 from ..prompting import PROMPT_VERSION, build_system_prompt, build_user_prompt
 from ..user_guidelines import load_user_guidelines
-from ..validation import parse_tagged_translation, has_meta_leak, meta_leak, untranslated_residue, leftover_script, leftover_needs_fix, LOCAL_SAFE_PARAGRAPHS, stray_latin, strip_id_residue
+from ..validation import parse_tagged_translation, has_meta_leak, meta_leak, untranslated_residue, leftover_script, leftover_needs_fix, LOCAL_SAFE_PARAGRAPHS, stray_latin, strip_id_residue, length_shift_suspect, skipped_paragraph_ids, repeated_across
 from ..rendering import render_snapshot, html_line_breaks
 from ..punctuation import korean_punctuation
 from ..hidden_marks import strip as strip_marks, restore as restore_marks
@@ -675,6 +675,32 @@ class TranslationWorker(QThread):
         rebuilt='\n\n'.join(f'<P{k:06d}>\n{parsed[k]}' for k in order if k in parsed)
         return (rebuilt,key_id,retries), remaining
 
+    def _shifted_chunks(self, by_index: dict, done_map: dict, exclude: set) -> dict:
+        """Saved chunks whose translations are shifted (v2.7.52), {index: reason}."""
+        out = {}
+        lang = self.profile.source_language
+        for i, t in done_map.items():
+            c = by_index.get(i)
+            if c is None or i in exclude or len(c.paragraphs) < 3:
+                continue
+            try:
+                why = length_shift_suspect(c.source_text, t, lang, skipped_paragraph_ids(t))
+            except Exception:
+                why = ''
+            if why:
+                out[i] = why
+        # A line translated twice across a chunk boundary: the later chunk goes again.
+        order = sorted(i for i in by_index if i in done_map)
+        for a, b in zip(order, order[1:]):
+            if b in out or b in exclude or b != a + 1:
+                continue
+            try:
+                if repeated_across(by_index[a].source_text, done_map[a], by_index[b].source_text, done_map[b]):
+                    out[b] = '앞 청크 마지막 문단과 같은 번역'
+            except Exception:
+                pass
+        return out
+
     def _leftover_pids(self, chunk, text: str) -> set[int]:
         """Translated paragraphs that still hold 2+ Chinese characters / kana, or one glued to a
         Hangul syllable inside a word (v2.6.4; characters of the confirmed glossary renderings
@@ -1155,7 +1181,12 @@ class TranslationWorker(QThread):
             if len(parts) <= 1 or (len(parts) == 1 and parts[0].source_text == chunk.source_text):
                 raise first
             if depth == 0:
-                self.issue.emit(f'{self._chunk_label} · {self._label(getattr(orch,"provider_id",""))} {self._kind_ko(first)} · {len(parts)}부분 분할 재시도 (문단별 복구)')
+                what=self._kind_ko(first)
+                msg=str(getattr(first,'message','') or '')
+                if msg.startswith('문단 밀림 의심'):
+                    # Say what was found (v2.7.52): "응답 이상" alone hid a shifted answer.
+                    what=' · '.join(msg.split(' · ')[:2])
+                self.issue.emit(f'{self._chunk_label} · {self._label(getattr(orch,"provider_id",""))} {what} · {len(parts)}부분 분할 재시도 (문단별 복구)')
             self.recovery_metrics['split_attempts']+=1
             result=self._translate_parts(orch,parts,'' if content_failure else prev,depth)
             self.recovery_metrics['split_successes']+=1
@@ -1637,6 +1668,30 @@ class TranslationWorker(QThread):
             if bracket_retry:
                 n = sum(len(b) for _, b in bracket_retry.values())
                 self.issue.emit(f'이어 번역 · <WHACK>·[System] 같은 영어 효과음이 그대로 남은 문단 {n}개(청크 {len(bracket_retry)}개)를 다시 번역합니다')
+            # Saved chunks whose translations sit under the wrong source lines (a shift the
+            # checks of the build that saved them let through, v2.7.52): the whole chunk is
+            # translated again, and its paragraphs are not taken from the paragraph memory.
+            shifted = {}
+            if not self.restart_existing:
+                try:
+                    redone = db.shift_redone(pid)
+                except Exception:
+                    redone = set()
+                # A chunk is sent again for this at most once per job: one that still looks odd
+                # after that (an unusual passage) is not translated again on every resume.
+                shifted = self._shifted_chunks(by_index, done_map, set(leftover_retry) | redone)
+            for i in shifted:
+                done_map.pop(i, None)
+            if shifted:
+                try:
+                    db.mark_shift_redone(pid, list(shifted))
+                except Exception:
+                    pass
+                bad_keys = {(int(p.pid), self._norm_para(escape_protocol_literals(p.text))) for i in shifted for p in by_index[i].paragraphs}
+                para_memory = {k: v for k, v in para_memory.items() if k not in bad_keys}
+                where = ', '.join(str(i + 1) for i in sorted(shifted)[:12]) + (' …' if len(shifted) > 12 else '')
+                self.issue.emit(f'이어 번역 · 문단이 밀려 저장된 청크 {len(shifted)}개(청크 {where})를 처음부터 다시 번역합니다'
+                                f' — 번역이 이웃 문단 자리에 들어가 있거나 문단이 빠지고 겹침')
             # Translation memory: an identical chunk already translated with the same
             # settings in another job (e.g. the opened file before text was appended
             # or pasted) is reused instead of being paid for again. "처음부터 다시"
@@ -1648,7 +1703,8 @@ class TranslationWorker(QThread):
                 updates=[]
                 for c in todo:
                     cached=found.get(c.index)
-                    if cached and not has_meta_leak(c.source_text, cached) and not self._bracket_pids(c, cached):
+                    if cached and not has_meta_leak(c.source_text, cached) and not self._bracket_pids(c, cached) \
+                            and not length_shift_suspect(c.source_text, cached, self.profile.source_language):
                         updates.append((c.index, 'COMPLETED', dict(translation=cached, provider='memory', model='',
                                         error_type=None, error_message=None, retry_count=0, fallback_used=0, prompt_version=PROMPT_VERSION)))
                         done_map[c.index]=cached; reused+=1
