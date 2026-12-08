@@ -2,7 +2,8 @@ from __future__ import annotations
 from copy import deepcopy
 from PySide6.QtWidgets import (
     QDialog,QVBoxLayout,QFormLayout,QGroupBox,QSpinBox,QDoubleSpinBox,
-    QCheckBox,QLabel,QDialogButtonBox,QMessageBox,QComboBox,QTabWidget,QWidget
+    QCheckBox,QLabel,QDialogButtonBox,QMessageBox,QComboBox,QTabWidget,QWidget,
+    QFrame,QHBoxLayout,QPushButton
 )
 from ..config import CONFIG_DIR,load_json,save_json
 from ..translation_settings import CONTENT_LABELS,canonical_kind,apply_content_preset
@@ -32,29 +33,38 @@ class AdvancedSettingsDialog(QDialog):
             form.addRow('요청 제한 시간 (초)',timeout);form.addRow('이전 번역 문맥 (문자)',context)
             form.addRow('동시 요청 / 파일',QLabel('1 / 1 (고정)'))
             self.mode_controls[mode]=(chunk,retry,timeout,context);self.mode_tabs.addTab(panel,label)
-        self.prevent_sleep=QCheckBox('번역·재정비 중 시스템 절전 방지 (화면 꺼짐은 허용)');root.addWidget(self.prevent_sleep)
+        self.prevent_sleep=QCheckBox('번역·재정비 중 시스템 절전 방지 (화면 꺼짐은 허용)')
         self.confirm_shutdown=QCheckBox('번역·재정비가 끝나면 PC 종료 확인 창 띄우기 (60초 안에 응답이 없으면 종료)')
         self.confirm_shutdown.setToolTip('번역(파일·폴더 전체)이나 한국어 재정비가 끝까지 끝났을 때만 확인 창이 뜹니다.\n'
                                          '[예]가 기본이며, 60초 동안 응답이 없으면 결과를 저장하고 프로그램을 닫은 뒤 PC를 종료합니다.\n'
                                          '[아니오]를 누르면 종료하지 않습니다. 사용자가 중지했거나 오류로 멈춘 작업에서는 뜨지 않습니다.\n'
                                          '처음에는 꺼져 있고, 켜 두면 끌 때까지 켜진 채로 기억합니다.')
-        root.addWidget(self.confirm_shutdown)
         self.auto_refine=QCheckBox('번역이 끝나면 한국어 소설 재정비 자동 시작 (로컬 LLM)')
         self.auto_refine.setToolTip('번역 화면의 [끝나면 재정비 자동 시작]과 같은 설정입니다. 번역 중에는 번역 화면에서 바꿀 수 있습니다.\n'
                                     '번역이 끝까지 끝나면 재정비 창을 열고 결과 TXT를 바로 다듬기 시작합니다(확인 창 없음).\n'
                                     'PC 종료 확인을 켜 두었으면 재정비 결과를 저장한 뒤에 확인 창이 뜹니다.\n'
                                     '폴더(연속) 번역이면 파일마다 재정비까지 마친 뒤 다음 파일로 넘어갑니다.\n'
                                     '미번역이 남은 미완료 결과(.ko.partial.txt)도 재정비하며, 나중에 번역을 마치면 새로 번역된 문단만 다듬습니다.')
-        root.addWidget(self.auto_refine)
         self.book_overview=QCheckBox('작품 개요 사용 (말투표와 함께 자동으로 만들어 번역할 때 참고로 보냄)')
         self.book_overview.setToolTip('켜면(기본) 번역 시작 때 말투표를 만들면서 작품 개요(장르·배경·주요 인물·관계, 결말 제외)와\n'
                                       '인물 성별을 만들고, 번역 요청마다 참고로 함께 보냅니다. 성별은 말투표 호칭(누나·언니 등)을 맞추는 데 쓰입니다.\n'
                                       '끄면 개요를 만들지 않고 번역에도 보내지 않습니다(이미 만든 개요는 지우지 않고 그대로 둠).\n'
                                       '켜고 끄는 것만으로는 다시 번역하지 않습니다.')
-        root.addWidget(self.book_overview)
+        # In the order of a job (v2.7.51): before the translation, after it, then the PC.
+        root.addWidget(self.book_overview); root.addWidget(self.auto_refine)
+        line=QFrame(); line.setFrameShape(QFrame.HLine); line.setStyleSheet('color:#d1d5db;'); root.addWidget(line)
+        root.addWidget(self.prevent_sleep); root.addWidget(self.confirm_shutdown)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText('저장');buttons.button(QDialogButtonBox.Cancel).setText('취소')
-        buttons.accepted.connect(self._save);buttons.rejected.connect(self._cancel);root.addWidget(buttons)
+        buttons.accepted.connect(self._save);buttons.rejected.connect(self._cancel)
+        # [번역 기록 정리] on the left, away from 저장 / 취소 (v2.7.51). It acts at once and does
+        # not depend on 저장: the settings above are untouched by it.
+        self.db_cleanup_btn=QPushButton('번역 기록 정리')
+        self.db_cleanup_btn.setToolTip('번역 기록(DB)에서 다 번역한 책과 중단한 책의 기록을 지워 크기를 줄입니다.\n'
+                                       '다시 켤 때 "이전 작업을 열까요?"에 나오는 책(이어서 번역할 책)은 남깁니다.\n'
+                                       '번역된 TXT 파일 · 공용 용어집 · 작품 개요 · API 키 · 설정은 지우지 않습니다.')
+        self.db_cleanup_btn.clicked.connect(self._open_db_cleanup)
+        row=QHBoxLayout(); row.addWidget(self.db_cleanup_btn); row.addStretch(1); row.addWidget(buttons); root.addLayout(row)
         self._populate(self.cfg)
         if parent is not None and hasattr(parent,'mode'):
             self.mode_tabs.setCurrentIndex(['balanced','quality','speed'].index(parent.mode.currentData() or 'balanced'))
@@ -86,6 +96,15 @@ class AdvancedSettingsDialog(QDialog):
 
     def _cancel(self):
         self.reject()
+
+    def _open_db_cleanup(self):
+        parent=self.parent()
+        hook=getattr(parent,'open_db_cleanup',None)
+        if callable(hook):
+            hook(self); return
+        from .db_cleanup_dialog import DbCleanupDialog
+        from .. import resume_work
+        DbCleanupDialog({s: resume_work.get(s) for s in resume_work.SLOTS},None,self).exec()
 
     def _save(self):
         mn,start,mx=self.rpm_min.value(),self.rpm_start.value(),self.rpm_max.value()

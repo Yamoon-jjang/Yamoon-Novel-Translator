@@ -78,11 +78,11 @@ def test_auto_speech_shows_progress_instead_of_ready_and_offers_skip(qt_app, san
         assert '말투표 만드는 중' in st and '경과' in st
         api = w.api_runtime_label.text()
         assert '인물 말투표 만드는 중' in api and 'Gemini 요청 중' in api and '경과' in api
-        assert w.start.isEnabled() and w.start.text() == '말투표 건너뛰고 번역 시작'
+        assert w.start.isEnabled() and w.start.text() == '말투표 건너뛰기' and '바로 번역' in w.start.toolTip()
         release.set()
         assert _wait(qt_app, lambda: started and not w._extracting(), 10)
         assert len(w._speech_rows()) == 2
-        assert w.start.text() != '말투표 건너뛰고 번역 시작'
+        assert w.start.text() != '말투표 건너뛰기' and w.start.toolTip() == ''
     finally:
         release.set(); w.close()
 
@@ -94,7 +94,7 @@ def test_skip_starts_the_translation_at_once_without_the_table(qt_app, sandbox, 
         w.start_translation()
         assert _wait(qt_app, lambda: isinstance(w._term_thread, ui.SpeechExtractThread), 5)
         t0 = time.time()
-        w.start.click()   # [말투표 건너뛰고 번역 시작]
+        w.start.click()   # [말투표 건너뛰기]
         assert _wait(qt_app, lambda: bool(started), 5)
         assert time.time() - t0 < 3, 'skip must not wait for the slow engine'
         assert w._speech_rows() == []

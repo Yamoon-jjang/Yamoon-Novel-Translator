@@ -525,17 +525,50 @@ class Database:
             con.execute("DELETE FROM events WHERE created_at < datetime('now', ?)", (cutoff,))
         return len(old), chunks
 
-    def compact(self, max_bytes: int = 1_000_000_000, min_free_share: float = 0.25) -> bool:
+    def job_overview(self) -> list[dict]:
+        """Every job with its book (source path), chunk counts and last work time, for the
+        [번역 기록 정리] window (v2.7.51). One cheap grouped query; nothing is read twice."""
+        with self.connect() as con:
+            rows = con.execute(
+                """SELECT p.id, p.source_path,
+                          COUNT(c.id) AS total,
+                          SUM(CASE WHEN c.status='COMPLETED' THEN 1 ELSE 0 END) AS done,
+                          MAX(p.updated_at, COALESCE(MAX(c.updated_at), p.updated_at)) AS last
+                   FROM projects p LEFT JOIN chunks c ON c.project_id=p.id
+                   GROUP BY p.id ORDER BY p.id""").fetchall()
+        return [{'id': int(r['id']), 'path': str(r['source_path'] or ''), 'total': int(r['total'] or 0),
+                 'done': int(r['done'] or 0), 'last': str(r['last'] or '')} for r in rows]
+
+    def remove_projects(self, ids) -> int:
+        """Delete these jobs with their chunks, terms and log lines (v2.7.51). Returns the
+        number of chunks removed. Rows already orphaned by old builds go too."""
+        ids = [int(x) for x in ids]
+        chunks = 0
+        with self.connect() as con:
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]; marks = ','.join('?' * len(part))
+                chunks += int(con.execute(f'SELECT COUNT(*) FROM chunks WHERE project_id IN ({marks})', part).fetchone()[0])
+                con.execute(f'DELETE FROM chunks WHERE project_id IN ({marks})', part)
+                con.execute(f'DELETE FROM terms WHERE project_id IN ({marks})', part)
+                con.execute(f'DELETE FROM events WHERE project_id IN ({marks})', part)
+                con.execute(f'DELETE FROM projects WHERE id IN ({marks})', part)
+            chunks += con.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)').rowcount or 0
+            con.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
+        return chunks
+
+    def compact(self, max_bytes: int = 1_000_000_000, min_free_share: float = 0.25, force: bool = False) -> bool:
         """Shrink the file (VACUUM) when at least a quarter of it is free space left by
-        deleted rows. Skipped for a very large file (it would take long). True when done."""
+        deleted rows. Skipped for a very large file (it would take long). True when done.
+        force=True ([번역 기록 정리], v2.7.51): the user asked for it, so always, whatever the size."""
         try:
-            if self.path.stat().st_size > max_bytes:
-                return False
-            with self.connect() as con:
-                pages = int(con.execute('PRAGMA page_count').fetchone()[0] or 0)
-                free = int(con.execute('PRAGMA freelist_count').fetchone()[0] or 0)
-            if not pages or free / pages < min_free_share:
-                return False
+            if not force:
+                if self.path.stat().st_size > max_bytes:
+                    return False
+                with self.connect() as con:
+                    pages = int(con.execute('PRAGMA page_count').fetchone()[0] or 0)
+                    free = int(con.execute('PRAGMA freelist_count').fetchone()[0] or 0)
+                if not pages or free / pages < min_free_share:
+                    return False
             con = sqlite3.connect(self.path, timeout=30)
             try:
                 con.execute('PRAGMA wal_checkpoint(TRUNCATE)')
