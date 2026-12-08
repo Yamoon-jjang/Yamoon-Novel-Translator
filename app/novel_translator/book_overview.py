@@ -88,9 +88,13 @@ def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool 
    are related, and point of view. Use the Korean names above. Do NOT tell the ending or how conflicts are
    resolved, and do not summarise chapter by chapter. Plain prose in 3 to 5 short paragraphs separated by a blank
    line (\n\n), no headings, no lists.
-   The LAST paragraph describes the writing style and mood as the excerpts show them, concretely, in one to three
-   Korean sentences: the overall mood (comic, light, warm, tense, dark, heavy and solemn, melancholic, erotic …)
-   and how strong it is, and the narration (dry, lyrical, fast-paced, ornate, plain …). Mention how the characters
+   The LAST paragraph is about the book's own character, and only when it stands out. If the excerpts show a
+   marked mood, tone or flavour, say plainly what kind of novel it is in that respect, in one to three Korean
+   sentences, with how strong it is and how the narration feels (dry, lyrical, fast-paced, ornate, plain …), so
+   the translator keeps that tone. Name it in your own words: comic, slapstick, satirical, absurd, lyrical, warm,
+   healing, tense, thrilling, eerie, horrifying, cruel, dark, heavy and solemn, tragic, melancholic, erotic … are
+   only examples, never a fixed list, and a mix is fine. For an ordinary book whose mood does not stand out, do
+   not force one: one short plain sentence about the narration is enough. Mention how the characters
    talk ONLY when it is clearly unusual for this kind of book (heavy dialect, archaic speech, constant crude or
    punning banter …); for ordinary dialogue say nothing about it. Prefer specific wording such as "호쾌하면서도
    유치하지 않은 코믹함이 깔려 있고, 서술은 빠르고 담백하다" over vague words like "재미있다". Describe only what
@@ -400,6 +404,56 @@ def file_size(text: str) -> int:
     return len(('\ufeff' + t.replace('\n', '\r\n')).encode('utf-8'))
 
 
+_SENT_END = '.!?。！？'
+_CLOSERS = '"\'”’」』)）]】〉》'
+_OPENERS = {'"': '"', '“': '”', '‘': '’', '「': '」', '『': '』', '(': ')', '（': '）', '[': ']', '【': '】', '〈': '〉', '《': '》'}
+_ABBREV = {'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'vs', 'etc', 'no', 'vol', 'ch', 'p'}
+
+
+def _sentences(paragraph: str) -> list[str]:
+    """One paragraph cut after each sentence end (. ! ? 。 ！ ？, closing quotes kept with
+    it) that is followed by a space. Never inside quotes or brackets, never after a number
+    ("1. ", "3.5"), a single capital (an initial) or a short abbreviation (Mr. Dr.), and
+    never at a mid-sentence ellipsis (…… is not an end)."""
+    text = re.sub(r'\s*\n\s*', ' ', paragraph.strip())
+    out, start, i, stack = [], 0, 0, []
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if stack and ch == stack[-1]:
+            stack.pop()
+        elif ch in _OPENERS and not (ch == '"' and stack and stack[-1] == '"'):
+            stack.append(_OPENERS[ch])
+        elif ch in _SENT_END and not stack:
+            j = i
+            while j + 1 < n and text[j + 1] in _SENT_END:
+                j += 1
+            while j + 1 < n and text[j + 1] in _CLOSERS:
+                j += 1
+            if j + 1 < n and text[j + 1] == ' ':
+                word = re.search(r'([^\s(（"“‘「『]*)$', text[start:i]).group(1)
+                bare = word.rstrip('.').lower()
+                if ch == '.' and (bare.isdigit() or (len(word) == 1 and word.isalpha() and word.isupper())
+                                  or bare in _ABBREV):
+                    i = j + 1; continue
+                out.append(text[start:j + 1].strip())
+                start = j + 1
+            i = j + 1; continue
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        out.append(tail)
+    return out or [text]
+
+
+def sentence_lines(body: str) -> str:
+    """The 간략 요약 for reading (v2.7.51): every sentence on its own line, the overview's
+    paragraphs still apart by one empty line. Only the result file's block is shaped this
+    way; the saved overview and what goes with a translation request stay as they are."""
+    paras = [p for p in re.split(r'\n\s*\n', str(body or '').strip()) if p.strip()]
+    return '\n\n'.join('\n'.join(_sentences(p)) for p in paras)
+
+
 def summary_block(text: str, info: str = '') -> str:
     """The block written above the translation ('' when there is no overview).
     `info` (원문 정보, then 번역 결과 once the book is finished) goes at its bottom."""
@@ -408,7 +462,7 @@ def summary_block(text: str, info: str = '') -> str:
         return ''
     info = '\n'.join(ln.strip() for ln in str(info or '').splitlines() if ln.strip()
                      and SUMMARY_HEAD not in ln and SUMMARY_TAIL not in ln)
-    return f'{SUMMARY_HEAD}\n{body[:BODY_MAX]}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
+    return f'{SUMMARY_HEAD}\n{sentence_lines(body[:BODY_MAX])}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
 
 
 def strip_summary(text: str) -> str:

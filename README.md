@@ -85,7 +85,7 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 
 ### 어떤 소설인지 먼저 알고 번역 (v2.7.4)
 
-- **작품 개요(간략 요약)** — 말투표를 만들 때 엔진이 원문 앞부분과 책 앞 70% 곳곳을 읽고, 어떤 소설인지(장르 · 시대와 배경 · 주요 인물과 관계, 마지막 문단에 분위기와 문체)를 800~1,300자로 적습니다. **결말은 넣지 않습니다**(책의 마지막 30%는 읽지도 않음). 작품 메모 탭에서 보고 고칠 수 있고, 번역 요청마다 참고로 함께 가며, 결과 파일 맨 위에 `[간략 요약]`으로 들어가고, 그 아래에 원문의 크기 · 글자 수, 번역이 끝나면 결과 파일의 크기 · 총 글자 수 · 단어 수가 붙습니다. 고급 설정에서 끌 수 있고, 고쳐도 · 꺼도 다시 번역하지 않습니다.
+- **작품 개요(간략 요약)** — 말투표를 만들 때 엔진이 원문 앞부분과 책 앞 70% 곳곳을 읽고, 어떤 소설인지(장르 · 시대와 배경 · 주요 인물과 관계, 마지막 문단에 분위기와 문체 — 코믹 · 서정 · 공포 · 비극처럼 색깔이 뚜렷한 책이면 그런 소설이라고 분명히)를 800~1,300자로 적습니다. **결말은 넣지 않습니다**(책의 마지막 30%는 읽지도 않음). 작품 메모 탭에서 보고 고칠 수 있고, 번역 요청마다 참고로 함께 가며, 결과 파일 맨 위에 `[간략 요약]`으로 들어가고(문장마다 줄바꿈), 그 아래에 원문의 크기 · 글자 수, 번역이 끝나면 결과 파일의 크기 · 총 글자 수 · 단어 수가 붙습니다. 고급 설정에서 끌 수 있고, 고쳐도 · 꺼도 다시 번역하지 않습니다.
 - **누나 · 언니가 흔들리지 않게** — 개요와 함께 주요 인물의 성별을 받아, 말투표 **호칭** 칸의 누나/언니 · 형/오빠를 화자 성별에 맞추고 책 전체에서 바꾸지 말라고 함께 보냅니다. 개요가 없어도 남동생 · 오빠 · 할머니 같은 가족 호칭 화자나 "자매 · 형제" 관계로 바로잡습니다.
 - **글자 모양만 다른 같은 이름** — 간체 · 번체(陆沉星 · 陸沉星), 이체자(錢枙 · 錢梔), 일본식 글자(銭 · 錢), 숨은 보이지 않는 문자만 다른 이름은 같은 인물로 보고 겹침 창에 넣지 않으며, 번체 문단도 간체 용어집 항목을 받습니다.
 - **집안 · 호칭은 한국식으로** — `權家`(권씨 집안)가 사람 이름 `權嘉`(권가)와 겹치면 겹침 창이 **권씨 집안**을 미리 채워 둡니다. 家 · 氏 · 府 · 集團 · 總 · 董 · 少爺 · 四少 · 小姐 · 夫人 · 老爺 · 先生 · 老闆 · 教授 · 公子 · 姑娘 · 將軍 등 대표 형식을 모두 다루고, 寒家 · 韓家처럼 한국어로 같아지면 **한(韓)씨 집안**처럼 한자를 붙입니다.
@@ -98,6 +98,7 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 - **번역 기억** — 조금씩 저장하며 번역하므로 중간에 멈추거나 PC가 꺼져도 번역한 곳부터 이어집니다. 파일 이름을 바꿔도 내용이 같으면 이미 번역한 부분은 다시 요청하지 않습니다. 몇 번을 껐다 켜도 한 번에 번역한 것과 같은 결과가 나오고, 지난번에 막혔던 곳에서 다시 멈추지 않고 끝까지 이어 갑니다.
 - **원문 언어는 알아서** — 파일을 열면 글자를 보고 중국어 · 일본어 · 영어를 맞춥니다. BOM이 붙은 큰 TXT(클린리더로 바꾼 EPUB 등)도 같습니다. 원문 언어 · 번역 방식 · 인코딩 칸은 클릭으로만 바뀌어(휠로는 안 바뀜) 스크롤하다 모르게 바뀌는 일이 없습니다.
 - **남은 곳은 정확히 다시** — 원문으로 남은 문장은 그 문장만, 한국어 낱말에 붙어 남은 한자 한 글자(`철钳처럼`)와 번역문에 끼어든 뜻 없는 영어 조각(`ber`)도 찾아 다시 번역합니다. 중국어 · 일본어 소설 속 영어 대사처럼 원래 영어인 문장, `무림(武林)`처럼 괄호에 일부러 적은 한자는 미번역으로 오해하지 않아 같은 문단을 끝없이 다시 보내지 않습니다. 그래도 남은 곳은 문단 번호 · 앞뒤 글과 함께 미완료 목록에 적어 바로 찾을 수 있습니다.
+- **번역 기록 정리** — 고급 설정의 **[번역 기록 정리]** 한 번으로, 다시 켤 때 "이전 작업을 열까요?"에 나오는 책(이어서 번역할 책)만 남기고 다 번역한 책 · 중단한 책의 기록을 지워 크기를 줄입니다. **DB만 정리하고 번역된 TXT는 지우지 않습니다**(v2.7.51). 앱을 닫을 때 90일 넘게 손대지 않은 기록이 저절로 정리되는 것도 그대로입니다.
 - **번역 기록이 커져도 바로 열림** — 번역 기록(`data\translations.db`)이 수백 MB로 쌓여도 소설을 여는 시간이 늘지 않습니다. 예전에는 켜고 처음 여는 소설마다 기록 전체를 검사하느라 10초 넘게 걸리기도 했습니다. 기록이 디스크 고장 등으로 손상되면 원래 파일을 보존한 채 읽을 수 있는 기록을 새 기록으로 자동으로 옮기고, 일주일에 한 번 백그라운드에서 정밀 검사합니다(v2.7.0).
 - **결과에 문단 번호가 남지 않음** — 모델이 문단 번호를 `P017860:`처럼 틀린 모양으로 써도 번역문에서 지웁니다. 이전 버전으로 번역해 둔 책도 다시 번역하지 않고 다음 저장 때 깨끗해집니다(v2.6.11).
 - **원본 보호** — 원본 파일은 고치지 않습니다. 결과는 `파일이름.ko.txt`, 덜 끝났으면 `파일이름.ko.partial.txt` (원문으로 남은 부분까지 빠짐없이 포함). PDF · EPUB으로 연 책도 같습니다. 출력 폴더에 이름이 같은 **다른 책**의 결과가 있으면 덮어쓰지 않고 `.bak`으로 남긴 뒤 저장합니다.
@@ -155,7 +156,7 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 - 모델 고르기 · 양자화 · VRAM · 컨텍스트 설정부터 용어집 · 말투표 · 재정비 요령까지 담은 **자세한 사용 설명서**(프로그램의 [사용 설명서] 버튼)
 - 번역 결과 실시간 보기(폴더 번역 중에도 번역 중인 파일의 원문 · 결과를 오가며 보기), 줄마다 잘린 옛 TXT · BOM 없는 UTF-16도 읽기, 붙여넣은 글 바로 번역, 출력 폴더 지정, 창 위치 · 크기 기억, 최근 연 파일 20개(번역 진행 정도 표시), 이어 번역해도 정확한 남은 예상 시간
 - 원문 글자 수는 **줄바꿈 · 보이지 않는 문자를 뺀 실제 글자 수**(Windows 줄바꿈도 한 번만), 수백만 자 소설에서 번역 방식을 바꿔도 문단을 다시 나누지 않아 바로 반영
-- 번역 기록 자동 정리(90일 넘게 손대지 않은 작업만, 진행 중인 책은 그대로), 기록이 커져도 여는 속도 그대로 · 손상 시 자동 복구, 마우스를 올리면 나오는 안내 문구는 읽기 좋은 폭으로 줄바꿈
+- 번역 기록 정리 버튼(이어서 번역할 책만 남김 · DB만 정리, 번역된 TXT는 그대로) · 자동 정리(90일 넘게 손대지 않은 작업만, 진행 중인 책은 그대로), 기록이 커져도 여는 속도 그대로 · 손상 시 자동 복구, 마우스를 올리면 나오는 안내 문구는 읽기 좋은 폭으로 줄바꿈
 - 사용량 · 예상 비용 표시, 한국어 소설 재정비, [야문 클린리더](https://github.com/Yamoon-jjang/Yamoon-CleanReader)로 바로 열어 문단 정리 · 읽기
 
 ## 내려받기와 실행
@@ -197,13 +198,14 @@ Its goal is faithful translation: no embellishment, no rewriting, no omissions. 
 - **Unattended runs** — every question that needs you is asked before the automatic glossary / overview / speech-table analysis, so a run started at bedtime never stops at a window
 - **Consistent names** — glossary of names, places and terms is extracted automatically and shared across books; folder runs build one per file too (per book for separate novels, one shared and only extended for the volumes of one novel), and a stopped file always resumes with the glossary it was started with
 - **Consistent Korean speech levels** — a character speech-level table (honorific / casual, etc.) is applied across the whole book, with a fixed form of address per pair (누나 / 언니 follows the speaker's gender) since v2.7.4
-- **Book overview** — a short spoiler-free introduction of the novel (genre, setting, main characters) is made before translating, sent as reference with every request and put at the top of the result; can be turned off
+- **Book overview** — a short spoiler-free introduction of the novel (genre, setting, main characters) is made before translating, sent as reference with every request and put at the top of the result, one sentence a line; a marked tone (comic, lyrical, horror, tragic …) is named when the book has one; can be turned off
 - **Refusal fallback** — refused paragraphs move to the next engine in your chosen order; successful paragraphs are never discarded
 - **Resumable** — translation memory lets you stop and continue (if you change the glossary or other job settings in between, the app shows what changed and asks before re-translating anything already done); untranslated parts are retried automatically (also for every file in a folder run), and only what is still left is reported; source files are never modified
 - **PDF / EPUB** — text extraction with header, footer and page-number cleanup and ruby (furigana) removal; export to reader-friendly PDF or EPUB
 - **Korean refinement** — polishes already-translated Korean text into natural prose with a local LLM, keeping plot, names and speech levels intact; a passage whose suspected change could not be checked keeps the original and can be retried later
 - **Stop means stop** — stopping a job also closes the running local LLM request, so Ollama stops generating right away
 - **Safe name changes** — changing only the Korean spelling of a name updates the stored translation without re-translating, and leaves words that merely start with the name untouched
+- **Record cleanup** — one button in the advanced settings trims the translation record (DB) to the work you will go on with; translated TXT files are never deleted
 - **Hidden marks kept** — invisible zero-width marks (copyright / distributor marks) are never sent to a model and are written back into the same paragraph of every result, partial results and refinement included
 - Sexual content involving minors is always excluded from translation
 

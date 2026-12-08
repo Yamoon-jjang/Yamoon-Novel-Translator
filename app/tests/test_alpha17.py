@@ -532,7 +532,10 @@ def test_manual_mentions_only_buttons_that_exist(qt_app,sandbox,monkeypatch):
         r=RefinementRunDialog(w)
         have={b.text() for b in w.findChildren(QPushButton)}|{b.text() for b in d.findChildren(QPushButton)}|{b.text() for b in r.findChildren(QPushButton)}
         r.close()
-        have|={'다시 진행','번역 중지','추가 정보','실행','결과 복사','결과 저장','번역 결과','원문','말투표 건너뛰고 번역 시작','말투표 생성 취소','용어 추출 취소'}   # state labels / Windows dialog
+        from novel_translator.ui.advanced_dialog import AdvancedSettingsDialog
+        a=AdvancedSettingsDialog(w); have|={b.text() for b in a.findChildren(QPushButton)}; a.close()   # 번역 기록 정리 (v2.7.51)
+        have|={'정리','닫기'}   # buttons of the 번역 기록 정리 window (v2.7.51, clicked in test_v2751_cleanup_and_ui)
+        have|={'다시 진행','번역 중지','추가 정보','실행','결과 복사','결과 저장','번역 결과','원문','말투표 건너뛰기','말투표 생성 취소','용어 추출 취소'}   # state labels / Windows dialog
         have|={'이어서 번역','처음부터 다시 번역'}   # buttons of the "이전 번역 이어 쓰기" question (v2.5.2, checked in test_v252)
         have|={'오래 안 쓴 항목 고르기'}   # button of the 공용 용어집 window (v2.6.3, clicked in test_v263_common_last_use)
         have|={'열기','열지 않음'}   # buttons of the "이전 작업 이어 하기" question (v2.6.8, clicked in test_v268_resume_work)

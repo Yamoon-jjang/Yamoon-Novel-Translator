@@ -500,7 +500,7 @@ def test_the_result_starts_with_a_short_summary_when_the_overview_is_on(tmp_path
     overview = '무협 소설이다. 육침성이 강호에 나간다.\n\n인물 성별: 육침성(남)'
     out, *_ = render_snapshot([], rows, src, tmp_path / 'o', tmp_path / 'x', ps, owners_root=tmp_path, summary=overview)
     got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
-    assert got.startswith('[간략 요약]\n무협 소설이다. 육침성이 강호에 나간다.\n\n번역 결과 · 파일 크기 ')   # no source line given
+    assert got.startswith('[간략 요약]\n무협 소설이다.\n육침성이 강호에 나간다.\n\n번역 결과 · 파일 크기 ')   # no source line given; one sentence a line (v2.7.51)
     assert '\n[요약 끝]\n\n제1장 시작' in got
     assert '인물 성별' not in got
     assert strip_summary(got).startswith('제1장 시작') and strip_summary('제1장 시작') == '제1장 시작'

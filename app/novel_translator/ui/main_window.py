@@ -425,6 +425,12 @@ class TermExtractThread(QThread):
         return result
 
 
+# The main button while an automatic speech table runs before a translation (v2.7.51).
+SPEECH_SKIP_CAPTION = '말투표 건너뛰기'
+SPEECH_SKIP_TIP = ('누르면 말투표를 기다리지 않고 바로 번역을 시작합니다.\n'
+                   '말투표는 나중에 인물 말투 탭의 [말투표 자동 생성]으로 만들 수 있습니다.')
+
+
 class ElidedLabel(QLabel):
     """One line that never runs past its box: a long text gets '…' (the whole text in the
     tooltip). The width left for the text excludes the box's padding and border (v2.5.8: the
@@ -976,13 +982,14 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1500,lambda a=auto:self._release_awake_if_idle(a))
         if busy:
             self.start.setText(caption)
+            self.start.setToolTip(SPEECH_SKIP_TIP if caption==SPEECH_SKIP_CAPTION else '')
             self.start.setEnabled(False)
             # A completed result may remain on disk, but opening it during an
             # analysis is confusing and risks mixing old/new job states.
             self.open_result.setEnabled(False)
             self.cleanreader_btn.setEnabled(False)
         else:
-            self.start.setText('번역 시작 / 계속')
+            self.start.setText('번역 시작 / 계속'); self.start.setToolTip('')
             self.open_result.setEnabled(bool(self.last_result_path))
             self.cleanreader_btn.setEnabled(bool(self.last_result_path))
         self.start.style().unpolish(self.start)
@@ -1213,6 +1220,23 @@ class MainWindow(QMainWindow):
                 self._rechunk()
             self.status.setText('고급 설정 저장 완료 · 다음 번역 요청부터 적용됩니다.')
             self._update_ready_state()
+
+    def open_db_cleanup(self, owner=None):
+        """[번역 기록 정리] of 고급 설정 (v2.7.51). Never while any job is alive: a run, an
+        analysis, a wait to resume, a folder between files, or a 재정비 window."""
+        if self._job_busy() or getattr(self,'_refining',False):
+            QMessageBox.information(owner or self,'작업 중','번역·분석·재정비가 끝나거나 중지된 뒤 정리하세요.'); return
+        self._stop_db_check()      # the weekly record check must not read while the file is rewritten
+        from .db_cleanup_dialog import DbCleanupDialog
+        from .. import resume_work
+        notes={slot: resume_work.get(slot) for slot in resume_work.SLOTS}
+        open_path=self.source_path if (self.input_mode=='single' and self.source_path) else None
+        dlg=DbCleanupDialog(notes,open_path,owner or self)
+        dlg.exec()
+        if dlg.result_text:
+            self.status.setText('번역 기록 정리 · '+dlg.result_text)
+        self._restart_record=None      # [처음부터 다시] follows whether the open book still has a record
+        self._update_ready_state()
 
     def open_refinement_run(self):
         if self._job_busy():
@@ -3098,7 +3122,7 @@ class MainWindow(QMainWindow):
         self._analysis_log('작품 개요 만들기 시작 · 엔진 '+self._analysis_engine_text(engines), False)
         self._lock_inputs(True); self.start.setEnabled(False)
         self.overview_generate.setEnabled(True); self.overview_generate.setText('개요 생성 취소')
-        self._set_analysis_busy(True,'작품 개요 만드는 중…','작품 개요 만드는 중')
+        self._set_analysis_busy(True,'개요 만드는 중…','작품 개요 만드는 중')
         self._term_thread=OverviewThread(engines,req,self)
         self._connect_stage(self._term_thread)
         self._overview_result=(False,'작품 개요 만들기가 종료되었습니다.')
@@ -3210,7 +3234,9 @@ class MainWindow(QMainWindow):
         self._lock_inputs(True); self.start.setEnabled(False)
         self.speech_generate.setEnabled(True); self.speech_generate.setText('말투표 생성 취소'); self.status.setText(('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · {provider_id}')
         self._speech_skip=False
-        self._set_analysis_busy(True, '말투표 건너뛰고 번역 시작' if auto else '말투표 검출 중…',
+        # Short caption (v2.7.51): the long [말투표 건너뛰고 번역 시작] widened the button and
+        # squeezed the moving bar beside it to a sliver on a normal-width window.
+        self._set_analysis_busy(True, SPEECH_SKIP_CAPTION if auto else '말투표 검출 중…',
                                 ('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명')
         self._term_thread=SpeechExtractThread(engines,prompts,lambda text,n=dict(parse_names): parse_table(text,n),self,
                                               fallback_prompts=fallback_prompts,local_prompts=local_prompts,
@@ -3249,7 +3275,7 @@ class MainWindow(QMainWindow):
             batch['notes']+=lines+([] if self._stop_batch else [f'인물 말투표 · 취소됨 (사용자) · 이 파일은 말투표 없이 진행 · {took} 경과'])
             self._batch_continue(); return
         if not ok and res=='사용자 취소' and auto and skipped:
-            # [말투표 건너뛰고 번역 시작]: this book's automatic attempt is over (it is not
+            # [말투표 건너뛰기]: this book's automatic attempt is over (it is not
             # asked again on resume); the button on the 인물 말투 tab can still build it later.
             self._auto_start(getattr(self,'_auto_terms_force',False), list(getattr(self,'_auto_notes',[]))+lines+[
                 f'인물 말투표 · 건너뜀 (사용자 선택) · {took} 경과 · 말투표 없이 번역합니다 · 필요하면 인물 말투 탭의 [말투표 자동 생성]으로 나중에 만들 수 있습니다'])
