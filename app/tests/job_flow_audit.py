@@ -4,6 +4,7 @@ It stubs only QThread/Signal. The production worker, DB, chunking, prompt, valid
 resume and rendering code all execute. No network call is made.
 """
 from __future__ import annotations
+import hashlib as _hashlib
 import re, sys, tempfile, types
 from pathlib import Path
 
@@ -27,6 +28,14 @@ from novel_translator.chunking import split_paragraphs, make_chunks
 from novel_translator.providers.base import TranslationResponse, ProviderError, ErrorKind
 import novel_translator.ui.worker as worker_mod
 
+
+def _filler(n: int, pid: str) -> str:
+    """Korean filler of length n that differs per paragraph (v2.7.52: the same Korean for
+    two different source lines reads as a line translated twice)."""
+    h=_hashlib.md5(str(pid).encode('utf-8')).digest()
+    marks=[chr(0xAC00+(b*37+i*101)%11172) for i,b in enumerate(h)]
+    return ''.join('한국어번역문장'+marks[i%16] for i in range(max(n,18)//8+2))[:max(n,18)]
+
 TAG_BLOCK=re.compile(r'(?ms)^<P(\d{6})>\s*\n(.*?)(?=^<P\d{6}>\s*\n|\Z)')
 
 class FakeProvider:
@@ -43,7 +52,7 @@ class FakeProvider:
         for pid,body in TAG_BLOCK.findall(src):
             # Keep enough Korean text for length/target-language validation.
             n=max(18,min(4000,len(body)))
-            rows.append(f'<P{pid}>\n'+('한국어번역문장'*((n//7)+2))[:max(n,18)])
+            rows.append(f'<P{pid}>\n'+_filler(n,pid))
         return TranslationResponse('\n\n'.join(rows),'STOP',{})
 
 
@@ -60,7 +69,7 @@ class PolicyProvider(FakeProvider):
         rows=[]
         for pid,body in TAG_BLOCK.findall(src):
             n=max(18,min(4000,len(body)))
-            rows.append(f'<P{pid}>\n'+('한국어번역문장'*((n//7)+2))[:max(n,18)])
+            rows.append(f'<P{pid}>\n'+_filler(n,pid))
         return TranslationResponse('\n\n'.join(rows),'STOP',{})
 
 def make_worker(tmp: Path, text: str, provider: FakeProvider, stop_before=False):

@@ -641,3 +641,139 @@ def dialogue_shift_run(source: str, output: str, ignore_pids=None) -> int:
             else:
                 mism = 0
     return best
+
+
+# ---------------------------------------------------------------- length shift (v2.7.52)
+# A shift the quotation-mark check above cannot see: the model skips or merges a paragraph
+# and fills the remaining IDs with its neighbours' translations (every ID present, quotes
+# often alike in dialogue). Found in a real book (zh, Gemma 4 26B): a 13-paragraph request
+# lost four paragraphs and a 10-paragraph one repeated a line, both "완료" with no warning.
+# What survives: each paragraph's translation is about as long as its own source. Measured
+# per chunk against the chunk's own median (so any language, model or style works), a
+# translation that sits under the wrong source is far too short or far too long, and a
+# shifted stretch makes two or more such paragraphs in a row. A paragraph the model
+# translated twice (its own line and the neighbour's) shows as two neighbouring lines that
+# say the same thing. On 224 correctly aligned chunks of that book (2,802 paragraphs) the
+# rule flagged none; it flagged all three shifted ones.
+LENGTH_SHIFT_BAND = 2.0          # ×/÷ the chunk's median length ratio
+LENGTH_SHIFT_RUN = 2             # neighbouring paragraphs that are both far off
+_LEN_MIN_SOURCE = {'zh': 12, 'ja': 14, 'en': 45}    # shorter source lines are not judged
+_HAN_KANA = re.compile(r'[぀-ヿ㐀-鿿豈-﫿]')
+_LATIN = re.compile(r'[A-Za-z]')
+_HANGUL_SYL = re.compile(r'[가-힣]')
+
+
+def _source_units(text: str, lang: str) -> int:
+    if lang in ('zh', 'ja'):
+        return len(_HAN_KANA.findall(text or ''))
+    return len(_LATIN.findall(text or ''))
+
+
+_KO_KEY = re.compile(r'[가-힣0-9A-Za-z]')
+
+
+def _same_line(a: str, b: str) -> bool:
+    """Two Korean lines that say the same thing (one may hold the other). Digits and Latin
+    count, so "경험치 100점" and "경험치 500점" (two different system lines) are not the same."""
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    if len(short) < 20:
+        return False
+    probe = short[len(short) // 2 - 6: len(short) // 2 + 6]
+    if probe not in long_:
+        return False
+    from difflib import SequenceMatcher
+    m = SequenceMatcher(None, short, long_, autojunk=False).find_longest_match(0, len(short), 0, len(long_))
+    return m.size >= 0.9 * len(short)
+
+
+def length_shift(source: str, output: str, lang: str, ignore_pids=None) -> tuple[int, int]:
+    """(longest run of neighbouring paragraphs whose length is far off, neighbouring lines
+    that repeat each other while their sources differ). (0, 0) for a chunk that lines up.
+    `source` / `output` are tagged texts (<P000001> …)."""
+    lang = lang if lang in _LEN_MIN_SOURCE else 'en'
+    src = parse_tagged_translation(source)
+    out = parse_tagged_translation(output)
+    skip = set(ignore_pids or ())
+    pids = [p for p in src if p not in skip and str(out.get(p, '')).strip()]
+    if len(pids) < 3:
+        return 0, 0
+    units = [_source_units(src[p], lang) for p in pids]
+    hangul = [''.join(_HANGUL_SYL.findall(out[p])) for p in pids]
+    floor = _LEN_MIN_SOURCE[lang]
+    judged = [i for i, u in enumerate(units) if u >= floor]
+    run = 0
+    if len(judged) >= 3:
+        ratios = sorted(len(hangul[i]) / units[i] for i in judged)
+        median = ratios[len(ratios) // 2] if len(ratios) % 2 else (ratios[len(ratios) // 2 - 1] + ratios[len(ratios) // 2]) / 2
+        if median > 0:
+            far = [None] * len(pids)
+            for i in judged:
+                r = len(hangul[i]) / units[i] / median
+                band = LENGTH_SHIFT_BAND if units[i] >= 2 * floor else LENGTH_SHIFT_BAND * 1.4
+                far[i] = r < 1 / band or r > band
+            for i, u in enumerate(units):
+                # A source line of a character or two ("道。" left on its own line) that
+                # came back as a whole sentence holds its neighbour's translation.
+                if far[i] is None and u <= 3 and len(hangul[i]) >= 20:
+                    far[i] = True
+            cur = 0
+            for f in far:
+                if f is None:
+                    continue
+                cur = cur + 1 if f else 0
+                run = max(run, cur)
+    # The same Korean twice in one chunk (any two paragraphs, not only neighbours) while
+    # their sources differ: one source line lost its translation to the other.
+    # A shift repeats one line exactly twice; the same Korean three or more times in one
+    # chunk is not this fault (another check's business), so it is not counted here.
+    dups = 0
+    keys = [''.join(_KO_KEY.findall(out[p])) for p in pids]
+    same = {i: [j for j in range(len(pids)) if j != i and _same_line(keys[i], keys[j])] for i in range(len(pids))}
+    for i in range(len(pids)):
+        if len(same[i]) == 1:
+            j = same[i][0]
+            if j > i and len(same[j]) == 1 and not _same_source_text(src[pids[i]], src[pids[j]]):
+                dups += 1
+    return run, dups
+
+
+def _source_key(text: str) -> str:
+    return ''.join(re.findall(r'[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaffA-Za-z0-9０-９]', text or ''))
+
+
+def _same_source_text(a: str, b: str) -> bool:
+    a, b = _source_key(a), _source_key(b)
+    return bool(a) and bool(b) and _same_source(a, b)
+
+
+def repeated_across(prev_source: str, prev_output: str, source: str, output: str) -> bool:
+    """The last paragraph of one saved chunk and the first of the next say the same thing
+    in Korean while their sources differ (a line translated twice across the boundary)."""
+    ps, po = parse_tagged_translation(prev_source), parse_tagged_translation(prev_output)
+    s, o = parse_tagged_translation(source), parse_tagged_translation(output)
+    if not ps or not s:
+        return False
+    lp, fp = list(ps)[-1], list(s)[0]
+    a = ''.join(_KO_KEY.findall(po.get(lp, ''))); b = ''.join(_KO_KEY.findall(o.get(fp, '')))
+    if not _same_line(a, b) or _same_source_text(ps[lp], s[fp]):
+        return False
+    # Exactly twice, as in a shift: a line that also appears elsewhere in either chunk is not it.
+    others = [v for k, v in po.items() if k != lp] + [v for k, v in o.items() if k != fp]
+    return not any(_same_line(a, ''.join(_KO_KEY.findall(v))) for v in others)
+
+
+def _same_source(a: str, b: str) -> bool:
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    from difflib import SequenceMatcher
+    m = SequenceMatcher(None, short, long_, autojunk=False).find_longest_match(0, len(short), 0, len(long_))
+    return m.size >= 0.85 * len(short)
+
+
+def length_shift_suspect(source: str, output: str, lang: str, ignore_pids=None) -> str:
+    """'' when the chunk lines up, else a short reason for the log."""
+    run, dups = length_shift(source, output, lang, ignore_pids)
+    if dups:
+        return f'같은 번역이 두 번 나옴 {dups}곳(원문은 서로 다름)'
+    if run >= LENGTH_SHIFT_RUN:
+        return f'원문 대비 길이가 크게 다른 문단 {run}개 연속'
+    return ''

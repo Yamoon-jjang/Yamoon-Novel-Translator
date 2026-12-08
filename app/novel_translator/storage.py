@@ -539,6 +539,17 @@ class Database:
         return [{'id': int(r['id']), 'path': str(r['source_path'] or ''), 'total': int(r['total'] or 0),
                  'done': int(r['done'] or 0), 'last': str(r['last'] or '')} for r in rows]
 
+    def shift_redone(self, project_id: int) -> set[int]:
+        """Chunks the resume scan already sent again for a shift (v2.7.52): never twice."""
+        with self.connect() as con:
+            return {int(r[0]) for r in con.execute(
+                "SELECT chunk_index FROM events WHERE project_id=? AND event_type='SHIFT_REDO'", (project_id,))}
+
+    def mark_shift_redone(self, project_id: int, indices) -> None:
+        with self.connect() as con:
+            con.executemany("INSERT INTO events(project_id,chunk_index,level,event_type,message) VALUES(?,?,'INFO','SHIFT_REDO','')",
+                            [(project_id, int(i)) for i in indices])
+
     def remove_projects(self, ids) -> int:
         """Delete these jobs with their chunks, terms and log lines (v2.7.51). Returns the
         number of chunks removed. Rows already orphaned by old builds go too."""

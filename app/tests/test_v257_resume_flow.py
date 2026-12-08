@@ -30,6 +30,15 @@ _BLOCK = re.compile(r'(?ms)^<P(\d{6})>\s*\n(.*?)(?=^<P\d{6}>\s*\n|\Z)')
 _KO = {'<WHACK>': '<퍽>', '<SPANK>': '<찰싹>', '<Slurp, slurp>': '<후릅, 후릅>'}
 
 
+
+def _vary(text: str, seed: str) -> str:
+    """Filler that differs per source line (v2.7.52: the same Korean for two different source
+    lines reads as a line translated twice): a syllable from the source after every 6."""
+    import hashlib
+    h = hashlib.md5(str(seed).encode('utf-8')).digest()
+    marks = [chr(0xAC00 + (b * 37 + i * 101) % 11172) for i, b in enumerate(h)]
+    return ''.join(text[i:i + 6] + marks[(i // 6) % 16] for i in range(0, len(text), 6))
+
 class Provider:
     name = 'gemini'
 
@@ -47,7 +56,7 @@ class Provider:
             words = [w for w in words if not w.startswith('⟦')]
             head = ' '.join((_KO.get(w, w) if self.translate_brackets else w) for w in words)
             lit = ' '.join(re.findall(r'⟦NTLIT\d{4}⟧', body))
-            filler = '한국어로 옮긴 문장입니다' * max(1, len(body) // 12)
+            filler = _vary('한국어로 옮긴 문장입니다' * max(1, len(body) // 12), body)
             rows.append(f'<P{pid}>\n' + ' '.join(x for x in (head, filler, lit) if x))
         return TranslationResponse('\n\n'.join(rows), 'STOP', {})
 

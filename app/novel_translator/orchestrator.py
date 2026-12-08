@@ -4,7 +4,7 @@ import re, time, threading
 from dataclasses import dataclass, replace
 from .providers.base import *
 from .prompting import build_system_prompt, build_user_prompt, REPAIR_SYSTEM, build_repair_prompt, SKIP_MARKER, relevant_terms
-from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS
+from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS, length_shift_suspect
 from .protected_literals import protect_literals, restore_literals, bracket_prose
 from .lexical_guidance import relevant_guidance
 
@@ -400,6 +400,19 @@ class TranslationOrchestrator:
                         if not usage_done:
                             self._record_usage(False)
                         raise ProviderError(ErrorKind.FORMAT, f'문단 밀림 의심 · 대사 시작 따옴표가 {shift}문단 연속 이웃 문단과 맞음 · 나눠서 다시 요청')
+                ids = len(TAG_RE.findall(chunk_text))
+                if ids >= 3 and (not recovery_mode or ids >= 9):
+                    # Every engine, every request size (v2.7.52): a translation that sits under
+                    # the wrong source line is far too short or too long for it, or the same
+                    # Korean appears twice. Recovery pieces are judged only while they still hold
+                    # 9 paragraphs or more: halving ends in unjudged pieces of 8 or fewer within
+                    # the worker's three split levels, so a false alarm can cost a few split
+                    # requests but never leaves a paragraph untranslated.
+                    why = length_shift_suspect(chunk_text, restored, profile.source_language, skipped)
+                    if why:
+                        if not usage_done:
+                            self._record_usage(False)
+                        raise ProviderError(ErrorKind.FORMAT, f'문단 밀림 의심 · {why} · 나눠서 다시 요청')
                 if not usage_done:
                     self._record_usage(True)
                 if self.repair_script and profile.source_language in ('zh','ja'):

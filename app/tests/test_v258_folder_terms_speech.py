@@ -42,6 +42,15 @@ KO = {'林雨': '린위', '苏晴': '쑤칭', '王强': '왕창', '李明': '리
       '周芸': '저우윈', '韩冬': '한둥', '小雪': '샤오쉐', '苏珊': '수잔', '苏姗': '수잔', '马丁': '마딩'}
 
 
+
+def _vary(text: str, seed: str) -> str:
+    """Filler that differs per source line (v2.7.52: the same Korean for two different source
+    lines reads as a line translated twice): a syllable from the source after every 6."""
+    import hashlib
+    h = hashlib.md5(str(seed).encode('utf-8')).digest()
+    marks = [chr(0xAC00 + (b * 37 + i * 101) % 11172) for i, b in enumerate(h)]
+    return ''.join(text[i:i + 6] + marks[(i // 6) % 16] for i in range(0, len(text), 6))
+
 def book(names, tag, n=36, extra=()):
     """A small novel: every paragraph is unique across all books (so translation memory
     can never hide a request), the names speak to each other in dialogue."""
@@ -109,7 +118,7 @@ class World:
             with self.lock:
                 self.translated.append((self.current, body.strip(), self.run))
             names = ' '.join(ko for src, ko in KO.items() if src in body)   # the names as the glossary had them
-            out.append(f'<P{pid}>\n' + (names + ' ' if names else '') + '한국어로 옮긴 문장입니다' * max(1, len(body) // 10))
+            out.append(f'<P{pid}>\n' + (names + ' ' if names else '') + _vary('한국어로 옮긴 문장입니다' * max(1, len(body) // 10), body))
         time.sleep(self.delay)
         return TranslationResponse('\n\n'.join(out), 'STOP', {})
 
