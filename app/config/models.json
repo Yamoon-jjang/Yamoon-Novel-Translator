@@ -12,8 +12,24 @@
     },
     {
       "provider": "gemini",
+      "id": "gemini-3.5-flash-lite",
+      "display_name": "Gemini 3.5 Flash Lite (저비용 · 신형)",
+      "enabled": true,
+      "recommended": false,
+      "thinking_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "price_input_per_m": 0.3,
+      "price_output_per_m": 2.5,
+      "note": "3.1 Flash Lite보다 조금 비싸고 조금 똑똑한 신형 저비용 모델"
+    },
+    {
+      "provider": "gemini",
       "id": "gemini-3.8-flash",
-      "display_name": "Gemini 3.8 Flash (고품질)",
+      "display_name": "Gemini 3.8 Flash (최신 · 고품질)",
       "enabled": true,
       "recommended": false,
       "thinking_levels": [
@@ -23,7 +39,8 @@
         "high"
       ],
       "price_input_per_m": 0.75,
-      "price_output_per_m": 3.75
+      "price_output_per_m": 3.75,
+      "note": "2026년 말까지 할인가 · 2027-01-01부터 약 2배(입력 $1.5 / 출력 $7.5)"
     },
     {
       "provider": "gemini",
@@ -38,7 +55,40 @@
         "high"
       ],
       "price_input_per_m": 0.75,
-      "price_output_per_m": 3.75
+      "price_output_per_m": 3.75,
+      "note": "2026년 말까지 할인가 · 2027-01-01부터 약 2배(입력 $1.5 / 출력 $7.5)"
+    },
+    {
+      "provider": "gemini",
+      "id": "gemini-3.6-flash",
+      "display_name": "Gemini 3.6 Flash (이전 세대)",
+      "enabled": true,
+      "recommended": false,
+      "thinking_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "price_input_per_m": 0.75,
+      "price_output_per_m": 3.75,
+      "note": "2026년 말까지 할인가 · 2027-01-01부터 약 2배(입력 $1.5 / 출력 $7.5)"
+    },
+    {
+      "provider": "gemini",
+      "id": "gemini-3.5-flash",
+      "display_name": "Gemini 3.5 Flash (구형 · 비쌈)",
+      "enabled": true,
+      "recommended": false,
+      "thinking_levels": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "price_input_per_m": 1.5,
+      "price_output_per_m": 9.0,
+      "note": "신형 3.6~3.8 Flash보다 비쌈 · 특별한 이유가 없으면 3.8 Flash 권장"
     },
     {
       "provider": "gemini",
@@ -58,6 +108,15 @@
     },
     {
       "provider": "openai",
+      "id": "gpt-6.1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "enabled": true,
+      "price_input_per_m": 1.0,
+      "price_output_per_m": 5.0,
+      "note": "범용 중저가 · Luna와 Sol 사이 (Sol의 절반 가격)"
+    },
+    {
+      "provider": "openai",
       "id": "gpt-6.1-sol",
       "display_name": "GPT-6.1 Sol",
       "enabled": true,
@@ -68,13 +127,31 @@
     },
     {
       "provider": "openai",
+      "id": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol (최신)",
+      "enabled": true,
+      "price_input_per_m": 2.0,
+      "price_output_per_m": 10.0,
+      "note": "6.1 Sol의 최신판 · 가격 같음 · 범용 · 보조 엔진으로 바꿔 써도 좋음"
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra (최신 최고 등급)",
+      "enabled": true,
+      "price_input_per_m": 8.0,
+      "price_output_per_m": 40.0,
+      "note": "최고 등급 · 번역에는 과함 (Sol의 4배 가격) · GPT-6 Astra보다 20% 저렴"
+    },
+    {
+      "provider": "openai",
       "id": "gpt-6-astra",
       "display_name": "GPT-6 Astra",
       "enabled": true,
       "price_input_per_m": 10.0,
       "price_output_per_m": 50.0,
-      "note": "최고 등급 · 번역에는 과함 (Sol의 5배 가격)"
+      "note": "이전 최고 등급 · 6.2 Astra가 더 싸고 새로움"
     }
   ],
-  "note": "목록 첫 번째 모델이 기본값입니다. thinking_levels가 빈 목록이면 생각 단계 설정을 보내지 않고 모델 기본값을 씁니다(지원 여부를 확인하지 못한 모델). 가격(price_*_per_m, 100만 토큰당 USD, 2026-10 기준)은 앱의 사용 비용 추정 표시에만 쓰이며, 실제 청구액은 Google 결제 화면이 기준입니다. 자동 모델 전환은 하지 않습니다."
+  "note": "목록 첫 번째 모델이 기본값입니다. thinking_levels가 빈 목록이면 생각 단계 설정을 보내지 않고 모델 기본값을 씁니다(지원 여부를 확인하지 못한 모델). 가격(price_*_per_m, 100만 토큰당 USD, 2026-12 기준)은 앱의 사용 비용 추정 표시에만 쓰이며, 실제 청구액은 Google·OpenAI 결제 화면이 기준입니다. 자동 모델 전환은 하지 않습니다. 목록에 없는 새 모델도 모델 칸에 공식 모델 ID를 직접 입력하면 쓸 수 있습니다."
 }

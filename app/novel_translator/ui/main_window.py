@@ -836,11 +836,11 @@ class MainWindow(QMainWindow):
         self._overview_title=ov_title
         ov_row.addWidget(ov_title); ov_row.addStretch(1)
         self.overview_generate=QPushButton('작품 개요 자동 생성'); self.overview_generate.clicked.connect(self._generate_overview)
-        self.overview_generate.setToolTip('원문 앞부분과 책 앞 70% 곳곳의 글을 엔진에 보내 어떤 소설인지(장르·배경·주요 인물·관계·분위기)를\n'
-                                          '약 500~1,000자로 받습니다. 결말은 넣지 않습니다. 인물 성별도 함께 받아 말투표의 호칭(누나·언니 등)에 씁니다.\n'
+        self.overview_generate.setToolTip('원문 앞부분과 책 앞 70% 곳곳의 글을 엔진에 보내 어떤 소설인지(장르·배경·주요 인물·관계·분위기·문체)를\n'
+                                          '약 800~1,300자로 받습니다. 결말은 넣지 않습니다. 인물 성별도 함께 받아 말투표의 호칭(누나·언니 등)에 씁니다.\n'
                                           '번역 시작 때 말투표를 자동으로 만들면 개요도 그때 함께 만들어집니다.')
         ov_row.addWidget(self.overview_generate); mv.addLayout(ov_row)
-        self.overview_box=QPlainTextEdit(); self.overview_box.setMaximumHeight(170)
+        self.overview_box=QPlainTextEdit(); self.overview_box.setMaximumHeight(210)
         self.overview_box.setPlaceholderText('번역을 시작할 때 말투표와 함께 자동으로 만들어집니다. 고쳐 써도 다시 번역하지 않고 다음 번역부터 참고합니다.\n'
                                              '마지막 줄 "인물 성별: 이름(남), 이름(여)"는 호칭(누나·언니, 형·오빠)을 고정하는 데 쓰입니다.')
         self.overview_box.setToolTip('번역할 때 참고로만 함께 보냅니다(번역문에 넣지 않음). 고쳐도 처음부터 다시 번역하지 않습니다.')
@@ -5159,7 +5159,11 @@ class MainWindow(QMainWindow):
             # 작품 개요 on: the same 간략 요약 the saved file starts with (v2.7.4).
             try:
                 from ..book_overview import summary_block
-                block_s=summary_block(getattr(self.worker,'book_overview','') or '') if getattr(self.worker,'content_kind','novel')=='novel' else ''
+                from ..book_overview import RESULT_PENDING
+                wk=self.worker
+                src_s=wk.source_info() if hasattr(wk,'source_info') else ''
+                block_s=(summary_block(getattr(wk,'book_overview','') or '',(src_s+'\n' if src_s else '')+RESULT_PENDING)
+                         if getattr(wk,'content_kind','novel')=='novel' else '')
             except Exception:
                 block_s=''
             if block_s: head+='\n\n'+block_s

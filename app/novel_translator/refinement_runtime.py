@@ -899,6 +899,9 @@ def paragraph_guard(original: str, body: str, pid: int | None = None) -> str:
     """Why this edit of one paragraph must not be kept ('' when it may)."""
     if same_result(original, body):
         return ''
+    from .book_overview import is_info_line
+    if is_info_line(original):
+        return '소제목·짧은 줄'      # 원문 정보 · 번역 결과 lines of the 간략 요약 (v2.7.4)
     if pid is not None:
         from .front_matter import is_marked_line
         if is_marked_line(original, pid):
