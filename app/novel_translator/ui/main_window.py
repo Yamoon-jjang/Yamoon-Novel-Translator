@@ -4567,6 +4567,13 @@ class MainWindow(QMainWindow):
         if keys and not model: QMessageBox.warning(self,'모델 필요','사용할 Gemini 모델 ID를 선택하거나 입력하세요.'); return
         if not model: model='gemini-3.1-flash-lite'  # placeholder when starting directly on a backup provider
         self._auto_terms_note=''
+        # v2.7.41: a start that comes back after the automatic analysis (or an automatic
+        # retry of the same job) asks nothing again. Every question that needs a person —
+        # 원문 언어 · 깨진 글자 · 결과 폴더 · 이전 번역 이어 쓰기 — is asked BEFORE the
+        # analysis, while the user is still at the PC, so a run started at bedtime never
+        # stops at a window after the glossary / 말투표 / 작품 개요 are made.
+        resumed_start=bool(self._auto_terms_passed)
+        plan=None; note=''
         if self._auto_terms_passed:
             self._auto_terms_passed=False
         elif not (self._term_thread and self._term_thread.isRunning()):
@@ -4582,6 +4589,28 @@ class MainWindow(QMainWindow):
                     self._auto_terms_declined.add(self._source_sha())
                     self._terms_declined_saved=True; self._save_workspace()   # not asked again for this book
                     note='인명·용어 자동 추출 생략 · 용어집 없이 이어서 번역 (선택함)'
+        if self.input_mode=='single' and (not self.source_path or not self.paragraphs):
+            QMessageBox.warning(self,'번역할 내용 없음',f'선택한 {self._source_doc_kind() or "TXT"}에 처리할 본문이 없습니다.'); return
+        if self.input_mode=='folder' and not self.batch_files:
+            QMessageBox.warning(self,'번역할 파일 없음','선택한 폴더에 번역할 TXT·PDF·EPUB 파일이 없습니다.'); return
+        conflict_note=''
+        conflicts=self._term_conflicts()
+        if conflicts:
+            lines='\n'.join(f'- {src}: {a} / {b}' for src,a,b in conflicts[:8])
+            if not resumed_start:
+                QMessageBox.warning(self,'확정 용어 충돌','같은 원문 용어에 서로 다른 한국어가 지정되어 있습니다. 하나로 정리한 뒤 시작하세요.\n\n'+lines)
+                return
+            # Nobody may be at the PC now: log it (after the log is cleared below) and go on;
+            # the glossary keeps one of them.
+            conflict_note=('확정 용어 충돌 · 같은 원문 용어에 서로 다른 한국어가 있어 표에서 아래쪽 표기를 씁니다 · '
+                           +' / '.join(f'{src}: {a}·{b}' for src,a,b in conflicts[:8])+' · 확정 용어집 탭에서 하나로 정리하세요')
+        if not resumed_start:
+            if not self._language_mismatch_warning(): return
+            if not self._preflight_output(): return
+            self._identity_note=''
+            if self.input_mode=='single' and not self._force_restart and not continuing:
+                if not self._confirm_identity_change(keys, model): return
+        if plan is not None:
             if plan=='extract':
                 self._auto_terms_force=bool(force_restart)
                 if self._begin_term_extraction(self.source_text, auto=True):
@@ -4593,20 +4622,6 @@ class MainWindow(QMainWindow):
                 if self._begin_speech_extraction(auto=True):
                     return
                 self._auto_terms_note=' · '.join(x for x in (note,getattr(self,'_speech_fail','')) if x)
-        if self.input_mode=='single' and (not self.source_path or not self.paragraphs):
-            QMessageBox.warning(self,'번역할 내용 없음',f'선택한 {self._source_doc_kind() or "TXT"}에 처리할 본문이 없습니다.'); return
-        if self.input_mode=='folder' and not self.batch_files:
-            QMessageBox.warning(self,'번역할 파일 없음','선택한 폴더에 번역할 TXT·PDF·EPUB 파일이 없습니다.'); return
-        conflicts=self._term_conflicts()
-        if conflicts:
-            lines='\n'.join(f'- {src}: {a} / {b}' for src,a,b in conflicts[:8])
-            QMessageBox.warning(self,'확정 용어 충돌','같은 원문 용어에 서로 다른 한국어가 지정되어 있습니다. 하나로 정리한 뒤 시작하세요.\n\n'+lines)
-            return
-        if not self._language_mismatch_warning(): return
-        if not self._preflight_output(): return
-        self._identity_note=''
-        if self.input_mode=='single' and not self._force_restart and not continuing:
-            if not self._confirm_identity_change(keys, model): return
         self._job_continue=continuing
         self._set_running_ui(True)
         first=self._ready_engines()[0]
@@ -4617,6 +4632,8 @@ class MainWindow(QMainWindow):
             self.on_worker_issue(self._auto_terms_note); self._auto_terms_note=''
         if getattr(self,'_identity_note',''):
             self.on_worker_issue(self._identity_note); self._identity_note=''
+        if conflict_note:
+            self.on_worker_issue(conflict_note)
         bad_terms=self._suspicious_terms()
         if bad_terms:
             self.on_worker_issue(f'확정 용어집 확인 필요 {len(bad_terms)}개 (한자가 남은 표기·일반 단어): '+', '.join(f'{a}→{b}' for _,a,b in bad_terms[:8])+(' …' if len(bad_terms)>8 else '')+' · 확정 용어집 탭에 빨갛게 표시')

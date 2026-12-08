@@ -64,7 +64,7 @@ Gemini · GPT 같은 온라인 AI는 빠르고 똑똑하지만, 원문을 있는
 
 Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)으로만** 답하도록 지정합니다. 모델이 문단을 건너뛰거나 두 문단을 하나로 합치기 어렵게 만드는 장치입니다. 그래도 하나가 빠지면 나머지 번역은 살리고 **빠진 문단만** 다시 요청합니다. Gemma 계열에는 Google 권장 샘플링 값을 요청마다 적용합니다.
 
-한 번에 보내는 문단은 **최대 20개**를 고르게 나눠 보냅니다(v2.5.9). 요청 한 번마다 지침과 앞 문맥을 다시 읽는 시간이 들기 때문에, 짧은 대사가 많은 소설은 요청 횟수가 줄어든 만큼 빨라집니다(실측 예: 요청 −35%). 12문단이 넘는 요청은 번역이 한 줄씩 옆 문단 자리로 밀리지 않았는지 대사 따옴표 위치로 확인해 밀렸으면 나눠서 다시 받고, 문단 위치 오류가 잦은 모델은 그 파일만 저절로 12문단씩 보냅니다.
+한 번에 보내는 문단은 **최대 24개**를 고르게 나눠 보냅니다(v2.7.41, 예전 20개). 요청 한 번마다 지침과 앞 문맥을 다시 읽는 시간이 들기 때문에, 짧은 대사가 많은 소설은 요청 횟수가 줄어든 만큼 빨라집니다 — 대사가 많은 곳에 잦은 21~24문단 청크가 이제 두 번이 아니라 한 번에 갑니다. 12문단이 넘는 요청은 번역이 한 줄씩 옆 문단 자리로 밀리지 않았는지 대사 따옴표 위치로 확인해 밀렸으면 나눠서 다시 받습니다. 21~24문단에서 밀림이 나오면 그 파일은 묶음 상한을 20까지 저절로 낮췄다가 오류 없이 이어지면 다시 24로 올리고, 20문단에서도 문단 위치 오류가 잦은 모델은 그 파일만 12문단씩 보냅니다.
 
 <img src="docs/screenshots/05-engine-settings-local-llm.png" alt="API 설정 화면 — 로컬 LLM을 주 엔진으로 지정" width="100%">
 
@@ -106,6 +106,7 @@ Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)
 - **폴더 통째로** — 폴더 안의 TXT · PDF · EPUB을 순서대로 끝까지, 하위 폴더 구조 그대로. 파일마다 미번역 부분을 자동으로 다시 번역하고, 그래도 남은 것만 마지막에 모아 알려 줍니다.
 - **폴더에서도 이름 · 말투 그대로** — 폴더 번역도 파일마다 확정 용어집과 인물 말투표를 자동으로 만듭니다. 서로 다른 작품이면 작품마다 따로 만들어 이름이 섞이지 않고, 한 작품의 연속 파일이면 함께 쓰며 새로 나온 이름 · 인물만 더합니다. 중간에 멈추고 파일을 바꾸거나 추가해도, 번역하던 파일은 그때 쓴 용어집 그대로 이어 가 다시 번역하지 않습니다.
 - **밤새 맡겨도 잠들지 않음** — 파일 하나든 폴더든 용어·말투 분석부터 번역 · 재정비 · 다음 파일까지 작업이 모두 끝날 때까지 PC가 절전에 들어가지 않습니다(모니터 끄기는 그대로, v2.6.9에서 재정비 뒤 PC가 잠들어 멈추던 문제 수정).
+- **밤새 맡겨도 확인 창에서 멈추지 않음** — 원문 언어 · 깨진 글자 · 결과 폴더 · 이전 번역 이어 쓰기처럼 사람이 답해야 하는 질문은 [번역 시작] · [처음부터 다시]를 누른 그 자리에서, 용어 · 작품 개요 · 말투표 분석을 시작하기 **전에** 묻습니다. 분석이 끝나 번역이 시작될 때는 아무것도 다시 묻지 않습니다(v2.7.41). 한글 이름 겹침 창은 3분 뒤 그대로 진행합니다.
 - **다시 켜면 하던 작업을 열어 줌** — 번역 · 재정비를 끝내지 못한 채 창을 닫았거나 PC가 꺼졌다면, 다음에 켤 때 **"이전 작업 이어 하기 · 열까요?"** 를 묻습니다. 파일 하나 · 폴더 · 끌어다 놓은 여러 파일 · 재정비 TXT 모두 되고, [열기]를 누르면 그때 목록(제외한 파일 포함) · 파일 관계 · 하위 폴더 · 원문 언어 · **재정비 자동 시작** 설정까지 그대로 맞춰 열립니다. 이어서 하려면 [번역 시작 / 계속] · [재정비 시작]만 누르면 됩니다. 끝까지 마친 뒤 닫았으면 묻지 않고, 그사이 파일을 지웠거나 옮겼으면 남은 것만 열거나(하던 파일이 없으면 다음 파일부터) 열 것이 없을 때는 묻지 않습니다.
 - **설정을 바꿔도 이어서** — 중지한 뒤 용어집 · 작품 메모 · 번역 방식을 바꾸거나 새 버전으로 바꿔도, 이미 번역한 부분을 버리기 전에 무엇이 바뀌었는지 보여 주고 **이어서 번역할지 먼저 묻습니다.** 수천 청크짜리 책도 이어 번역 준비가 1~2초면 끝납니다.
 - **멈추면 바로 멈춘다** — [번역 중지]를 누르면 로컬 LLM이 쓰던 답도 그 자리에서 끊겨, 그래픽카드가 쓸모없는 생성을 계속하지 않고 다음 작업이 기다리지 않습니다. [일시정지]는 받던 답까지 저장한 뒤 멈춥니다.
@@ -192,7 +193,8 @@ GitHub Actions(`.github/workflows/build.yml`)도 같은 과정으로 빌드하�
 
 Its goal is faithful translation: no embellishment, no rewriting, no omissions. The source text is always sent as-is — never masked or altered to get past content filters — which is why a local model is the primary engine.
 
-- **No missing paragraphs** — every paragraph is numbered and checked on return; Ollama is asked for structured output, and any missing paragraph is re-requested on its own
+- **No missing paragraphs** — every paragraph is numbered and checked on return; Ollama is asked for structured output, and any missing paragraph is re-requested on its own; up to 24 paragraphs go in one local request (lowered toward 20 by itself for a file where paragraphs get misplaced, then raised again)
+- **Unattended runs** — every question that needs you is asked before the automatic glossary / overview / speech-table analysis, so a run started at bedtime never stops at a window
 - **Consistent names** — glossary of names, places and terms is extracted automatically and shared across books; folder runs build one per file too (per book for separate novels, one shared and only extended for the volumes of one novel), and a stopped file always resumes with the glossary it was started with
 - **Consistent Korean speech levels** — a character speech-level table (honorific / casual, etc.) is applied across the whole book, with a fixed form of address per pair (누나 / 언니 follows the speaker's gender) since v2.7.4
 - **Book overview** — a short spoiler-free introduction of the novel (genre, setting, main characters) is made before translating, sent as reference with every request and put at the top of the result; can be turned off
