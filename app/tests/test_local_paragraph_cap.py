@@ -1,4 +1,4 @@
-"""Local LLM paragraph groups of up to 20 (was 12), the one-line shift check on the larger
+"""Local LLM paragraph groups of up to 24 (12 until v2.5.8, 20 until v2.7.4), the one-line shift check on the larger
 groups, and the per-file step back to 12 when a model keeps misplacing paragraph IDs.
 
 No network: fake providers inspect the actual prompts the worker builds.
@@ -167,10 +167,18 @@ def test_recovery_requests_and_cloud_engines_are_never_checked():
 
 # ---------------------------------------------------------------- worker: sizes, shift recovery, step back
 
-def test_default_is_twenty_in_code_and_in_the_shipped_config():
-    assert worker_mod.TranslationWorker.LOCAL_DEFAULT_PARAGRAPHS == CAP == 20
+def test_default_is_twenty_four_in_code_and_in_the_shipped_config():
+    assert worker_mod.TranslationWorker.LOCAL_DEFAULT_PARAGRAPHS == CAP == 24
     cfg = json.loads((APP / 'config' / 'app.json').read_text(encoding='utf-8'))
-    assert cfg['local_llm']['max_paragraphs_per_request'] == 20
+    assert cfg['local_llm']['max_paragraphs_per_request'] == 24
+
+
+@pytest.mark.parametrize('saved,used', [(20, 24), (24, 24), (18, 18), (12, 12), (0, 0)])
+def test_a_config_from_an_older_build_follows_the_new_default(tmp_path, saved, used):
+    """v2.7.41: 20 was the shipped value, so a config still holding it uses 24; any other
+    value someone set on purpose is kept."""
+    w, chunks, events = build(tmp_path, dialogue_novel(40), Gemini(), QuoteLocal(), cap=saved)
+    assert w.local_max_paragraphs == used
 
 
 def test_groups_are_even_and_never_above_the_cap(tmp_path):
@@ -225,10 +233,12 @@ def test_frequent_shifts_send_the_rest_of_the_file_in_twelves(tmp_path):
     w, chunks, events = build(tmp_path, dialogue_novel(400), gem, loc)
     w.run()
     step = [e for e in events if '로컬 LLM 문단 묶음' in e]
-    assert len(step) == 1                          # said once
+    # v2.7.41: the first 21~24 group only moves the cap to 20; the step back to 12 then
+    # comes exactly as before (three misplaced requests of 13~20), said once.
+    assert len(step) == 2 and '24→20' in step[0] and '12문단씩' in step[1]
     assert w._wide_misfits == worker_mod.TranslationWorker.WIDE_MISFIT_MIN
     wide = [i for i, s in enumerate(loc.sizes) if s > LOCAL_SAFE_PARAGRAPHS]
-    assert len(wide) == worker_mod.TranslationWorker.WIDE_MISFIT_MIN   # no larger request after stepping back
+    assert len(wide) == 1 + worker_mod.TranslationWorker.WIDE_MISFIT_MIN   # no larger request after stepping back
     assert all(s <= LOCAL_SAFE_PARAGRAPHS for s in loc.sizes[wide[-1] + 1:])
     assert_aligned(tmp_path)
 
@@ -248,7 +258,8 @@ def test_missing_ids_count_toward_the_step_back_too(tmp_path):
 def test_rare_failures_do_not_step_back(tmp_path):
     w, chunks, events = build(tmp_path, dialogue_novel(40), Gemini(), QuoteLocal())
     c = chunks[0]
-    big = type(c)(c.index, c.paragraphs[:CAP], 0, 0)
+    floor = worker_mod.TranslationWorker.LOCAL_ADAPT_FLOOR
+    big = type(c)(c.index, c.paragraphs[:floor], 0, 0)    # the 13~20 range counted since v2.5.9
     err = ProviderError(ErrorKind.FORMAT, '문단 ID 불일치: x')
     for k in range(100):
         w._note_wide_request(big, err if k in (10, 50, 90) else None)
@@ -301,3 +312,97 @@ def test_moving_speech_to_the_front_never_looks_like_a_shift():
                 for moved in itertools.combinations(narr, k):
                     o = [1 if i in moved else v for i, v in enumerate(s)]
                     assert dialogue_shift_run(tagged([src[v] for v in s]), tagged([out[v] for v in o])) < SHIFT_RUN_MIN
+
+
+# ---------------------------------------------------------------- v2.7.41: the cap moves between 20 and 24
+
+def _sized(chunks, n):
+    c = chunks[0]
+    return type(c)(c.index, c.paragraphs[:n], 0, 0)
+
+
+MISFIT = ProviderError(ErrorKind.FORMAT, '문단 밀림 의심 · x')
+
+
+def test_a_misplaced_wide_request_lowers_the_cap_but_never_below_twenty(tmp_path):
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
+    assert w._local_cap() == 24
+    w._note_wide_request(_sized(chunks, 24), MISFIT)
+    assert w._local_cap() == 22
+    w._note_wide_request(_sized(chunks, 22), MISFIT)
+    assert w._local_cap() == 20
+    for _ in range(5):
+        w._note_wide_request(_sized(chunks, 22), MISFIT)   # cannot happen at 20, and never lowers it
+    assert w._local_cap() == 20
+    assert w._wide_misfits == 0 and not w._wide_stepped_down   # 21~24 never count toward the step back to 12
+    msgs = [e for e in events if '묶음 상한' in e]
+    assert len(msgs) == 2 and '24→22' in msgs[0] and '22→20' in msgs[1]
+
+
+def test_clean_requests_raise_it_again_up_to_the_cap_and_no_further(tmp_path):
+    T = worker_mod.TranslationWorker
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
+    w._note_wide_request(_sized(chunks, 23), MISFIT)          # 24 -> 21? no: min(24, 23) - 2 = 21
+    assert w._local_cap() == 21
+    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
+        w._note_wide_request(_sized(chunks, 18))
+    assert w._local_cap() == 21
+    w._note_wide_request(_sized(chunks, 18))
+    assert w._local_cap() == 23
+    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER * 3):
+        w._note_wide_request(_sized(chunks, 20))
+    assert w._local_cap() == 24                               # fixed at the cap
+    assert any('최대치에서 고정' in e for e in events)
+    w._note_wide_request(_sized(chunks, 24), MISFIT)          # a misplaced request later: down again
+    assert w._local_cap() == 22
+
+
+def test_a_misfit_at_twenty_or_fewer_restarts_the_clean_count_without_lowering(tmp_path):
+    T = worker_mod.TranslationWorker
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
+    w._note_wide_request(_sized(chunks, 24), MISFIT)
+    assert w._local_cap() == 22
+    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
+        w._note_wide_request(_sized(chunks, 16))
+    w._note_wide_request(_sized(chunks, 16), MISFIT)          # counted for the old step back, cap stays
+    assert w._local_cap() == 22 and w._wide_misfits == 1
+    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
+        w._note_wide_request(_sized(chunks, 16))
+    assert w._local_cap() == 22                               # the count started over
+    w._note_wide_request(_sized(chunks, 16))
+    assert w._local_cap() == 24
+
+
+@pytest.mark.parametrize('cap', [20, 18, 12])
+def test_a_cap_of_twenty_or_less_never_moves(tmp_path, cap):
+    """Only a cap above 20 adapts (20 itself is read as the new default, 24)."""
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal(), cap=cap)
+    want = 24 if cap == 20 else cap
+    for _ in range(3):
+        w._note_wide_request(_sized(chunks, 22), MISFIT)
+    if want == 24:
+        assert w._local_cap() == 20
+    else:
+        assert w._local_cap() == want and not any('묶음 상한' in e for e in events)
+
+
+def test_a_book_translates_in_place_while_the_cap_moves(tmp_path):
+    """A model that misplaces only requests above 21: the cap comes down to 20 and
+    every paragraph still lands under its own ID."""
+    gem = Gemini(block=lambda p, s: True)
+    loc = QuoteLocal(shift_above=21)
+    w, chunks, events = build(tmp_path, dialogue_novel(400), gem, loc)
+    w.run()
+    assert not w._wide_stepped_down
+    assert any('묶음 상한' in e for e in events)
+    nums = assert_aligned(tmp_path)
+    assert len(nums) == sum(len(c.paragraphs) for c in chunks)
+
+
+def test_the_chunk_log_line_names_several_local_requests(tmp_path):
+    loc = QuoteLocal()
+    w, chunks, events = build(tmp_path, dialogue_novel(90), Gemini(block=lambda p, s: True), loc)
+    w.run()
+    done = [e for e in events if e.startswith('청크 ') and '완료 ·' in e]
+    assert any('로컬 요청 4회' in e for e in done)            # 85 paragraphs -> 22+21+21+21
+    assert any(e.endswith('초') for e in done)               # a single request: the line as before

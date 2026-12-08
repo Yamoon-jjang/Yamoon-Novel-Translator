@@ -125,12 +125,17 @@ class TranslationWorker(QThread):
             local_cfg={}
         try:
             self.local_max_paragraphs=max(0,int(local_cfg.get('max_paragraphs_per_request',self.LOCAL_DEFAULT_PARAGRAPHS)))
+            if self.local_max_paragraphs in self.LOCAL_OLD_DEFAULTS:
+                self.local_max_paragraphs=self.LOCAL_DEFAULT_PARAGRAPHS   # an older build's config (v2.7.41)
         except (TypeError, ValueError):
             self.local_max_paragraphs=self.LOCAL_DEFAULT_PARAGRAPHS
         # Requests larger than the long-standing 12 paragraphs: counted per file, and
         # if the model keeps misplacing paragraph IDs in them, the rest of the file goes back
         # to 12 (see _note_wide_request).
         self._wide_requests=0; self._wide_misfits=0; self._wide_stepped_down=False
+        # Requests above LOCAL_ADAPT_FLOOR (21~24 paragraphs): the cap moves within that
+        # range by itself (see _note_wide_request, v2.7.41).
+        self._adapt_cap=self.local_max_paragraphs; self._adapt_clean=0
         self.local_structured=bool(local_cfg.get('structured_output', True))
         self.local_sampling=str(local_cfg.get('sampling') or 'recommended')
         self.thinking_level=str(self._mode_cfg.get('thinking_level') or '').strip().lower() or None
@@ -498,30 +503,84 @@ class TranslationWorker(QThread):
     # Paragraph IDs per local request (config local_llm.max_paragraphs_per_request). 12 until
     # v2.5.8; 20 sends short-line novels in about a third fewer requests. Groups are evenly
     # sized, so a 27~40 paragraph chunk becomes two requests of 14~20 instead of three or four.
-    LOCAL_DEFAULT_PARAGRAPHS = 20
+    # 24 since v2.7.41: chunks of 21~24 paragraphs are common in dialogue-heavy novels and
+    # each extra request re-reads the whole prompt (3~4 s with a 26B model). The step back
+    # to LOCAL_SAFE_PARAGRAPHS below still guards a model that misplaces IDs in them.
+    LOCAL_DEFAULT_PARAGRAPHS = 24
+    # The shipped default before v2.7.41; a config still holding it follows the new default.
+    LOCAL_OLD_DEFAULTS = frozenset({20})
     # Step back to LOCAL_SAFE_PARAGRAPHS for the rest of a file once requests above it have
     # had at least this many ID/shift failures and they are at least this share of them.
     WIDE_MISFIT_MIN = 3
     WIDE_MISFIT_SHARE = 0.05
 
+    # Above LOCAL_ADAPT_FLOOR the cap adjusts itself within one file (v2.7.41): a paragraph
+    # position error in a request of 21~24 paragraphs lowers it by LOCAL_ADAPT_STEP, never
+    # below the floor (20, the size used since v2.5.9); after LOCAL_ADAPT_RAISE_AFTER
+    # clean local requests in a row it goes back up by the same step, never above the
+    # configured cap. An error again lowers it again.
+    LOCAL_ADAPT_FLOOR = 20
+    LOCAL_ADAPT_STEP = 2
+    LOCAL_ADAPT_RAISE_AFTER = 30
+
     def _local_cap(self) -> int:
         cap=self.local_max_paragraphs
         if getattr(self,'_wide_stepped_down',False) and cap > LOCAL_SAFE_PARAGRAPHS:
             return LOCAL_SAFE_PARAGRAPHS
+        adapt=getattr(self,'_adapt_cap',cap)
+        if cap > self.LOCAL_ADAPT_FLOOR and adapt < cap:
+            return max(self.LOCAL_ADAPT_FLOOR, adapt)
         return cap
+
+    @staticmethod
+    def _is_misfit(error) -> bool:
+        return (error is not None and getattr(error,'kind',None)==ErrorKind.FORMAT and
+                str(getattr(error,'message','') or '').startswith(('문단 ID 불일치','문단 밀림')))
+
+    def _adapt_wide(self, size: int, misfit: bool) -> None:
+        """Move the 21~24 paragraph cap after a first local request of `size` paragraphs."""
+        top=self.local_max_paragraphs; floor=self.LOCAL_ADAPT_FLOOR
+        if top <= floor or getattr(self,'_wide_stepped_down',False):
+            return
+        if not hasattr(self,'_adapt_cap'):
+            self._adapt_cap=top; self._adapt_clean=0
+        if misfit:
+            self._adapt_clean=0
+            if size > floor and self._adapt_cap > floor:
+                before=self._adapt_cap
+                self._adapt_cap=max(floor, min(self._adapt_cap, size)-self.LOCAL_ADAPT_STEP)
+                self.issue.emit(f'로컬 LLM 문단 묶음 · {size}문단 요청에서 문단 위치 오류 · 묶음 상한 {before}→{self._adapt_cap}문단 '
+                                f'(오류 없이 {self.LOCAL_ADAPT_RAISE_AFTER}번 이어지면 다시 올림 · {floor}문단 아래로는 내리지 않음)')
+            return
+        if self._adapt_cap >= top:
+            return
+        self._adapt_clean+=1
+        if self._adapt_clean >= self.LOCAL_ADAPT_RAISE_AFTER:
+            before=self._adapt_cap
+            self._adapt_cap=min(top, self._adapt_cap+self.LOCAL_ADAPT_STEP); self._adapt_clean=0
+            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {self.LOCAL_ADAPT_RAISE_AFTER}번 이어짐 · 묶음 상한 {before}→{self._adapt_cap}문단'
+                            +(' (최대치에서 고정)' if self._adapt_cap>=top else ''))
 
     def _note_wide_request(self, chunk, error=None) -> None:
         """A first local request of more than LOCAL_SAFE_PARAGRAPHS paragraphs finished (error
         None) or failed. Paragraph-ID failures (missing/extra/duplicated IDs, or translations
         shifted one line) count against the larger size; once they are frequent, the rest of
-        this file is sent in groups of LOCAL_SAFE_PARAGRAPHS, as before."""
-        if getattr(self,'local_max_paragraphs',0) <= LOCAL_SAFE_PARAGRAPHS or len(chunk.paragraphs) <= LOCAL_SAFE_PARAGRAPHS:
+        this file is sent in groups of LOCAL_SAFE_PARAGRAPHS, as before.
+
+        v2.7.41: requests of 21~24 paragraphs only move the adaptive cap (_adapt_wide);
+        the step back to LOCAL_SAFE_PARAGRAPHS counts 13~20 paragraph requests exactly as
+        before, so a 24 cap never makes it come sooner."""
+        size=len(chunk.paragraphs)
+        if getattr(self,'local_max_paragraphs',0) <= LOCAL_SAFE_PARAGRAPHS or size <= LOCAL_SAFE_PARAGRAPHS:
+            return
+        misfit=self._is_misfit(error)
+        self._adapt_wide(size, misfit)
+        if size > self.LOCAL_ADAPT_FLOOR:
             return
         if not hasattr(self,'_wide_requests'):
             self._wide_requests=0; self._wide_misfits=0; self._wide_stepped_down=False
         self._wide_requests+=1
-        if error is None or getattr(error,'kind',None)!=ErrorKind.FORMAT or \
-                not str(getattr(error,'message','') or '').startswith(('문단 ID 불일치','문단 밀림')):
+        if not misfit:
             return
         self._wide_misfits+=1
         if (not self._wide_stepped_down and self._wide_misfits >= self.WIDE_MISFIT_MIN
@@ -537,6 +596,8 @@ class TranslationWorker(QThread):
         if local and self._chunk_loops >= self.MAX_LOOPS_PER_CHUNK:
             raise ProviderError(ErrorKind.FORMAT, f'로컬 LLM 반복 루프 {self._chunk_loops}회 · 이 청크에는 더 요청하지 않음')
         wide=local and not recovery
+        if local:
+            self._chunk_local_requests=getattr(self,'_chunk_local_requests',0)+1   # shown on the chunk's log line (v2.7.41)
         try:
             result=self._call_orch_once(orch, chunk, prev, recovery, reason)
         except ProviderError as e:
@@ -937,11 +998,13 @@ class TranslationWorker(QThread):
     def _paragraph_groups(self, chunk, cap: int) -> list:
         """Consecutive, evenly sized groups of at most `cap` paragraphs."""
         paras=list(chunk.paragraphs); n=len(paras)
-        groups=-(-n//cap); size=-(-n//groups)
+        groups=-(-n//cap)
+        # Sizes differ by at most one (85 at 24 -> 22+21+21+21, not 22+22+22+19).
+        base,extra=divmod(n,groups)
         lang=self.profile.source_language
-        out=[]
-        for i in range(0,n,size):
-            part=paras[i:i+size]
+        out=[]; i=0
+        for g in range(groups):
+            part=paras[i:i+base+(1 if g<extra else 0)]; i+=len(part)
             out.append(Chunk(chunk.index,part,sum(_estimate_tokens(p.text,lang) for p in part),sum(len(p.text) for p in part)))
         return out
 
@@ -1717,6 +1780,7 @@ class TranslationWorker(QThread):
                         self.eta_left.discard(c.index)
                         self.progress.emit(i+1, total, '저장된 번역 사용'); continue
                 self._chunk_exclusions=[]; self._chunk_fallback_used=False; self._fallback_chain=[]; self._chunk_requests=0; self._chunk_loops=0
+                self._chunk_local_requests=0
                 self._pending_traces=[]; self._chunk_label=f'청크 {i+1}/{total}'; self._chunk_prev=prev
                 chunk_started=time.monotonic(); self._chunk_paused_base=self._paused_seconds
                 # Label the engine that will actually be asked first (engine order, skipping one that is down).
@@ -1823,7 +1887,9 @@ class TranslationWorker(QThread):
                 self.provider_chunks[used_provider]=self.provider_chunks.get(used_provider,0)+1
                 elapsed=self._note_chunk_time(chunk_started)
                 self._eta_note(c.index, elapsed, partial_base is None and c.index not in known_trouble)
-                self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else '완료')+f' · {elapsed:.1f}초' )
+                local_n=getattr(self,'_chunk_local_requests',0)
+                self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else '완료')+f' · {elapsed:.1f}초'
+                                +(f' · 로컬 요청 {local_n}회' if local_n>1 else ''))
                 usage=self.usage_summary()
                 backup_note=' · 막힌 문단은 보조 엔진이 처리' if self._chunk_fallback_used else ''
                 self.api_state.emit(f'{self._label(used_provider)} · {used_model} · {(self._gemini_key_description(key_id) if used_provider=="gemini" else key_id)} · 정상{backup_note}' + (f' · {usage.split(" · ")[0]}' if usage else ''))
