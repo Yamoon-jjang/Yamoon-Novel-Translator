@@ -64,7 +64,7 @@ Gemini · GPT 같은 온라인 AI는 빠르고 똑똑하지만, 원문을 있는
 
 Ollama에는 **보낸 문단 번호가 모두 들어간 형식(구조화 출력)으로만** 답하도록 지정합니다. 모델이 문단을 건너뛰거나 두 문단을 하나로 합치기 어렵게 만드는 장치입니다. 그래도 하나가 빠지면 나머지 번역은 살리고 **빠진 문단만** 다시 요청합니다. Gemma 계열에는 Google 권장 샘플링 값을 요청마다 적용합니다.
 
-한 번에 보내는 문단은 **최대 24개**를 고르게 나눠 보냅니다(v2.7.41, 예전 20개). 요청 한 번마다 지침과 앞 문맥을 다시 읽는 시간이 들기 때문에, 짧은 대사가 많은 소설은 요청 횟수가 줄어든 만큼 빨라집니다 — 대사가 많은 곳에 잦은 21~24문단 청크가 이제 두 번이 아니라 한 번에 갑니다. 12문단이 넘는 요청은 번역이 한 줄씩 옆 문단 자리로 밀리지 않았는지 대사 따옴표 위치로 확인해 밀렸으면 나눠서 다시 받습니다. 21~24문단에서 밀림이 나오면 그 파일은 묶음 상한을 20까지 저절로 낮췄다가 오류 없이 이어지면 다시 24로 올리고, 20문단에서도 문단 위치 오류가 잦은 모델은 그 파일만 12문단씩 보냅니다.
+한 번에 보내는 문단은 **최대 30개**를 고르게 나눠 보냅니다(v2.7.41, 예전 20개). 요청 한 번마다 지침과 앞 문맥을 다시 읽는 시간이 들기 때문에, 짧은 대사가 많은 소설은 요청 횟수가 줄어든 만큼 빨라집니다 — 대사가 많은 곳에 잦은 21~30문단 청크가 이제 두 번이 아니라 한 번에 갑니다. 12문단이 넘는 요청은 번역이 한 줄씩 옆 문단 자리로 밀리지 않았는지 대사 따옴표 위치로 확인해 밀렸으면 나눠서 다시 받습니다. 21~30문단에서 밀림이 나오면 그 파일은 묶음 상한을 20까지 저절로 낮췄다가 오류 없이 이어지면 다시 30으로 올리고, 20문단에서도 문단 위치 오류가 잦은 모델은 그 파일만 12문단씩 보냅니다.
 
 <img src="docs/screenshots/05-engine-settings-local-llm.png" alt="API 설정 화면 — 로컬 LLM을 주 엔진으로 지정" width="100%">
 
@@ -193,7 +193,7 @@ GitHub Actions(`.github/workflows/build.yml`)도 같은 과정으로 빌드하�
 
 Its goal is faithful translation: no embellishment, no rewriting, no omissions. The source text is always sent as-is — never masked or altered to get past content filters — which is why a local model is the primary engine.
 
-- **No missing paragraphs** — every paragraph is numbered and checked on return; Ollama is asked for structured output, and any missing paragraph is re-requested on its own; up to 24 paragraphs go in one local request (lowered toward 20 by itself for a file where paragraphs get misplaced, then raised again)
+- **No missing paragraphs** — every paragraph is numbered and checked on return; Ollama is asked for structured output, and any missing paragraph is re-requested on its own; up to 30 paragraphs go in one local request (lowered toward 20 by itself for a file where paragraphs get misplaced, then raised again)
 - **Unattended runs** — every question that needs you is asked before the automatic glossary / overview / speech-table analysis, so a run started at bedtime never stops at a window
 - **Consistent names** — glossary of names, places and terms is extracted automatically and shared across books; folder runs build one per file too (per book for separate novels, one shared and only extended for the volumes of one novel), and a stopped file always resumes with the glossary it was started with
 - **Consistent Korean speech levels** — a character speech-level table (honorific / casual, etc.) is applied across the whole book, with a fixed form of address per pair (누나 / 언니 follows the speaker's gender) since v2.7.4

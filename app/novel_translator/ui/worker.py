@@ -133,7 +133,7 @@ class TranslationWorker(QThread):
         # if the model keeps misplacing paragraph IDs in them, the rest of the file goes back
         # to 12 (see _note_wide_request).
         self._wide_requests=0; self._wide_misfits=0; self._wide_stepped_down=False
-        # Requests above LOCAL_ADAPT_FLOOR (21~24 paragraphs): the cap moves within that
+        # Requests above LOCAL_ADAPT_FLOOR (21~30 paragraphs): the cap moves within that
         # range by itself (see _note_wide_request, v2.7.41).
         self._adapt_cap=self.local_max_paragraphs; self._adapt_clean=0
         self.local_structured=bool(local_cfg.get('structured_output', True))
@@ -503,19 +503,21 @@ class TranslationWorker(QThread):
     # Paragraph IDs per local request (config local_llm.max_paragraphs_per_request). 12 until
     # v2.5.8; 20 sends short-line novels in about a third fewer requests. Groups are evenly
     # sized, so a 27~40 paragraph chunk becomes two requests of 14~20 instead of three or four.
-    # 24 since v2.7.41: chunks of 21~24 paragraphs are common in dialogue-heavy novels and
-    # each extra request re-reads the whole prompt (3~4 s with a 26B model). The step back
-    # to LOCAL_SAFE_PARAGRAPHS below still guards a model that misplaces IDs in them.
-    LOCAL_DEFAULT_PARAGRAPHS = 24
-    # The shipped default before v2.7.41; a config still holding it follows the new default.
-    LOCAL_OLD_DEFAULTS = frozenset({20})
+    # 30 since v2.7.41: chunks of 21~30 paragraphs are common in dialogue-heavy novels and
+    # each extra request re-reads the whole prompt (3~4 s with a 26B model). The adaptive
+    # cap below (never under 20) and the step back to LOCAL_SAFE_PARAGRAPHS still guard a
+    # model that misplaces IDs in them.
+    LOCAL_DEFAULT_PARAGRAPHS = 30
+    # Shipped defaults of earlier builds (20 until v2.7.4, 24 in the first v2.7.41 build);
+    # a config still holding one follows the new default.
+    LOCAL_OLD_DEFAULTS = frozenset({20, 24})
     # Step back to LOCAL_SAFE_PARAGRAPHS for the rest of a file once requests above it have
     # had at least this many ID/shift failures and they are at least this share of them.
     WIDE_MISFIT_MIN = 3
     WIDE_MISFIT_SHARE = 0.05
 
     # Above LOCAL_ADAPT_FLOOR the cap adjusts itself within one file (v2.7.41): a paragraph
-    # position error in a request of 21~24 paragraphs lowers it by LOCAL_ADAPT_STEP, never
+    # position error in a request of 21~30 paragraphs lowers it by LOCAL_ADAPT_STEP, never
     # below the floor (20, the size used since v2.5.9); after LOCAL_ADAPT_RAISE_AFTER
     # clean local requests in a row it goes back up by the same step, never above the
     # configured cap. An error again lowers it again.
@@ -538,7 +540,7 @@ class TranslationWorker(QThread):
                 str(getattr(error,'message','') or '').startswith(('문단 ID 불일치','문단 밀림')))
 
     def _adapt_wide(self, size: int, misfit: bool) -> None:
-        """Move the 21~24 paragraph cap after a first local request of `size` paragraphs."""
+        """Move the 21~30 paragraph cap after a first local request of `size` paragraphs."""
         top=self.local_max_paragraphs; floor=self.LOCAL_ADAPT_FLOOR
         if top <= floor or getattr(self,'_wide_stepped_down',False):
             return
@@ -567,9 +569,9 @@ class TranslationWorker(QThread):
         shifted one line) count against the larger size; once they are frequent, the rest of
         this file is sent in groups of LOCAL_SAFE_PARAGRAPHS, as before.
 
-        v2.7.41: requests of 21~24 paragraphs only move the adaptive cap (_adapt_wide);
+        v2.7.41: requests of 21~30 paragraphs only move the adaptive cap (_adapt_wide);
         the step back to LOCAL_SAFE_PARAGRAPHS counts 13~20 paragraph requests exactly as
-        before, so a 24 cap never makes it come sooner."""
+        before, so a 30 cap never makes it come sooner."""
         size=len(chunk.paragraphs)
         if getattr(self,'local_max_paragraphs',0) <= LOCAL_SAFE_PARAGRAPHS or size <= LOCAL_SAFE_PARAGRAPHS:
             return
@@ -1143,6 +1145,13 @@ class TranslationWorker(QThread):
                     sum(len(p.text) for p in chunk.paragraphs) <= 2*self._policy_floor_chars():
                 raise first
             parts = split_chunk_for_retry(chunk, self.profile.source_language)
+            if (getattr(orch,'provider_id','')=='local' and len(chunk.paragraphs) > LOCAL_SAFE_PARAGRAPHS
+                    and any(len(pt.paragraphs) > LOCAL_SAFE_PARAGRAPHS for pt in parts)):
+                # Recovery requests are not checked for a one-line shift, which is safe only
+                # while each piece holds 12 paragraphs or fewer. Halves of a 25~30 paragraph
+                # request (v2.7.41 cap) would hold 13~15, so the retry goes in pieces of at
+                # most 12 instead. Requests of 24 or fewer split exactly as before.
+                parts = self._paragraph_groups(chunk, LOCAL_SAFE_PARAGRAPHS)
             if len(parts) <= 1 or (len(parts) == 1 and parts[0].source_text == chunk.source_text):
                 raise first
             if depth == 0:
