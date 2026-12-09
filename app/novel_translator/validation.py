@@ -954,6 +954,76 @@ def narration_dropped(src_para: str, out_para: str, lang: str) -> bool:
     return korean_narration(out_para) <= 2
 
 
+COLLAPSE_MIN = {'zh': 30, 'ja': 35, 'en': 120}    # source units of a paragraph that cannot come back as a word or two
+_KO_QUOTE_CHARS = re.compile('["\u201c\u201d\u300c\u300d\u300e\u300f\'\u2018\u2019]')
+_SOUND_ONLY = re.compile(r'[\s\W_]+')
+
+
+def narration_collapsed(src_para: str, out_para: str, lang: str) -> bool:
+    """v2.7.54: a long source paragraph came back as a word or two (\"음.\") - its own
+    sentences went to a neighbour or were left out."""
+    lang = lang if lang in COLLAPSE_MIN else 'en'
+    return (_source_units(src_para, lang) >= COLLAPSE_MIN[lang]
+            and len(_HANGUL_SYL.findall(out_para or '')) <= 3)
+
+
+def speech_lost(src_para: str, out_para: str) -> bool:
+    """v2.7.54: the source opens with dialogue but the Korean has no quotation mark at all
+    (the line of dialogue was dropped and only narration is left). A sound effect alone in
+    the quotes (「啪！」 -> 짝!) is often written without quotation marks, so it does not count.
+    One such paragraph alone is not acted on (mixed_up_run needs a second sign near it)."""
+    if not _opens_with_quote(src_para) or len(_HANGUL_SYL.findall(out_para or '')) < 4:
+        return False
+    if _KO_QUOTE_CHARS.search(out_para or ''):
+        return False
+    # A speech that goes on over several paragraphs is often written without quotation marks
+    # in Korean: only a paragraph with narration of its own beside the dialogue counts.
+    if source_narration(src_para, 'zh' if _HAN_KANA.search(src_para or '') else 'en') < 4:
+        return False
+    spans = _SRC_QUOTE_SPAN.findall(src_para or '')
+    words = [_SOUND_ONLY.sub('', sp) for sp in spans]
+    if spans and all(len(w) <= 2 for w in words) and any(m in ''.join(spans) for m in '！!'):
+        return False
+    return True
+
+
+def mixed_up_run(src: dict, out: dict, pids: list, lang: str, dropped=()) -> list[int]:
+    """v2.7.54: paragraphs swapped or lost inside a short stretch, which neither the drift
+    nor the name check sees: a paragraph shrunk to a word or two, or two signs within two
+    paragraphs of each other (a dialogue line gone, narration dropped). The stretch with
+    one paragraph on each side (two around a shrunk one) is returned, to be translated
+    again one by one."""
+    marks = {}
+    dropped = set(dropped or ())
+    # A model (or a style) that writes no quotation marks at all says nothing by leaving
+    # them out: a lost line of dialogue counts only where the chunk's other dialogue kept them.
+    quoted = [p for p in pids if _opens_with_quote(src[p])]
+    kept_marks = sum(1 for p in quoted if _KO_QUOTE_CHARS.search(out[p] or ''))
+    marks_used = kept_marks >= 2 and kept_marks * 2 >= len(quoted)
+    for i, p in enumerate(pids):
+        if narration_collapsed(src[p], out[p], lang):
+            marks[i] = 'c'
+        elif marks_used and speech_lost(src[p], out[p]):
+            marks[i] = 's'
+        elif p in dropped:
+            marks[i] = 'd'
+    keys = sorted(marks)
+    groups, cur = [], []
+    for k in keys:
+        if cur and k - cur[-1] > 2:
+            groups.append(cur); cur = []
+        cur.append(k)
+    if cur:
+        groups.append(cur)
+    hit = set()
+    for g in groups:
+        kinds = [marks[k] for k in g]
+        if 'c' in kinds or (len(g) >= 2 and 's' in kinds):
+            pad = 2 if 'c' in kinds else 1     # a shrunk paragraph: its sentences sit up to two lines away
+            hit.update(range(max(0, g[0] - pad), min(len(pids), g[-1] + pad + 1)))
+    return [pids[i] for i in sorted(hit)]
+
+
 def _usable(src: dict, out: dict, ignore_pids=None) -> list:
     skip = set(ignore_pids or ())
     return [p for p in src if p not in skip and _HANGUL_SYL.search(str(out.get(p, '') or ''))
@@ -1049,11 +1119,13 @@ def structure_issues(source: str, output: str, lang: str, terms=None, ignore_pid
     out = parse_tagged_translation(output)
     pids = _usable(src, out, ignore_pids)
     if len(pids) < 2:
-        return {'drift': [], 'names': [], 'dropped': []}
+        return {'drift': [], 'names': [], 'dropped': [], 'mixed': []}
     drift = narration_drift(src, out, pids, lang)
     in_drift = {p for run in drift for p in run}
     dropped = [p for p in pids if p not in in_drift and narration_dropped(src[p], out[p], lang)]
-    return {'drift': drift, 'names': name_shift_run(src, out, pids, terms), 'dropped': dropped}
+    rest = [p for p in pids if p not in in_drift]
+    mixed = mixed_up_run(src, out, rest, lang, dropped) if rest else []
+    return {'drift': drift, 'names': name_shift_run(src, out, pids, terms), 'dropped': dropped, 'mixed': mixed}
 
 
 def structure_shift_suspect(source: str, output: str, lang: str, terms=None, ignore_pids=None,
@@ -1068,6 +1140,8 @@ def structure_shift_suspect(source: str, output: str, lang: str, terms=None, ign
         return f'인물 이름이 이웃 문단 원문과 맞는 문단 3개 이상 연속 (P{found["names"][0]:06d}부터)'
     if include_dropped and found['dropped']:
         return f'대사 뒤 서술이 빠진 문단 {len(found["dropped"])}개'
+    if include_dropped and found.get('mixed'):
+        return f'대사가 빠지거나 문단이 뒤섞인 곳 (P{found["mixed"][0]:06d} 부근)'
     return ''
 
 
@@ -1084,6 +1158,8 @@ def structure_targets(source: str, output: str, lang: str, terms=None, ignore_pi
         pids += found['names']; why.append('이름 어긋남')
     if found['dropped']:
         pids += found['dropped']; why.append(f'서술 빠짐 {len(found["dropped"])}곳')
+    if found.get('mixed'):
+        pids += found['mixed']; why.append(f'대사 빠짐·뒤섞임 P{found["mixed"][0]:06d} 부근')
     lang_l = lang if lang in _LEN_MIN_SOURCE else 'en'
     src = parse_tagged_translation(source); out = parse_tagged_translation(output)
     usable = [p for p in src if p not in set(ignore_pids or ()) and str(out.get(p, '')).strip()]

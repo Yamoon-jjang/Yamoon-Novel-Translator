@@ -943,7 +943,69 @@ class TranslationWorker(QThread):
         merged=parse_tagged_translation(stored or ''); merged.update(parse_tagged_translation(new_text or ''))
         return '\n\n'.join(f'<P{p.pid:06d}>\n{merged[p.pid]}' for p in chunk.paragraphs if p.pid in merged)
 
-    def _structure_fix(self, chunk, text: str, engines, prev: str) -> str:
+    def _final_check(self, db, pid, translations: dict, engines, context_chars: int) -> None:
+        """v2.7.54: before the job is reported finished, every saved chunk is checked once
+        more for paragraphs in the wrong place (a chunk whose paragraph fix kept an old line,
+        one saved by an earlier build, or one still odd after a whole redo). Those paragraphs
+        - every paragraph of a chunk that was already translated again whole - are translated
+        one by one, each alone. A chunk is done this way once for its text (a mark with the
+        digest of the result) and never more than twice in all with the whole redo, so the
+        check cannot go round in a loop; a clean book costs no request (only the check)."""
+        if not translations:
+            return
+        try:
+            done = {int(r['chunk_index']): r['translation'] for r in db.completed_translations(pid)}
+            digests = db.shift_redone_digests(pid)
+        except Exception:
+            return
+        by_index = {c.index: c for c in self.chunks}
+        skip = set()
+        for i, t in done.items():
+            marks = digests.get(i, ())
+            if len(marks) >= 2 or f'p:{self._shift_digest(t)}' in marks:
+                skip.add(i)
+        self.api_state.emit('최종 점검 중 · 저장된 청크의 문단 자리 확인')
+        try:
+            found = self._shifted_chunks(by_index, done, skip)
+        except Exception:
+            found = {}
+        if not found:
+            self.issue.emit(f'최종 점검 · 저장된 청크 {len(done)}개 확인 · 문단 자리 이상 없음')
+            return
+        total = len(self.chunks); n = len(found); lang = self.profile.source_language
+        self.issue.emit(f'최종 점검 · 문단이 어긋난 청크 {n}개 · 그 문단만 하나씩 다시 번역합니다')
+        fixed = 0
+        for k, i in enumerate(sorted(found), 1):
+            if self._stop:
+                raise TranslationCancelled()
+            c = by_index[i]; old = done[i]
+            whole_redone = self._shift_digest(old) in digests.get(i, ())
+            try:
+                targets, why = structure_targets(c.source_text, old, lang, self.terms, set(skipped_paragraph_ids(old)))
+            except Exception:
+                targets, why = [], ''
+            if whole_redone or not targets:   # still odd after a whole redo, or no paragraph named
+                targets = [p.pid for p in c.paragraphs if getattr(p, 'translatable', True)][:STRUCTURE_FIX_MAX]
+                why = found[i] if not whole_redone else '다시 번역한 뒤에도 어긋남 · 모든 문단'
+            self._chunk_label = f'최종 점검 {k}/{n} · 청크 {i+1}/{total}'
+            self.api_state.emit(f'최종 점검 중 · 다시 번역 {k}/{n} · 청크 {i+1}/{total}')
+            prev = self._roll_context('', done.get(i-1, '') or '', context_chars) if done.get(i-1) else ''
+            try:
+                new = self._structure_fix(c, old, engines, prev, force=targets, force_why=why)
+            except TranslationCancelled:
+                raise
+            except Exception:
+                new = old     # an engine problem here never stops the job: the saved text stays
+            try:
+                if new and new != old:
+                    db.set_chunk_status(pid, i, 'COMPLETED', translation=new, prompt_version=PROMPT_VERSION)
+                    translations[i] = new; done[i] = new; fixed += 1
+                db.mark_shift_redone(pid, [i], 'p:' + self._shift_digest(new or old))
+            except Exception:
+                pass
+        self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 고침 ✓')
+
+    def _structure_fix(self, chunk, text: str, engines, prev: str, force=None, force_why: str = '') -> str:
         """v2.7.53: after a chunk is finished (whole, in parts, or only its untranslated
         paragraphs), paragraphs that lost their own sentences - the narration after a line of
         dialogue moved to the next paragraph or left out, names that belong to the neighbour,
@@ -954,7 +1016,10 @@ class TranslationWorker(QThread):
         whose new answer is no better keeps the old one, and nothing is asked twice."""
         try:
             skip=set(skipped_paragraph_ids(text))
-            targets,why=structure_targets(chunk.source_text, text, self.profile.source_language, self.terms, skip)
+            if force is not None:   # v2.7.54 final check: the paragraphs chosen by the caller
+                targets,why=[p for p in force if p not in skip],force_why
+            else:
+                targets,why=structure_targets(chunk.source_text, text, self.profile.source_language, self.terms, skip)
         except Exception:
             return text
         if not targets:
@@ -1755,7 +1820,8 @@ class TranslationWorker(QThread):
                 # a run stopped before the chunk was reached leaves it to the next resume.
                 # Never more than twice for one chunk, whatever changed its text since (no loop).
                 redone = {i for i, t in done_map.items()
-                          if self._shift_digest(t) in digests.get(i, ()) or len(digests.get(i, ())) >= 2}
+                          if self._shift_digest(t) in {d.split(':')[-1] for d in digests.get(i, ())}
+                          or len(digests.get(i, ())) >= 2}
                 shifted = self._shifted_chunks(by_index, done_map, set(leftover_retry) | redone)
             for i in shifted:
                 done_map.pop(i, None)
@@ -2045,6 +2111,11 @@ class TranslationWorker(QThread):
                 self.progress.emit(i+1, total, (f'부분 완료 · {used_provider} · {key_id}' if exclusions else f'완료 · {used_provider} · {key_id}'))
 
             if self._stop:
+                self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다.',True)
+                return
+            try:
+                self._final_check(db, pid, translations, engines, context_chars)
+            except TranslationCancelled:
                 self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다.',True)
                 return
             if saved_view:   # saved chunks after the last new one: shown before the full result replaces the view
