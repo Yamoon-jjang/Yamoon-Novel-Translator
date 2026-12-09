@@ -50,8 +50,9 @@ def has_meta_leak(source: str, translation: str) -> bool:
 
 def normalize_translation_output(text: str, source: str | None = None) -> str:
     out=strip_reasoning((text or '').strip().lstrip('\ufeff')).strip()
-    m=re.fullmatch(r'```(?:text|txt|markdown)?\s*\n?(.*?)\n?```',out,re.I|re.S)
+    m=re.fullmatch(r'```(?:text|txt|markdown|json)?\s*\n?(.*?)\n?```',out,re.I|re.S)
     if m: out=m.group(1).strip()
+    out=_from_json_object(out)
     # Recover a common harmless formatting drift: tag and translation on the same line.
     out=re.sub(r'(?m)^<P(\d{6})>[ \t]+(?=\S)',r'<P\1>\n',out)
     # Repair typography only when the IDs still identify the same paragraphs.
@@ -78,6 +79,29 @@ def normalize_translation_output(text: str, source: str | None = None) -> str:
             if hangul>=2 and hangul/max(1,letters)>=0.5 and not _is_refusal(out, source):
                 out=ids[0]+'\n'+out
     return out
+
+
+def _from_json_object(out: str) -> str:
+    """An answer written as one well-formed JSON object of paragraph IDs ({"P000001": "…"})
+    becomes the usual tagged text (v2.7.53). Anything else is returned unchanged; broken
+    JSON is handled by the ID repair below."""
+    t = out.strip()
+    if not (t.startswith('{') and t.endswith('}') and re.search(r'["“]<?P\d{6}>?["”]\s*:', t)):
+        return out
+    import json
+    try:
+        obj = json.loads(t)
+    except ValueError:
+        return out
+    if not isinstance(obj, dict) or not obj:
+        return out
+    rows = []
+    for k, v in obj.items():
+        km = re.fullmatch(r'\s*<?P?(\d{1,6})>?\s*', str(k))
+        if not km or not isinstance(v, str):
+            return out
+        rows.append(f'<P{int(km.group(1)):06d}>\n{v.strip()}')
+    return '\n\n'.join(rows)
 
 
 # A sent paragraph ID the model wrote without its own line: stuck to the end of the
@@ -436,14 +460,31 @@ _ELONGATION_ONE = re.compile(r'(?<=[가-힣~!?…])一+(?=$|[\s!?…~.,\'"”’
 _HANGUL_RE = re.compile(r'[가-힣]')
 
 
+def allowed_terms(terms) -> str:
+    """The confirmed glossary renderings as one string for the checks below, one rendering
+    per line (v2.7.53). A rendering the user kept in Chinese characters (a name written in
+    Han) is allowed where it appears as a whole; before, each of its characters was allowed
+    anywhere in the book, so one entry hid the same character left untranslated elsewhere."""
+    return '\n'.join(str(v) for v in (terms or {}).values() if str(v or '').strip())
+
+
+def _without_allowed(body: str, allowed: str) -> str:
+    """The paragraph with each confirmed rendering that holds Chinese characters / kana taken
+    out (longest first), so only what is left over counts."""
+    phrases = {p for p in (allowed or '').split('\n') if p and _LEFTOVER_RE.search(p)}
+    for p in sorted(phrases, key=len, reverse=True):
+        if p in body:
+            body = body.replace(p, ' ')
+    return body
+
+
 def leftover_script(body: str, allowed: str = '') -> list[str]:
-    """Chinese characters / kana left inside a Korean paragraph (characters the user
-    deliberately put in confirmed terminology are allowed)."""
+    """Chinese characters / kana left inside a Korean paragraph (renderings the user
+    deliberately put in confirmed terminology are allowed, as whole words since v2.7.53)."""
     if not body or not _HANGUL_RE.search(body):
         return []
-    ok = set(allowed or '')
-    body = _leftover_view(body)
-    return [ch for ch in _LEFTOVER_RE.findall(body) if ch not in ok]
+    body = _leftover_view(_without_allowed(body, allowed))
+    return _LEFTOVER_RE.findall(body)
 
 
 # A Hanja gloss in brackets right after a Korean word ("무림(武林)", "강호（江湖）"): the
@@ -474,8 +515,7 @@ def leftover_needs_fix(body: str, allowed: str = '') -> bool:
         return True
     if not chars:
         return False
-    ok = set(allowed or '')
-    return any(ch not in ok for ch in _GLUED_LEFTOVER.findall(_leftover_view(body)))
+    return bool(_GLUED_LEFTOVER.search(_leftover_view(_without_allowed(body, allowed))))
 
 
 # ---------------------------------------------------------------- 뜻 없는 영어 조각 (v2.6.11)
@@ -520,7 +560,17 @@ def stray_latin(src_para: str, body: str, source_language: str = '', allowed: st
         if low in _LATIN_OK:
             continue
         out.append(w)
+    # One small Latin letter inside a Korean word, Hangul on both sides ("구천인n의", "여자f인",
+    # v2.7.53): the two-letter rule above never saw it. A capital (S 성향, A조), a letter by a
+    # digit or a space, and a letter standing alone in the paragraph's own source are left alone.
+    for m in _GLUED_LETTER.finditer(view):
+        ch = m.group(0)
+        if not re.search(r'(?<![a-z])' + ch + r'(?![a-z])', src):
+            out.append(ch)
     return out
+
+
+_GLUED_LETTER = re.compile(r'(?<=[가-힣])[a-z](?=[가-힣])')
 
 
 # ---------------------------------------------------------------- 문단 번호 찌꺼기 (v2.6.11)
@@ -531,6 +581,33 @@ def stray_latin(src_para: str, body: str, source_language: str = '', allowed: st
 _BARE_ID = re.compile(r'(?m)^[ \t]*(?:\*\*)?P([0-9]{6})(?:\*\*)?[ \t]*(?:[:：][ \t]*)?(?:\n|$|(?=\S))')
 _OPEN_BROKEN = re.compile(r'[ \t]*[<＜][ \t]*P([0-9]{6})(?:[ \t]+[>＞]|(?![0-9>＞]))[ \t]*(?:[:：][ \t]*)?')
 _CLOSE_BROKEN = re.compile(r'[ \t]*[<＜][ \t]*/[ \t]*P([0-9]{6})[ \t]*(?:[>＞][ \t]*(?:[:：])?|[:：])?[ \t]*')
+# The IDs written as keys of a JSON object (v2.7.53): {"P014334": "…", "P014335": "…"}. The
+# key and the JSON punctuation around it ({ , } and the quote that closed the value before it)
+# are never prose. Whether the quote right after the key is the value's or the dialogue's own
+# is decided by the source paragraph (see _json_value_quotes).
+_JSON_ID = re.compile(r'[ \t]*(?:[{\[][ \t]*)?(?:["”][ \t]*,[ \t]*)?["“][ \t]*P([0-9]{6})[ \t]*["”][ \t]*[:：][ \t]*')
+_OPEN_QUOTE_SRC = '「『“"‘\'〝＂«‹'
+_CLOSE_QUOTE_SRC = '」』”"’\'〞＂»›'
+
+
+def _json_value_quotes(body: str, source: str) -> str:
+    """The Korean of one paragraph after a JSON key was taken out of it: the value's own
+    quotes and the object's brackets go, the dialogue's quotes stay. A source that does not
+    open with a quotation mark cannot have a Korean that opens with one; a closing quote the
+    paragraph cannot pair (odd count) goes when the source does not end in a quote."""
+    src = (source or '').strip()
+    t = re.sub(r'^[ \t]*[{\[][ \t]*', '', body)
+    t = re.sub(r'[ \t]*(?:["”][ \t]*)?,?[ \t]*[}\]][ \t]*$', lambda m: '"' if '"' in m.group(0) or '”' in m.group(0) else '', t)
+    t = re.sub(r'[ \t]*,[ \t]*$', '', t) if re.search(r'["”][ \t]*,[ \t]*$', t) else t
+    lead = re.match(r'[ \t\u3000]*', t).group(0); core = t[len(lead):]
+    if re.match(r'["“][ \t]*["“]', core):
+        core = core[1:].lstrip(' \t')          # ""말…: the value's quote before the dialogue's own
+    if core[:1] in '"“' and src[:1] not in _OPEN_QUOTE_SRC:
+        core = core[1:].lstrip(' \t')
+    if core.rstrip()[-1:] in '"”' and src[-1:] not in _CLOSE_QUOTE_SRC \
+            and (core.count('"') + core.count('“') + core.count('”')) % 2 == 1:
+        core = core.rstrip()[:-1].rstrip(' \t')
+    return lead + core
 
 
 def _gap(m) -> str:
@@ -554,7 +631,8 @@ def _repair_id_residue(out: str, source: str) -> str:
     # Opening forms without brackets / with a colon: the ID itself when it is missing as a
     # proper line (once), otherwise a duplicate that goes.
     hits = {}
-    for rx in (_BARE_ID, _OPEN_BROKEN):
+    json_keys = bool(_JSON_ID.search(out))
+    for rx in (_BARE_ID, _OPEN_BROKEN, _JSON_ID):
         for m in rx.finditer(out):
             pid = int(m.group(1))
             if pid in exp and m.group(0).strip() not in prose:
@@ -573,7 +651,18 @@ def _repair_id_residue(out: str, source: str) -> str:
         else:
             out = before + (' ' if before[-1:] not in ('', '\n', ' ', '\t') and after[:1] not in ('', '\n', ' ', '\t')
                             and re.match(r'[ \t]', out[a:b]) else '') + after
-    return re.sub(r'\n{3,}', '\n\n', out)
+    out = re.sub(r'\n{3,}', '\n\n', out)
+    if json_keys:
+        # The answer was a JSON object: tidy each paragraph's value quotes against its source.
+        src_paras = parse_tagged_translation(source)
+        def _tidy(m):
+            pid = int(m.group(1)); body = m.group(2)
+            return f'<P{pid:06d}>\n' + _json_value_quotes(body, src_paras.get(pid, ''))
+        out = re.sub(r'\A[ \t]*[{\[][ \t]*\n*', '', out)
+        out = re.sub(r'(?ms)^<P(\d{6})>[ \t]*\n(.*?)(?=\n+<P\d{6}>[ \t]*$|\Z)', _tidy, out)
+        out = re.sub(r'\n+(?=<P\d{6}>[ \t]*$)', '\n\n', out, flags=re.M)
+        out = re.sub(r'\n*[ \t]*[}\]][ \t]*\Z', '', out).strip('\n')
+    return out
 
 
 def strip_id_residue(body: str, pid: int, source: str = '') -> str:
@@ -588,11 +677,46 @@ def strip_id_residue(body: str, pid: int, source: str = '') -> str:
     t = re.sub(r'(?m)^[ \t]*P([0-9]{6})[ \t]*[:：]?[ \t]*(?:\n|$)',
                lambda m: '' if near(m) else m.group(0), t)
     t = re.sub(r'(?m)^[ \t]*P([0-9]{6})[ \t]*[:：][ \t]*', lambda m: '' if near(m) else m.group(0), t)
+    before_json = t
+    t = _JSON_ID.sub(lambda m: _gap(m) if near(m) else m.group(0), t)   # "P014334": "…" (v2.7.53)
+    if t != before_json:
+        t = '\n'.join(_json_value_quotes(x, source) if x.strip() else x for x in t.split('\n'))
     if t == body:
         return body
     lead = re.match(r'[ \t\u3000]*', body).group(0)   # keep the paragraph's own indent
     t = t.strip('\r\n')
     return t if t.startswith(lead) else lead + t.lstrip(' \t\u3000')
+
+
+# ---------------------------------------------------------------- 장 번호 (v2.7.53)
+# A chapter heading whose number the model changed (第0041章 天下第三 -> 제40장 천하제삼). The
+# number is copied from the source; the rest of the heading is the translation. Only a short
+# heading with exactly one number on each side, near the start, is touched.
+_SRC_HEADING_NUM = re.compile(r'^\s*第\s*([0-9０-９]{1,6})\s*[章回节節卷集话話幕部篇]'
+                              r'|^\s*(?:chapter|part|book|volume|episode)\s+([0-9]{1,6})\b', re.I)
+_NUMBER = re.compile(r'[0-9０-９]+')
+
+
+def fix_heading_number(body: str, source: str) -> str:
+    m = _SRC_HEADING_NUM.match(source or '')
+    if not m or not body or len(body.strip()) > 80:
+        return body
+    import unicodedata
+    want = int(unicodedata.normalize('NFKC', m.group(1) or m.group(2)))
+    got = list(_NUMBER.finditer(body))
+    if len(got) != 1 or len(_NUMBER.findall(source)) != 1 or got[0].start() > 12:
+        return body
+    text = unicodedata.normalize('NFKC', got[0].group(0))
+    if int(text) == want:
+        return body
+    new = str(want).zfill(len(text)) if text.startswith('0') else str(want)
+    return body[:got[0].start()] + new + body[got[0].end():]
+
+
+def tidy_saved(body: str, pid: int, source: str = '') -> str:
+    """A saved paragraph as the result shows and writes it: ID pieces out (v2.6.11, JSON keys
+    v2.7.53), a chapter number back as in the source (v2.7.53). The stored text is unchanged."""
+    return fix_heading_number(strip_id_residue(body, pid, source), source)
 
 
 # ---------------------------------------------------------------- 문단 밀림 감지
@@ -686,6 +810,32 @@ def _same_line(a: str, b: str) -> bool:
     return m.size >= 0.9 * len(short)
 
 
+def _length_far(src: dict, out: dict, pids: list, lang: str):
+    """Per paragraph: True far off the chunk's usual length ratio, False in line, None not
+    judged; None for the whole chunk when it cannot be judged (v2.7.52 rule, unchanged)."""
+    units = [_source_units(src[p], lang) for p in pids]
+    hangul = [''.join(_HANGUL_SYL.findall(out[p])) for p in pids]
+    floor = _LEN_MIN_SOURCE[lang]
+    judged = [i for i, u in enumerate(units) if u >= floor]
+    if len(judged) < 3:
+        return None
+    ratios = sorted(len(hangul[i]) / units[i] for i in judged)
+    median = ratios[len(ratios) // 2] if len(ratios) % 2 else (ratios[len(ratios) // 2 - 1] + ratios[len(ratios) // 2]) / 2
+    if median <= 0:
+        return None
+    far = [None] * len(pids)
+    for i in judged:
+        r = len(hangul[i]) / units[i] / median
+        band = LENGTH_SHIFT_BAND if units[i] >= 2 * floor else LENGTH_SHIFT_BAND * 1.4
+        far[i] = r < 1 / band or r > band
+    for i, u in enumerate(units):
+        # A source line of a character or two ("道。" left on its own line) that
+        # came back as a whole sentence holds its neighbour's translation.
+        if far[i] is None and u <= 3 and len(hangul[i]) >= 20:
+            far[i] = True
+    return far
+
+
 def length_shift(source: str, output: str, lang: str, ignore_pids=None) -> tuple[int, int]:
     """(longest run of neighbouring paragraphs whose length is far off, neighbouring lines
     that repeat each other while their sources differ). (0, 0) for a chunk that lines up.
@@ -697,31 +847,15 @@ def length_shift(source: str, output: str, lang: str, ignore_pids=None) -> tuple
     pids = [p for p in src if p not in skip and str(out.get(p, '')).strip()]
     if len(pids) < 3:
         return 0, 0
-    units = [_source_units(src[p], lang) for p in pids]
-    hangul = [''.join(_HANGUL_SYL.findall(out[p])) for p in pids]
-    floor = _LEN_MIN_SOURCE[lang]
-    judged = [i for i, u in enumerate(units) if u >= floor]
     run = 0
-    if len(judged) >= 3:
-        ratios = sorted(len(hangul[i]) / units[i] for i in judged)
-        median = ratios[len(ratios) // 2] if len(ratios) % 2 else (ratios[len(ratios) // 2 - 1] + ratios[len(ratios) // 2]) / 2
-        if median > 0:
-            far = [None] * len(pids)
-            for i in judged:
-                r = len(hangul[i]) / units[i] / median
-                band = LENGTH_SHIFT_BAND if units[i] >= 2 * floor else LENGTH_SHIFT_BAND * 1.4
-                far[i] = r < 1 / band or r > band
-            for i, u in enumerate(units):
-                # A source line of a character or two ("道。" left on its own line) that
-                # came back as a whole sentence holds its neighbour's translation.
-                if far[i] is None and u <= 3 and len(hangul[i]) >= 20:
-                    far[i] = True
-            cur = 0
-            for f in far:
-                if f is None:
-                    continue
-                cur = cur + 1 if f else 0
-                run = max(run, cur)
+    far = _length_far(src, out, pids, lang)
+    if far is not None:
+        cur = 0
+        for f in far:
+            if f is None:
+                continue
+            cur = cur + 1 if f else 0
+            run = max(run, cur)
     # The same Korean twice in one chunk (any two paragraphs, not only neighbours) while
     # their sources differ: one source line lost its translation to the other.
     # A shift repeats one line exactly twice; the same Korean three or more times in one
@@ -777,3 +911,201 @@ def length_shift_suspect(source: str, output: str, lang: str, ignore_pids=None) 
     if run >= LENGTH_SHIFT_RUN:
         return f'원문 대비 길이가 크게 다른 문단 {run}개 연속'
     return ''
+
+
+# ---------------------------------------------------------------- 대사 뒤 서술 · 인물 이름 (v2.7.53)
+# What the v2.7.52 checks missed in a real Chinese book (Gemma 4 26B, 2,100 chunks checked
+# against the source paragraph by paragraph): the model splits one source paragraph
+# 「대사」+서술 into two IDs - the dialogue under its own ID, the narration under the next -
+# and every later line sits one ID off until two lines are merged or one is dropped at the
+# end of the request. The pieces are about as long as their neighbours, so the length rule
+# passes; the quotation-mark rule needs 3 mismatches in a row in a first request of 13+.
+# The model also drops the narration after a line of dialogue now and then ("…" 하고 그녀가
+# 웃었다 -> only the dialogue). Both leave the same mark: a source paragraph that opens with
+# dialogue and goes on with narration comes back as dialogue only. On 2,109 chunks of that
+# book every paragraph this flagged was a real drift or a dropped sentence.
+# An opening mark with no closing one runs to the end of the paragraph: a long speech goes on
+# in the next paragraph (「…  /  「…」) and none of it is narration.
+_SRC_QUOTE_SPAN = re.compile(r'「[^」]*(?:」|$)|『[^』]*(?:』|$)|“[^”]*(?:”|$)|"[^"\n]*(?:"|$)|＂[^＂\n]*(?:＂|$)')
+_KO_QUOTE_SPAN = re.compile(r'"[^"\n]*"|“[^”]*”|\'[^\'\n]*\'|‘[^’]*’|「[^」]*」|『[^』]*』')
+NARRATION_MIN = {'zh': 12, 'ja': 14, 'en': 40}    # source units outside the dialogue
+NAME_SHIFT_RUN = 3                                 # paragraphs in a row whose names point to a neighbour
+STRUCTURE_FIX_MAX = 40                             # paragraphs re-translated one by one per chunk (a whole chunk at most)
+
+
+def source_narration(text: str, lang: str) -> int:
+    """Source letters outside the dialogue (CJK characters / kana, or Latin letters)."""
+    return _source_units(_SRC_QUOTE_SPAN.sub(' ', text or ''), lang if lang in _LEN_MIN_SOURCE else 'en')
+
+
+def korean_narration(text: str) -> int:
+    """Hangul outside the quotation marks of a Korean paragraph."""
+    return len(_HANGUL_SYL.findall(_KO_QUOTE_SPAN.sub(' ', text or '')))
+
+
+def narration_dropped(src_para: str, out_para: str, lang: str) -> bool:
+    """The source opens with dialogue and goes on with narration; the Korean is the
+    dialogue only (the narration went to the next paragraph, or was left out)."""
+    lang = lang if lang in NARRATION_MIN else 'en'
+    if not _opens_with_quote(src_para) or not _HANGUL_SYL.search(out_para or ''):
+        return False
+    if source_narration(src_para, lang) < NARRATION_MIN[lang]:
+        return False
+    return korean_narration(out_para) <= 2
+
+
+def _usable(src: dict, out: dict, ignore_pids=None) -> list:
+    skip = set(ignore_pids or ())
+    return [p for p in src if p not in skip and _HANGUL_SYL.search(str(out.get(p, '') or ''))
+            and str(src[p]).strip()]
+
+
+def narration_drift(src: dict, out: dict, pids: list, lang: str) -> list[list[int]]:
+    """Stretches that sit one ID off after a split paragraph: paragraph A came back as its
+    dialogue only, and the next paragraph, whose source opens with dialogue, opens with
+    narration (A's). Once a request drifts, every later line of it may hold its neighbour's
+    sentences and there is no reliable sign where it stops, so the stretch runs from A to the
+    end of the chunk (a real drift is rare; translating those paragraphs again one by one is
+    always safe)."""
+    for i in range(len(pids) - 1):
+        a, b = pids[i], pids[i + 1]
+        if not narration_dropped(src[a], out[a], lang):
+            continue
+        if _opens_with_quote(src[b]) and not _opens_with_quote(out[b]):
+            return [list(pids[i:])]
+        # The next source line may be narration too: then the lines after it tell. Where two
+        # neighbouring source lines open differently, a drifted Korean line opens like the one
+        # before its own source.
+        off = on = 0
+        for k in range(i + 2, len(pids)):
+            p, q = pids[k - 1], pids[k]
+            sp, sq, oq = _opens_with_quote(src[p]), _opens_with_quote(src[q]), _opens_with_quote(out[q])
+            if sp == sq:
+                continue
+            if oq == sp:
+                off += 1
+            else:
+                on += 1
+        if off > on:
+            return [list(pids[i:])]
+    return []
+
+
+def _name_keys(terms) -> list[tuple[str, str]]:
+    keys = []
+    for k, v in (terms or {}).items():
+        k = str(k or '').strip(); v = str(v or '').strip()
+        if len(k) < 2 or not v or len(_HANGUL_SYL.findall(v)) < 2:
+            continue
+        keys.append((k, v))
+    return sorted(keys, key=lambda kv: len(kv[0]), reverse=True)
+
+
+def _names_in(text: str, keys) -> set:
+    found = set()
+    t = text or ''
+    for k, v in keys:
+        if re.fullmatch(r"[A-Za-z][A-Za-z' .\-]*", k):
+            if re.search(r'(?<![A-Za-z])' + re.escape(k) + r'(?![A-Za-z])', t):
+                found.add(v); t = t.replace(k, ' ')
+        elif k in t:
+            found.add(v); t = t.replace(k, '\0')
+    return found
+
+
+def name_shift_run(src: dict, out: dict, pids: list, terms) -> list[int]:
+    """The longest stretch (3+ paragraphs) whose Korean names a character of the
+    neighbouring source paragraph (one side, the same side all along) and misses one of its
+    own: the translations sit one ID off. [] when there is none or no glossary."""
+    if not terms or len(pids) < NAME_SHIFT_RUN:
+        return []
+    joined = '\n'.join(src[p] for p in pids)
+    keys = [kv for kv in _name_keys(terms) if kv[0] in joined]      # only names this chunk has
+    if not keys:
+        return []
+    names = [_names_in(src[p], keys) for p in pids]
+    best = []
+    for d in (1, -1):
+        cur = []
+        for i, p in enumerate(pids):
+            j = i + d
+            hit = False
+            if 0 <= j < len(pids):
+                ko = out[p]
+                foreign = any(n in ko for n in names[j] - names[i])
+                own_missing = any(n not in ko for n in names[i] - names[j])
+                hit = foreign and own_missing
+            cur = cur + [p] if hit else []
+            if len(cur) > len(best):
+                best = list(cur)
+    if len(best) < NAME_SHIFT_RUN:
+        return []
+    return list(pids[pids.index(best[0]):])       # one place off from here on (see narration_drift)
+
+
+def structure_issues(source: str, output: str, lang: str, terms=None, ignore_pids=None) -> dict:
+    """{'drift': [[pid…]…], 'names': [pid…], 'dropped': [pid…]} for one tagged chunk."""
+    src = parse_tagged_translation(source)
+    out = parse_tagged_translation(output)
+    pids = _usable(src, out, ignore_pids)
+    if len(pids) < 2:
+        return {'drift': [], 'names': [], 'dropped': []}
+    drift = narration_drift(src, out, pids, lang)
+    in_drift = {p for run in drift for p in run}
+    dropped = [p for p in pids if p not in in_drift and narration_dropped(src[p], out[p], lang)]
+    return {'drift': drift, 'names': name_shift_run(src, out, pids, terms), 'dropped': dropped}
+
+
+def structure_shift_suspect(source: str, output: str, lang: str, terms=None, ignore_pids=None,
+                            include_dropped: bool = True) -> str:
+    """'' when the chunk's paragraphs keep their own sentences, else a reason for the log.
+    `include_dropped=False`: only translations sitting in a neighbour's place (a request is
+    then asked again in parts); a single dropped sentence is fixed paragraph by paragraph."""
+    found = structure_issues(source, output, lang, terms, ignore_pids)
+    if found['drift']:
+        return f'대사 뒤 서술이 다음 문단으로 밀림 (P{found["drift"][0][0]:06d}부터)'
+    if found['names']:
+        return f'인물 이름이 이웃 문단 원문과 맞는 문단 3개 이상 연속 (P{found["names"][0]:06d}부터)'
+    if include_dropped and found['dropped']:
+        return f'대사 뒤 서술이 빠진 문단 {len(found["dropped"])}개'
+    return ''
+
+
+def structure_targets(source: str, output: str, lang: str, terms=None, ignore_pids=None) -> tuple[list[int], str]:
+    """Paragraphs of a finished chunk to translate again one by one (each alone, so it cannot
+    land in another's place), with a reason for the log: drifted stretches, a stretch whose
+    names point to a neighbour, dropped narration, and - when the chunk fails the v2.7.52
+    length rule - the paragraphs far off in length or translated twice."""
+    found = structure_issues(source, output, lang, terms, ignore_pids)
+    pids, why = [], []
+    if found['drift']:
+        pids += [p for run in found['drift'] for p in run]; why.append(f'서술 밀림 P{found["drift"][0][0]:06d}부터')
+    if found['names']:
+        pids += found['names']; why.append('이름 어긋남')
+    if found['dropped']:
+        pids += found['dropped']; why.append(f'서술 빠짐 {len(found["dropped"])}곳')
+    lang_l = lang if lang in _LEN_MIN_SOURCE else 'en'
+    src = parse_tagged_translation(source); out = parse_tagged_translation(output)
+    usable = [p for p in src if p not in set(ignore_pids or ()) and str(out.get(p, '')).strip()]
+    if len(usable) >= 3 and length_shift_suspect(source, output, lang_l, ignore_pids):
+        far = _length_far(src, out, usable, lang_l) or []
+        cur = []
+        runs = []
+        for p, f in zip(usable, far):
+            if f is None:
+                continue
+            cur = cur + [p] if f else []
+            if len(cur) >= LENGTH_SHIFT_RUN:
+                runs.append(list(cur))
+        long_pids = sorted({p for r in runs for p in r})
+        keys = {p: ''.join(_KO_KEY.findall(out[p])) for p in usable}
+        twice = [p for p in usable for q in usable if p != q and _same_line(keys[p], keys[q])
+                 and not _same_source_text(src[p], src[q])]
+        extra = [p for p in long_pids + twice if p not in pids]
+        if extra:
+            pids += extra; why.append('길이 어긋남')
+    seen = set(); ordered = []
+    for p in sorted(pids):
+        if p not in seen and _HANGUL_SYL.search(str(out.get(p, '') or '')):
+            seen.add(p); ordered.append(p)
+    return ordered, ' · '.join(why)

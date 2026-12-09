@@ -748,6 +748,10 @@ def split_address(source: str, korean: str, bases=None) -> tuple[str, str] | Non
     if not suffix:
         return None
     base = src[:-len(suffix)].rstrip('・ ')
+    if len(suffix) == 1 and re.fullmatch(r'[一-龥]+', src) and base[-1:] in _ZH_KIN_PREFIX:
+        # 宋大哥 · 林二姐 · 王小妹: the address is 大哥 / 二姐 / 小妹 and only the surname is left
+        # (v2.7.53: 宋大哥 had become the name "宋大 = 송대").
+        base = base[:-1]
     if len(base) < 2:
         return None          # 姐姐 itself, or a bare surname (林姐): nothing safe to keep
     m = _KO_ADDRESS_END.match(ko)

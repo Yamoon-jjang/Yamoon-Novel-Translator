@@ -99,6 +99,10 @@ def apply(label: str, source: str, korean: str) -> str:
         inner = src.strip(_BRACKETS).strip() or src
         if inner in ko or not re.search(r'[가-힣]', ko):
             return korean            # already shows the original, or not translated
+        if re.search(r'[()（）]', inner + ko):
+            # The title has brackets of its own (偷香高手(夫人們的香裙)): "(…)(…(…))" read as one
+            # mess, so the original goes in square brackets (v2.7.53).
+            return f'{ko} [{inner}]'
         return f'{ko}({inner})'
     if label == 'author':
         name = author_name(src)
@@ -111,7 +115,8 @@ def apply(label: str, source: str, korean: str) -> str:
 
 
 # A line the result shows with its original (for the refinement: kept as it is).
-_MARKED_TITLE = re.compile(r'^[^()\n]*[가-힣][^()\n]*\((?P<o>[^()\n]+)\)\s*$')
+_MARKED_TITLE = re.compile(r'^[^()\n]*[가-힣][^()\n]*\((?P<o>[^()\n]+)\)\s*$'
+                           r'|^[^\[\]\n]*[가-힣][^\[\]\n]* \[(?P<o2>[^\[\]\n]+)\]\s*$')
 _MARKED_AUTHOR = re.compile(r'^\s*[가-힣 ]{1,6}\s*:\s*(?P<o>\S.{0,60})$')
 
 
@@ -122,5 +127,9 @@ def is_marked_line(text: str, pid: int) -> bool:
     t = (text or '').strip()
     if len(t) > 140:
         return False
-    m = _MARKED_TITLE.match(t) or _MARKED_AUTHOR.match(t)
-    return bool(m and _LETTER.search(m.group('o')) and not re.search(r'[가-힣]', m.group('o')))
+    m = _MARKED_TITLE.match(t)
+    orig = (m.group('o') or m.group('o2')) if m else None
+    if orig is None:
+        m = _MARKED_AUTHOR.match(t)
+        orig = m.group('o') if m else None
+    return bool(orig and _LETTER.search(orig) and not re.search(r'[가-힣]', orig))

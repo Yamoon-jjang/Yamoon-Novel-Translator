@@ -3,7 +3,7 @@ import os, re, hashlib
 from pathlib import Path
 from datetime import datetime
 from .textio import directory_writable, atomic_write_text
-from .validation import parse_tagged_translation, strip_id_residue
+from .validation import parse_tagged_translation, strip_id_residue, tidy_saved
 from .punctuation import korean_punctuation, _LETTERS
 from .hidden_marks import restore as restore_marks
 
@@ -211,7 +211,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
                 body=korean_punctuation(body,quote_style)   # punctuation-only line, e.g. “。。。。。”
         elif paragraph.pid in translated_by_pid:
             # Leftover ID pieces ("P017860:", "</P001454:") never reach the reader (v2.6.11).
-            body=html_line_breaks(strip_id_residue(translated_by_pid[paragraph.pid],paragraph.pid,paragraph.text))
+            body=html_line_breaks(tidy_saved(translated_by_pid[paragraph.pid],paragraph.pid,paragraph.text))
             if korean_punct:
                 body=korean_punctuation(body,quote_style)
             # The source's invisible marks (zero-width characters) are written back into the
