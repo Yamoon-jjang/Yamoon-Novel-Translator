@@ -4,7 +4,7 @@ import re, time, threading
 from dataclasses import dataclass, replace
 from .providers.base import *
 from .prompting import build_system_prompt, build_user_prompt, REPAIR_SYSTEM, build_repair_prompt, SKIP_MARKER, relevant_terms
-from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS, length_shift_suspect
+from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS, length_shift_suspect, structure_shift_suspect, allowed_terms
 from .protected_literals import protect_literals, restore_literals, bracket_prose
 from .lexical_guidance import relevant_guidance
 
@@ -243,7 +243,7 @@ class TranslationOrchestrator:
     def _repair_leftover(self, source_text: str, translated: str, terms: dict[str, str], key, skip: set) -> str:
         """Ask once to replace leftover Chinese characters/kana in Korean paragraphs.
         Returns the original text object unchanged when nothing was (or could be) improved."""
-        allowed = ''.join(terms.values())
+        allowed = allowed_terms(terms)
         src = parse_tagged_translation(source_text); out = parse_tagged_translation(translated)
         targets = [(pid, src.get(pid, ''), body) for pid, body in out.items()
                    if pid not in skip and leftover_script(body, allowed) and body.strip() != src.get(pid, '').strip()]
@@ -409,6 +409,12 @@ class TranslationOrchestrator:
                     # the worker's three split levels, so a false alarm can cost a few split
                     # requests but never leaves a paragraph untranslated.
                     why = length_shift_suspect(chunk_text, restored, profile.source_language, skipped)
+                    if not why:
+                        # v2.7.53: a paragraph split in two (dialogue under its own ID, its
+                        # narration under the next) or names that point to the neighbouring
+                        # source - translations one ID off with lengths that look normal.
+                        why = structure_shift_suspect(chunk_text, restored, profile.source_language, terms,
+                                                      skipped, include_dropped=False)
                     if why:
                         if not usage_done:
                             self._record_usage(False)
