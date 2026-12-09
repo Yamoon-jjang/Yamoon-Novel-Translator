@@ -98,3 +98,53 @@ def test_speech_fix_uses_the_new_line_only_when_it_keeps_the_level():
     assert '도와주겠소' in out and '도와줄 수도 있어' not in out and w._speech_override is None
     answers[0] = '"내가 도와줄게." 송청서가 웃으며 말했다.'                      # still the wrong level
     assert w._speech_fix(c, text, [], '') == text
+
+
+def test_ranking_by_talk_with_the_hero_and_a_country_in_the_roster_is_left_out():
+    from novel_translator.speech_levels import fill_asks, hero_source
+    lines = []
+    for i in range(300):
+        lines.append('　' * 700)
+        lines.append(f'「叔叔。」冰雪兒問道。宋青書笑道。{i}')          # 빙설아 talks with the hero
+        lines.append(f'「走。」路人甲說道。金國大軍。{i}')                 # named as often, never with him
+        lines.append(f'「嗯。」路人甲說道。{i}')
+    src = '\n'.join(lines)
+    rows = [{'speaker': '송청서', 'listener': '황용', 'level': '반말', 'note': '', 'address': ''}]
+    roster = {'宋青書': '송청서', '金國': '금국', '路人甲': '행인갑'}
+    glossary = {**roster, '冰雪兒': '빙설아'}
+    hero = hero_source(rows, glossary, src)
+    assert hero == '宋青書'
+    got = missing_people(rows, src, roster, glossary=glossary, hero=hero, limit=1)
+    assert got[0] == ('冰雪兒', '빙설아') and ('金國', '금국') not in got
+    assert fill_asks('가' * 3_000_000) == 5 and fill_asks('가' * 1_000_000) == 4 and fill_asks('가') == 3
+
+
+def test_a_character_with_no_row_after_the_groups_is_asked_alone_once():
+    from novel_translator.ui.main_window import SpeechExtractThread as T
+    t = T.__new__(T)
+    t._cancel_requested = False
+    t.isInterruptionRequested = lambda: False
+    calls = []
+
+    def fill(rows, single=False):
+        calls.append(single)
+        return [('묶음', ('s', 'u'), ('ls', 'lu'))] if not single else [('다시', ('s', 'u'), ('ls', 'lu'))]
+    t.fill = fill
+    answers = iter([[], [{'speaker': '송청서', 'listener': '빙설아', 'level': '하오체', 'note': '', 'address': ''}]])
+    rows = [{'speaker': '송청서', 'listener': '황용', 'level': '반말', 'note': '', 'address': ''}]
+    new, n = t._fill_missing(list(rows), lambda *a: next(answers), {})
+    assert calls == [False, True] and n == 1 and new[-1]['listener'] == '빙설아'
+
+
+from test_alpha17 import qt_app, sandbox, _window  # noqa: E402,F401
+
+
+def test_speech_rows_sort_by_speaker_and_listener(qt_app, sandbox, monkeypatch):
+    w = _window(monkeypatch)
+    w._set_speech_rows([{'speaker': '하청청', 'listener': '송청서', 'level': '반말', 'note': '', 'address': ''},
+                        {'speaker': '가벽', 'listener': '황용', 'level': '해요체', 'note': '메모', 'address': '언니'}])
+    w._sort_speech_rows(0)
+    rows = w._speech_rows()
+    assert [r['speaker'] for r in rows] == ['가벽', '하청청'] and rows[0]['address'] == '언니' and rows[0]['level'] == '해요체'
+    w._sort_speech_rows(0)
+    assert [r['speaker'] for r in w._speech_rows()] == ['하청청', '가벽']
