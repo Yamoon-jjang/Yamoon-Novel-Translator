@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>야문 Novel Translator v2.7.6 사용 설명서</title>
+<title>야문 Novel Translator v2.7.6.1 사용 설명서</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#f6f8fb; --line:#e5e7eb; --text:#1f2937; --muted:#4b5563;
@@ -84,7 +84,7 @@
     <text x="92" y="103" text-anchor="middle" font-size="30" font-weight="700" fill="#fff" font-family="Malgun Gothic,sans-serif">가</text>
   </svg>
   <div>
-    <h1>야문 Novel Translator v2.7.6 사용 설명서</h1>
+    <h1>야문 Novel Translator v2.7.6.1 사용 설명서</h1>
     <p>중국어 · 일본어 · 영어 소설과 문서를 한국어로 번역 · 2026년 11월</p>
   </div>
 </div></header>
@@ -160,6 +160,14 @@
   <li><b>PDF · EPUB도</b> — 글자만 꺼내(PDF는 머리글 · 쪽 번호 · 줄 끊김까지 정리) TXT와 똑같이 번역합니다 (<a href="#pdf">4-4</a>).</li>
   <li><b>원본 보호</b> — 원본 파일은 바꾸지 않고, 결과를 <code>.ko.txt</code> 파일로 따로 저장합니다. 원문에 숨은 저작권 · 배포처 표식(보이지 않는 문자)도 결과에 그대로 남깁니다.</li>
 </ul>
+<div class="box info"><b>v2.7.6.1에서 달라진 점 — 번역할 때 인물 말투 고르게</b>
+<ul>
+  <li><b>장면에 맞는 말투만 전달</b> — 말투표가 길면(30줄 넘음) 그 장면에 나오는 인물의 줄만 번역 요청에 넣어, 모델이 더 잘 따르고 요청도 짧아집니다.</li>
+  <li><b>튄 대사만 다시 번역</b> — 같은 장면에서 두 인물의 대사가 대부분 말투표대로인데 한두 줄만 다른 말투로 나오면 그 문단만 말투를 알려 다시 번역합니다. 화내거나 욕하는 대사(느낌표 · 욕설)는 건드리지 않습니다. 말투가 바뀌는 게 맞는 사이라면 그 줄의 관계·메모에 <b>"어릴 땐 반말", "싸울 땐 반말"</b>처럼 적으세요. 그 쌍은 자동으로 고치지 않습니다.</li>
+  <li><b>말투표 빈자리 채우기 확대</b> — 초반에 호칭으로만 불리던 인물도 확정 용어집에서 찾아 말투를 보탭니다(나라 · 문파 이름은 제외). 그만큼 용어 · 말투표 분석 시간이 조금 늘 수 있습니다.</li>
+  <li><b>재정비 시간 안내</b> — 시작 안내를 "요청 1회 10초면 … · 20초면 …"으로 바꾸고, 큰 책도 10분쯤 지나면 남은 예상 시간을 범위로 보여 줍니다. 재정비는 원래 존댓말 · 반말을 바꾸지 않으므로, 말투는 번역 단계에서 맞추는 것이 기본입니다.</li>
+</ul>
+</div>
 <div class="box info"><b>v2.7.6에서 달라진 점 — 말투표 빈자리 채우기 · 장 제목 확인 · 결과 정리</b>
 <p>장편을 끝까지 번역한 결과를 원문과 대조해 찾은 점들을 보완했습니다. 번역 지시문 · 용어 · 작품 개요 · 청크 크기 · 묶음 30 · 재정비는 그대로이고, 번역하던 책은 이어집니다.</p>
 <ul>
@@ -1834,6 +1842,6 @@ hauhau-gemma4-26B_IQ4_XS       15 GB    100% GPU     16384</span>
 
 </main>
 </div>
-<footer>야문 Novel Translator v2.7.6 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
+<footer>야문 Novel Translator v2.7.6.1 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
 </body>
 </html>

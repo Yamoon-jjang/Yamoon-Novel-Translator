@@ -715,7 +715,26 @@ def fill_min_count(source: str) -> int:
     return max(FILL_MIN_SHORT, min(FILL_MIN_COUNT, len(source or '') // FILL_CHARS_PER))
 
 
-def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_count: int | None = None) -> list[tuple[str, str]]:
+_SPEAKS = {
+    'zh': r'(?:[^，。！？「」『』“”的之人兵軍军國国\n]{0,4})(?:道|說|说|問|问|笑|喊|叫|答|嘆|叹|罵|骂|哼)',
+    'ja': r'(?:は|が)[^。「」\n]{0,10}(?:言|答|叫|笑|呟|尋|囁)',
+}
+
+
+def speaks_count(source: str, name: str, lang: str = 'zh') -> int:
+    """How often `name` is followed by a speech verb (宋青書笑道, 冰雪兒問道 / X said): a person
+    speaks, a country or a sect does not (金國 is named often but never 道)."""
+    if not name:
+        return 0
+    if lang == 'en':
+        n = re.escape(name)
+        return len(re.findall(rf'\b{n}\s+(?:said|asked|replied|shouted|whispered|cried)\b|\b(?:said|asked|replied)\s+{n}\b', source or ''))
+    pat = _SPEAKS.get(lang, _SPEAKS['zh'])
+    return len(re.findall(re.escape(name) + pat, source or ''))
+
+
+def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_count: int | None = None,
+                   glossary: dict[str, str] | None = None, lang: str = 'zh') -> list[tuple[str, str]]:
     """v2.7.6: characters named often in the book (in the source script) that no row of the
     table has as speaker or listener, most frequent first. The table is made from a few
     thousand characters of dialogue, so in a long book where the hero meets someone new
@@ -727,13 +746,26 @@ def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_coun
         return []
     if min_count is None:
         min_count = fill_min_count(source)
-    found = []
-    for src, ko in (roster or {}).items():
+    # v2.7.6.1: the whole glossary is looked at, not only the characters ranked into the
+    # roster (a character called 胡夫人 for chapters before her name is used ranked low);
+    # an entry outside the roster must speak in the book to count as a character.
+    candidates = dict(roster or {})
+    for src, ko in (glossary or {}).items():
+        if src in candidates:
+            continue
+        said = speaks_count(source, src, lang)
+        if said >= 3 and said >= 0.02 * max(1, (source or '').count(src)):
+            candidates[src] = ko          # 冰雪兒 speaks in 12% of her mentions; 金國 in 0.4%
+    by_ko: dict[str, list] = {}
+    for src, ko in candidates.items():
         if src in roles or ko in have or not src or (len(src) < 2 and src.isascii()):
             continue
         n = (source or '').count(src)
-        if n >= min_count:
-            found.append((n, src, ko))
+        entry = by_ko.setdefault(ko, [0, src, 0])
+        entry[0] += n
+        if n > entry[2]:
+            entry[1], entry[2] = src, n          # the most used spelling (冰雪兒 / 冰雪儿)
+    found = [(n, src, ko) for ko, (n, src, _) in by_ko.items() if n >= min_count]
     found.sort(key=lambda x: -x[0])
     return [(src, ko) for _, src, ko in found[:FILL_PER_ASK * FILL_ASKS_MAX]]
 
