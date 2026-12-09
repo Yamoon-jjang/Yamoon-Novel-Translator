@@ -701,6 +701,54 @@ def clean_rows(rows) -> list[dict]:
     return out[:60]
 
 
+FILL_MIN_COUNT = 100     # v2.7.6: a long book's main character is named at least this often …
+FILL_MIN_SHORT = 15      # … a short book's at least this often; in between, 1 per 40,000 characters
+FILL_CHARS_PER = 40000
+FILL_BOOK_MIN = 200000   # a shorter book: the first samples already cover most of its dialogue
+FILL_PER_ASK = 4         # characters looked at in one extra request
+FILL_ASKS_MAX = 3        # extra requests at most (12 characters)
+
+
+def fill_min_count(source: str) -> int:
+    """How often a character must be named to count as a main one: scaled to the book's
+    length (a 300,000-character novel 15 times, a 4,000,000-character one 100 times)."""
+    return max(FILL_MIN_SHORT, min(FILL_MIN_COUNT, len(source or '') // FILL_CHARS_PER))
+
+
+def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_count: int | None = None) -> list[tuple[str, str]]:
+    """v2.7.6: characters named often in the book (in the source script) that no row of the
+    table has as speaker or listener, most frequent first. The table is made from a few
+    thousand characters of dialogue, so in a long book where the hero meets someone new
+    every few chapters, a character met in chapter 35 and seen to the end can be left out,
+    and the model then guesses how the two talk chunk by chunk (반말 here, 하오체 there)."""
+    have = {r['speaker'] for r in clean_rows(rows)} | {r['listener'] for r in clean_rows(rows)}
+    roles = set(roles or ())
+    if len(source or '') < FILL_BOOK_MIN:
+        return []
+    if min_count is None:
+        min_count = fill_min_count(source)
+    found = []
+    for src, ko in (roster or {}).items():
+        if src in roles or ko in have or not src or (len(src) < 2 and src.isascii()):
+            continue
+        n = (source or '').count(src)
+        if n >= min_count:
+            found.append((n, src, ko))
+    found.sort(key=lambda x: -x[0])
+    return [(src, ko) for _, src, ko in found[:FILL_PER_ASK * FILL_ASKS_MAX]]
+
+
+def focused_samples(source: str, roster: dict[str, str], people, cues=(), limit: int = SAMPLE_CHARS) -> str:
+    """Dialogue around the given characters only (the line naming one of them and the line
+    after it), spread over the book as sample_dialogue does."""
+    lines = [ln.strip() for ln in (source or '').splitlines() if ln.strip()]
+    keep = []
+    for i, ln in enumerate(lines):
+        if any(p in ln for p in people) or (i > 0 and any(p in lines[i - 1] for p in people)):
+            keep.append(ln)
+    return sample_dialogue('\n'.join(keep), roster, limit=limit, cues=cues) if keep else ''
+
+
 def merge_rows(kept, new) -> tuple[list[dict], int]:
     """(table, rows added): every row of `kept` stays as it is; a row of `new` is added only
     for a speaker → listener pair the table does not have yet (v2.5.8 folder runs: a later

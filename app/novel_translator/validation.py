@@ -665,6 +665,10 @@ def _repair_id_residue(out: str, source: str) -> str:
     return out
 
 
+_NOTE_ID = re.compile(r',?[ \t]*//[^\n]*?(?<![0-9])P?([0-9]{6})(?![0-9])[^\n]*')
+_BOLD_ID = re.compile(r',?[ \t]*\*\*P([0-9]{6})\*\*[ \t]*[:：]?')
+
+
 def strip_id_residue(body: str, pid: int, source: str = '') -> str:
     """A saved paragraph's Korean without leftover ID pieces of itself or a close neighbour
     ("P017860:" on its own line, "…했다.</P001454:"). Used where the result is shown or
@@ -677,6 +681,12 @@ def strip_id_residue(body: str, pid: int, source: str = '') -> str:
     t = re.sub(r'(?m)^[ \t]*P([0-9]{6})[ \t]*[:：]?[ \t]*(?:\n|$)',
                lambda m: '' if near(m) else m.group(0), t)
     t = re.sub(r'(?m)^[ \t]*P([0-9]{6})[ \t]*[:：][ \t]*', lambda m: '' if near(m) else m.group(0), t)
+    # v2.7.6: the model's own notes left in the answer - "…", // P050448을 위해 문장을 끊음 …
+    # (to the end of the line) and **P074486**: - only with the number of this paragraph or
+    # a close neighbour, and never when the source itself has such text.
+    if '//' not in (source or ''):
+        t = _NOTE_ID.sub(lambda m: '' if near(m) else m.group(0), t)
+    t = _BOLD_ID.sub(lambda m: '' if near(m) else m.group(0), t)
     before_json = t
     t = _JSON_ID.sub(lambda m: _gap(m) if near(m) else m.group(0), t)   # "P014334": "…" (v2.7.53)
     if t != before_json:
@@ -987,6 +997,20 @@ def speech_lost(src_para: str, out_para: str) -> bool:
     return True
 
 
+def heading_lost(src_para: str, out_para: str) -> bool:
+    """v2.7.6: the source paragraph is a chapter heading (第0619章 …, Chapter 3) but the Korean
+    is not a heading - a short heading paragraph was skipped and a neighbour's sentences took
+    its place. A heading keeps a number or 장/회/화 near its start and stays short."""
+    if not _SRC_HEADING_NUM.match(src_para or ''):
+        return False
+    t = (out_para or '').strip()
+    if not t:
+        return False
+    head = t[:15]
+    looks = len(t) <= 80 and (bool(_NUMBER.search(head)) or bool(re.search(r'[장회화편권부막]', head)))
+    return not looks
+
+
 def mixed_up_run(src: dict, out: dict, pids: list, lang: str, dropped=()) -> list[int]:
     """v2.7.54: paragraphs swapped or lost inside a short stretch, which neither the drift
     nor the name check sees: a paragraph shrunk to a word or two, or two signs within two
@@ -1001,7 +1025,7 @@ def mixed_up_run(src: dict, out: dict, pids: list, lang: str, dropped=()) -> lis
     kept_marks = sum(1 for p in quoted if _KO_QUOTE_CHARS.search(out[p] or ''))
     marks_used = kept_marks >= 2 and kept_marks * 2 >= len(quoted)
     for i, p in enumerate(pids):
-        if narration_collapsed(src[p], out[p], lang):
+        if narration_collapsed(src[p], out[p], lang) or heading_lost(src[p], out[p]):
             marks[i] = 'c'
         elif marks_used and speech_lost(src[p], out[p]):
             marks[i] = 's'

@@ -181,8 +181,9 @@ class SpeechExtractThread(QThread):
     attempt_failed = Signal(str)   # one engine's failed attempt, logged as it happens
     overview_done = Signal(object)   # 작품 개요 made before the table (v2.7.4)
     overview_failed = Signal(str)    # … or why it could not be made
-    def __init__(self, engines, prompts, parse, parent=None, fallback_prompts=None, local_prompts=None, local_fallback_prompts=None, overview=None):
+    def __init__(self, engines, prompts, parse, parent=None, fallback_prompts=None, local_prompts=None, local_fallback_prompts=None, overview=None, fill=None):
         super().__init__(parent)
+        self.fill=fill   # v2.7.6: rows -> extra asks for main characters the table left out
         self.overview=overview   # ((system, user), (local system, local user), names) or None
         self.engines=list(engines)
         self.prompts=list(prompts)
@@ -277,10 +278,13 @@ class SpeechExtractThread(QThread):
             rows,voted=vote_rows(results)
             # 호칭 as the speaker's gender says it, in the table the user sees too (v2.7.4).
             from ..speech_levels import apply_genders
-            rows=apply_genders(rows,genders)
-            self.done.emit(True,{'rows':rows[:MAX_ROWS], 'parts':len(self.prompts),'failed':failed_main,
+            rows=apply_genders(rows,genders)[:MAX_ROWS]
+            rows,filled=self._fill_missing(rows,analyse,genders)
+            if rows is None:
+                self.done.emit(False,'사용자 취소'); return
+            self.done.emit(True,{'rows':rows, 'parts':len(self.prompts),'failed':failed_main,
                                  'errors':errors,'used':sorted(used),
-                                 'requests':requests,'conflicts':0,'voted':voted})
+                                 'requests':requests,'conflicts':0,'voted':voted,'filled':filled})
             return
 
         # A failed/empty full sample alone is not sufficient evidence; split only now.
@@ -313,9 +317,44 @@ class SpeechExtractThread(QThread):
         if not rows:
             self.done.emit(False,' · '.join(dict.fromkeys(errors)) or '확실한 인물 관계 없음')
             return
+        rows,filled=self._fill_missing(rows,analyse,genders)
+        if rows is None:
+            self.done.emit(False,'사용자 취소'); return
         self.done.emit(True,{'rows':rows,'parts':len(self.fallback_prompts),
                              'failed':failed,'errors':errors,'used':sorted(used),
-                             'requests':requests,'conflicts':len(conflicts)})
+                             'requests':requests,'conflicts':len(conflicts),'filled':filled})
+
+    def _fill_missing(self, rows, analyse, genders):
+        """v2.7.6: main characters the table left out (named often in the book, in no row) are
+        asked about once more with dialogue around them only. Rows already in the table stay as
+        they are; only pairs it does not have are added. Any failure here keeps the table as it
+        was. (None, 0) when the user cancelled."""
+        if not self.fill:
+            return rows,0
+        from ..speech_levels import merge_rows, add_genders, apply_genders
+        try:
+            asks=list(self.fill(rows) or [])
+        except Exception:
+            return rows,0
+        added=0
+        for what,(system,user),local in asks:
+            if self._cancelled():
+                return None,0
+            if genders:
+                user=add_genders(user,genders)
+                if local: local=(local[0],add_genders(local[1],genders))
+            try:
+                res=analyse(system,user,what,local)
+            except Exception:
+                res=[]
+            if res is None:
+                return None,0
+            if res:
+                try:
+                    rows,n=merge_rows(rows,apply_genders(res,genders)); added+=n
+                except Exception:
+                    pass
+        return rows,added
 
 
 class TermExtractThread(QThread):
@@ -558,7 +597,7 @@ class MainWindow(QMainWindow):
         # True from a job's start to its real end (auto-resume countdowns, untranslated retries
         # and the files of a folder run included); read by _job_busy (v2.6.1).
         self._job_active=False
-        self._batch_retry_pending=False; self._last_leftover=0; self._last_failed=0; self._retry_rounds=0
+        self._batch_retry_pending=False; self._last_leftover=0; self._last_failed=0; self._retry_rounds=0; self._main_report=''
         self._reset_batch_retry_state()
         self._resume_timer=QTimer(self); self._resume_timer.setInterval(1000); self._resume_timer.timeout.connect(self._resume_tick)
         # Translation DB health (v2.7.0): a damage error met anywhere is repaired once no job runs.
@@ -3223,6 +3262,18 @@ class MainWindow(QMainWindow):
         local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
         local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
         overview=self._overview_request(source,roster,lang,roles=roles)
+        def fill(rows,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues)):
+            # v2.7.6: main characters the first answer left out, asked about with their own dialogue.
+            from ..speech_levels import missing_people, focused_samples, FILL_PER_ASK
+            people=missing_people(rows,source,roster,roles)
+            asks=[]
+            for n in range(0,len(people),FILL_PER_ASK):
+                group=people[n:n+FILL_PER_ASK]
+                text=focused_samples(source,roster,[p for p,_ in group],cues=cues)
+                if not text: continue
+                what=('③ ' if overview else '')+'빠진 인물 말투 '+', '.join(ko for _,ko in group)
+                asks.append((what,build_prompts(text,roster,lang),build_prompts(text,roster,lang,as_json=True)))
+            return asks
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인물 말투표'; self._analysis_is_auto=auto; self._analysis_lines=[]
         self._analysis_log(('번역 전 ' if auto else '')+f'인물 말투표 만들기 시작 · 용어집 {len(names)}개 중 대사에 많이 나오는 인물 {len(roster)-len(roles)}명'
@@ -3240,7 +3291,7 @@ class MainWindow(QMainWindow):
                                 ('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명')
         self._term_thread=SpeechExtractThread(engines,prompts,lambda text,n=dict(parse_names): parse_table(text,n),self,
                                               fallback_prompts=fallback_prompts,local_prompts=local_prompts,
-                                              local_fallback_prompts=local_fallback,overview=overview)
+                                              local_fallback_prompts=local_fallback,overview=overview,fill=fill)
         if overview:
             okey=self._overview_key()
             self._term_thread.overview_done.connect(lambda res,k=okey,a=auto: self._overview_made(res,k,a))
@@ -3298,7 +3349,7 @@ class MainWindow(QMainWindow):
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
             requests=info.get('requests',0); conflicts=info.get('conflicts',0)
             voted=info.get('voted',0)
-            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 말투 충돌 {conflicts}쌍 제외' if conflicts else '')+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍은 많이 나온 쪽으로' if voted else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
+            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 말투 충돌 {conflicts}쌍 제외' if conflicts else '')+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
             note=(f'인물 말투표 자동 생성 · {len(rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in rows[:6])+(' …' if len(rows)>6 else '')
                   if rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
         else:
@@ -5346,6 +5397,16 @@ class MainWindow(QMainWindow):
         self._stop_batch=True; self.status.setText('작업 오류')
         QMessageBox.warning(self,'번역 오류',msg+'\n\n완료된 내용은 저장되어 있습니다. 같은 작업을 다시 시작하면 이어서 진행합니다.')
 
+    def _whole_job_report(self,msg,rounds):
+        """v2.7.6: after automatic retry rounds the window shows the figures of the main run
+        (the whole book), not those of the last small retry, and says how many retries followed."""
+        main=getattr(self,'_main_report','') or ''; self._main_report=''
+        if not rounds or not main: return msg
+        key='처리 공급자'
+        if key not in msg or key not in main: return msg
+        head=msg[:msg.index(key)]; tail=main[main.index(key):].rstrip()
+        return head+tail+f'\n(본문 번역 기준 · 이후 남은 문단 자동 재시도 {rounds}회)'
+
     def on_finished(self,msg):
         if self.input_mode=='single':
             self._completion_message=msg
@@ -5415,6 +5476,7 @@ class MainWindow(QMainWindow):
             if retry:
                 # No dialog: the untranslated parts are tried again at once, in the same log,
                 # and the clock goes on, so the main run and its retries read as one job.
+                if self._retry_rounds==0: self._main_report=self._completion_message   # v2.7.6: the book's own figures
                 self._retry_rounds+=1; self._retry_prev_remaining=remaining
                 self._completion_message=''; self._last_worker_status=''
                 head='본문 번역 끝' if self._retry_rounds==1 else '재시도 끝'
@@ -5428,7 +5490,7 @@ class MainWindow(QMainWindow):
             if self._completion_message:
                 # The translation reached its end; a refinement that starts now keeps its own note.
                 self._clear_unfinished()
-                msg=self._completion_message+f'\n걸린 시간: {took}'; self._completion_message=''
+                msg=self._whole_job_report(self._completion_message,rounds)+f'\n걸린 시간: {took}'; self._completion_message=''
                 self._last_worker_status=''
                 if self._auto_refine_wanted():
                     # No completion window and no shutdown question now: the refinement starts at
