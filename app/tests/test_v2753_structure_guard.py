@@ -366,3 +366,20 @@ def test_a_title_with_its_own_brackets_is_not_bracketed_twice():
     assert line == '향기를 훔치는 고수(부인들의 향기로운 치마) [偷香高手(夫人們的香裙)]'
     assert is_marked_line(line, 1)
     assert apply('title', '陆沉星传', '육침성전') == '육침성전(陆沉星传)' and is_marked_line('육침성전(陆沉星传)', 1)
+
+
+def test_a_shift_redo_counts_only_once_the_new_translation_is_saved(tmp_path):
+    """Marked at scan time, a chunk the run never reached (stopped first) was skipped on every
+    later resume. Now the mark carries the digest of the saved redo; old marks count as not done."""
+    from novel_translator.storage import Database
+    from novel_translator.ui.worker import TranslationWorker as W
+    db = Database(tmp_path / 't.db')
+    pid = db.create_project('a.txt', 'zh', 'zh-ko', 'sha', '')
+    db.mark_shift_redone(pid, [3])                                  # an old mark (v2.7.52 · scan time)
+    assert db.shift_redone_digests(pid) == {}
+    db.mark_shift_redone(pid, [7], W._shift_digest('<P000001>\n새 번역'))
+    d = db.shift_redone_digests(pid)
+    assert W._shift_digest('<P000001>\n새 번역') in d[7] and W._shift_digest('<P000001>\n옛 번역') not in d[7]
+    assert db.shift_redone(pid) == {3, 7}
+    db.mark_shift_redone(pid, [7], W._shift_digest('<P000001>\n또 다른 번역'))
+    assert len(db.shift_redone_digests(pid)[7]) == 2              # the scan's cap: never a third time

@@ -675,6 +675,10 @@ class TranslationWorker(QThread):
         rebuilt='\n\n'.join(f'<P{k:06d}>\n{parsed[k]}' for k in order if k in parsed)
         return (rebuilt,key_id,retries), remaining
 
+    @staticmethod
+    def _shift_digest(text: str) -> str:
+        return hashlib.sha256((text or '').encode('utf-8')).hexdigest()[:20]
+
     def _shifted_chunks(self, by_index: dict, done_map: dict, exclude: set) -> dict:
         """Saved chunks whose translations are shifted (v2.7.52), {index: reason}."""
         out = {}
@@ -1739,21 +1743,24 @@ class TranslationWorker(QThread):
             # checks of the build that saved them let through, v2.7.52): the whole chunk is
             # translated again, and its paragraphs are not taken from the paragraph memory.
             shifted = {}
+            self._shift_pending = set()
             if not self.restart_existing:
                 try:
-                    redone = db.shift_redone(pid)
+                    digests = db.shift_redone_digests(pid)
                 except Exception:
-                    redone = set()
+                    digests = {}
                 # A chunk is sent again for this at most once per job: one that still looks odd
-                # after that (an unusual passage) is not translated again on every resume.
+                # after that (an unusual passage) is not translated again on every resume. Only a
+                # chunk that still holds the translation made by that redo counts (v2.7.53 보완):
+                # a run stopped before the chunk was reached leaves it to the next resume.
+                # Never more than twice for one chunk, whatever changed its text since (no loop).
+                redone = {i for i, t in done_map.items()
+                          if self._shift_digest(t) in digests.get(i, ()) or len(digests.get(i, ())) >= 2}
                 shifted = self._shifted_chunks(by_index, done_map, set(leftover_retry) | redone)
             for i in shifted:
                 done_map.pop(i, None)
             if shifted:
-                try:
-                    db.mark_shift_redone(pid, list(shifted))
-                except Exception:
-                    pass
+                self._shift_pending = set(shifted)
                 bad_keys = {(int(p.pid), self._norm_para(escape_protocol_literals(p.text))) for i in shifted for p in by_index[i].paragraphs}
                 para_memory = {k: v for k, v in para_memory.items() if k not in bad_keys}
                 where = ', '.join(str(i + 1) for i in sorted(shifted)[:12]) + (' …' if len(shifted) > 12 else '')
@@ -2015,6 +2022,12 @@ class TranslationWorker(QThread):
                     db.set_chunk_status(pid, c.index, 'COMPLETED', translation=text, provider=used_provider, model=used_model,
                                         error_type=None, error_message=None, retry_count=retries, fallback_used=fallback_used, prompt_version=PROMPT_VERSION)
                 translations[c.index] = text; prev = self._roll_context(prev, context_text, context_chars); self.final_context=prev; consecutive_infra_failures = 0
+                if c.index in getattr(self, '_shift_pending', ()):
+                    self._shift_pending.discard(c.index)
+                    try:   # redone and saved: from now on it is not sent again for a shift
+                        db.mark_shift_redone(pid, [c.index], self._shift_digest(text))
+                    except Exception:
+                        pass
                 try:   # live view: just this chunk's Korean, in paragraph order
                     _parsed=parse_tagged_translation(text)
                     self.chunk_translated.emit(i+1, total, self._live_lines(c.paragraphs,_parsed))

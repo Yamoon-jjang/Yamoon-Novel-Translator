@@ -545,10 +545,22 @@ class Database:
             return {int(r[0]) for r in con.execute(
                 "SELECT chunk_index FROM events WHERE project_id=? AND event_type='SHIFT_REDO'", (project_id,))}
 
-    def mark_shift_redone(self, project_id: int, indices) -> None:
+    def mark_shift_redone(self, project_id: int, indices, digest: str = '') -> None:
+        """Recorded once the chunk was translated again and saved (v2.7.53 보완), with the
+        digest of that new translation: a later resume skips the chunk only while it still
+        holds that very translation. Marks saved before (no digest) count as not redone."""
         with self.connect() as con:
-            con.executemany("INSERT INTO events(project_id,chunk_index,level,event_type,message) VALUES(?,?,'INFO','SHIFT_REDO','')",
-                            [(project_id, int(i)) for i in indices])
+            con.executemany("INSERT INTO events(project_id,chunk_index,level,event_type,message) VALUES(?,?,'INFO','SHIFT_REDO',?)",
+                            [(project_id, int(i), str(digest or '')) for i in indices])
+
+    def shift_redone_digests(self, project_id: int) -> dict[int, set[str]]:
+        out: dict[int, set[str]] = {}
+        with self.connect() as con:
+            for idx, msg in con.execute(
+                    "SELECT chunk_index, message FROM events WHERE project_id=? AND event_type='SHIFT_REDO'", (project_id,)):
+                if msg:
+                    out.setdefault(int(idx), set()).add(str(msg))
+        return out
 
     def remove_projects(self, ids) -> int:
         """Delete these jobs with their chunks, terms and log lines (v2.7.51). Returns the
