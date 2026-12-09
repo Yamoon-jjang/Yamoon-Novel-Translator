@@ -3262,17 +3262,18 @@ class MainWindow(QMainWindow):
         local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
         local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
         overview=self._overview_request(source,roster,lang,roles=roles)
-        def fill(rows,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues)):
+        def fill(rows,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues),glossary=dict(names)):
             # v2.7.6: main characters the first answer left out, asked about with their own dialogue.
             from ..speech_levels import missing_people, focused_samples, FILL_PER_ASK
-            people=missing_people(rows,source,roster,roles)
+            people=missing_people(rows,source,roster,roles,glossary=glossary,lang=lang)
             asks=[]
             for n in range(0,len(people),FILL_PER_ASK):
                 group=people[n:n+FILL_PER_ASK]
-                text=focused_samples(source,roster,[p for p,_ in group],cues=cues)
+                shown={**roster,**{p:ko for p,ko in group}}   # a glossary character outside the roster is named to the model
+                text=focused_samples(source,shown,[p for p,_ in group],cues=cues)
                 if not text: continue
                 what=('③ ' if overview else '')+'빠진 인물 말투 '+', '.join(ko for _,ko in group)
-                asks.append((what,build_prompts(text,roster,lang),build_prompts(text,roster,lang,as_json=True)))
+                asks.append((what,build_prompts(text,shown,lang),build_prompts(text,shown,lang,as_json=True)))
             return asks
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인물 말투표'; self._analysis_is_auto=auto; self._analysis_lines=[]

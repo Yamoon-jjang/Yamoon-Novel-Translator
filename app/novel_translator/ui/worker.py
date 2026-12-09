@@ -219,7 +219,7 @@ class TranslationWorker(QThread):
                 already.add(token)
                 self.key_disabled.emit(provider_id, k.key_id, k.disabled_reason)
 
-    def _request_language_options(self) -> dict:
+    def _request_language_options(self, chunk=None) -> dict:
         """Options sent with every request: the job's language options plus the reader's own
         guidelines. The guidelines are NOT part of the job identity, so editing them never
         restarts a half-translated book; they apply from the next request on."""
@@ -238,7 +238,19 @@ class TranslationWorker(QThread):
         from ..language_options import CHINA_NAMES_KEY
         if getattr(self.profile,'source_language','')=='zh': extra[CHINA_NAMES_KEY]=True
         if getattr(self,'book_overview',''): extra[OVERVIEW_KEY]=self.book_overview
-        if getattr(self,'speech_table',None): extra[SPEECH_KEY]=self.speech_table
+        override=getattr(self,'_speech_override',None)
+        if override:
+            extra[SPEECH_KEY]=override          # v2.7.6.1: one paragraph's level, asked again
+        elif getattr(self,'speech_table',None):
+            rows=self.speech_table
+            if chunk is not None:
+                # v2.7.6.1: a large table sends the rows of this passage's characters only.
+                try:
+                    from ..speech_check import scene_rows
+                    rows=scene_rows(rows, self.terms, chunk.source_text, getattr(self,'_chunk_prev','') or '')
+                except Exception:
+                    rows=self.speech_table
+            if rows: extra[SPEECH_KEY]=rows
         if not extra:
             return self.language_options
         return dict(self.language_options, **extra)
@@ -620,7 +632,7 @@ class TranslationWorker(QThread):
         # Invisible marks (zero-width characters) never go to the model; the chunk keeps them
         # (its identity) and the result file gets them back (hidden_marks, v2.6.3).
         result=orch.translate_chunk(self.profile, strip_marks(chunk.source_text), self.terms, prev, recovery_mode=recovery,
-                                    book_memory=self.book_memory, language_options=self._request_language_options(),
+                                    book_memory=self.book_memory, language_options=self._request_language_options(chunk),
                                     recovery_reason=reason)
         excluded=list(getattr(orch,'last_excluded',[]) or [])
         if excluded and not self._in_second_opinion:
@@ -1007,6 +1019,69 @@ class TranslationWorker(QThread):
             except Exception:
                 pass
         self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 고침 ✓')
+
+    def _speech_fix(self, chunk, text: str, engines, prev: str) -> str:
+        """v2.7.6.1: a line between two characters in another speech level than the table
+        gives them, while the rest of the same scene keeps it, is translated again with that
+        pair's level named (one paragraph per request, at most 4 in a chunk). Finding them is
+        a computation only; a chunk without such a line costs nothing. The new answer is used
+        only when its dialogue is in the expected level; otherwise the old one stays."""
+        rows=getattr(self,'speech_table',None)
+        if not rows:
+            return text
+        try:
+            from ..speech_check import outliers, keeps_level
+            out=parse_tagged_translation(text)
+            src={p.pid:p.text for p in chunk.paragraphs}
+            found=outliers(src, out, rows)
+        except Exception:
+            return text
+        if not found:
+            return text
+        by_pid={p.pid:p for p in chunk.paragraphs}
+        lang=self.profile.source_language
+        pairs=sorted({f"{r['speaker']}→{r['listener']} {r['level']}" for _,r in found})
+        self.issue.emit(f'{self._chunk_label} · 말투 확인 · '+', '.join(pairs)+f' · 다른 말투로 튄 대사 {len(found)}문단만 다시 번역')
+        fixed=0
+        saved=(self._chunk_exclusions,self._pending_traces,self._para_text)
+        down_before=dict(self._down); bench_before=dict(self._benched)
+        try:
+            for pid_,row in found:
+                para=by_pid.get(pid_)
+                if para is None or not getattr(para,'translatable',True):
+                    continue
+                before=[out[q.pid] for q in chunk.paragraphs if q.pid<pid_ and q.pid in out]
+                ctx=self._roll_context(prev, '\n\n'.join(before), getattr(self,'context_chars',3000)) if before else prev
+                work=Chunk(chunk.index,[para],_estimate_tokens(para.text,lang),len(para.text))
+                self._chunk_exclusions=[]; self._pending_traces=[]
+                self._speech_override=[dict(row, note=('이 문단의 대사는 이 말투로 · '+(row.get('note') or ''))[:40])]
+                try:
+                    new_text,*_=self._translate_with_engines(engines, work, ctx)
+                except ProviderError:
+                    continue
+                finally:
+                    self._speech_override=None
+                if self._chunk_exclusions:
+                    continue
+                new=(parse_tagged_translation(new_text).get(pid_) or '').strip()
+                old=out.get(pid_,'')
+                if (not new or not re.search(r'[가-힣]',new) or not keeps_level(new,row['speaker'],row['family'])
+                        or not (0.6*len(old.strip()) <= len(new) <= 1.6*len(old.strip())+20)):
+                    continue
+                indent=re.match(r'[ \t\u3000]*', old).group(0)
+                out[pid_]=new if (not indent or new.startswith(indent)) else indent+new
+                fixed+=1
+        finally:
+            self._speech_override=None
+            self._chunk_exclusions,self._pending_traces,self._para_text=saved
+            for n,v in down_before.items():
+                if n in self._down: self._down[n]=v
+            for n,v in bench_before.items():
+                if n in self._benched: self._benched[n]=v
+        self.issue.emit(f'{self._chunk_label} · 말투 확인 · {fixed}문단 고침 ✓'+(f' · {len(found)-fixed}문단은 이전 번역 유지' if len(found)>fixed else ''))
+        if not fixed:
+            return text
+        return '\n\n'.join(f'<P{p.pid:06d}>\n{out[p.pid]}' for p in chunk.paragraphs if p.pid in out)
 
     def _structure_fix(self, chunk, text: str, engines, prev: str, force=None, force_why: str = '') -> str:
         """v2.7.53: after a chunk is finished (whole, in parts, or only its untranslated
@@ -2005,6 +2080,7 @@ class TranslationWorker(QThread):
                         self.issue.emit(f'청크 {i+1}/{total} · 이전 번역은 그대로 쓰고 아직 번역되지 않은 {len(work.paragraphs)}문단만 요청')
                     chunk_exclusions_now=(list(self._chunk_exclusions), getattr(self,'_extra_kept',set()))
                     text=self._structure_fix(c, text, engines, prev)
+                    text=self._speech_fix(c, text, engines, prev)
                     self._chunk_exclusions, self._extra_kept = chunk_exclusions_now
                 except TranslationCancelled:
                     if partial_base is None:

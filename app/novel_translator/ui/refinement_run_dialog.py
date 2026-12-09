@@ -817,13 +817,13 @@ class RefinementRunDialog(QDialog):
         left=int(est.get('requests_left') or 0)
         if left < LONG_RUN_REQUESTS:
             return True
-        lo,hi=left*20,left*60
+        lo,hi=left*10,left*20      # v2.7.6.1: a local 26B model answers a request in about 10~15 s
         def hours(sec): return f'{sec/3600:,.0f}시간' if sec>=3600*2 else f'{sec/60:,.0f}분'
         resumed=(f'\n이전 실행에서 다듬은 {est["done"]:,}문단은 건너뛰고 이어서 합니다.' if est.get('done') else '')
         box=QMessageBox(QMessageBox.Question,'오래 걸리는 재정비',
             f'{self.source.name}\n'
             f'{est["paragraphs"]:,}문단 · 로컬 LLM 윤문 요청 약 {left:,}회{resumed}\n\n'
-            f'요청 1회에 20초~1분이 걸린다면 약 {hours(lo)}~{hours(hi)}가 걸립니다.\n'
+            f'요청 1회에 10초면 약 {hours(lo)}, 20초면 약 {hours(hi)}가 걸립니다.\n'
             f'실제 시간은 PC와 모델({model})에 따라 크게 달라지며, 시작하면 경과 시간과 남은 예상 시간을 보여 줍니다.\n'
             '중간에 [안전 중지]해도 다듬은 문단은 저장되고, 다시 시작하면 이어서 합니다.\n\n'
             '시작할까요?', QMessageBox.Yes|QMessageBox.No, self)
@@ -888,7 +888,12 @@ class RefinementRunDialog(QDialog):
         parts.append(f'경과 {self._clock(elapsed)}')
         _,left=self._pace()
         if left is not None:
-            parts.append(f'남은 예상 약 {self._clock(left)}')
+            st=self._stats or {}
+            total_w=float(st.get('work_total') or 0); done_w=float(st.get('work_done') or 0)
+            if total_w>0 and done_w<total_w*0.05:   # early: a range that narrows as the run goes on
+                parts.append(f'남은 예상 약 {self._clock(left*0.85)}~{self._clock(left*1.2)}')
+            else:
+                parts.append(f'남은 예상 약 {self._clock(left)}')
         return ' · '.join(parts)
 
     def _log_line(self, line):
@@ -913,7 +918,10 @@ class RefinementRunDialog(QDialog):
             work_done=float(st.get('work_done') or 0)-self._base[2]
             did=int(st.get('run_done') or 0)-self._base[3]
             left=max(0.0, work_total-float(st.get('work_done') or 0))
-            if did<1 or ran<15 or work_done<work_total*0.02 or left<=0:
+            # v2.7.6.1: shown after 0.5% of a large book and 10 minutes (2% of 113,000
+            # paragraphs took over 20 minutes); a short book still waits for 2%.
+            early=work_done>=work_total*0.005 and ran>=600
+            if did<1 or ran<15 or left<=0 or not (early or work_done>=work_total*0.02):
                 return None, None
             return did/ran*60, ran/work_done*left
         d0=self._base[1]; did=done-d0           # a worker without work counts (older runs)
