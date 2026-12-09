@@ -948,8 +948,8 @@ class TranslationWorker(QThread):
         more for paragraphs in the wrong place (a chunk whose paragraph fix kept an old line,
         one saved by an earlier build, or one still odd after a whole redo). Those paragraphs
         - every paragraph of a chunk that was already translated again whole - are translated
-        one by one, each alone. A chunk is done this way once for its text (a mark with the
-        digest of the result) and never more than twice in all with the whole redo, so the
+        one by one, each alone. A chunk is done this way only once ever (a 'p:' mark with the
+        digest of the result; v2.7.6: also when older builds used up both whole redos), so the
         check cannot go round in a loop; a clean book costs no request (only the check)."""
         if not translations:
             return
@@ -962,7 +962,10 @@ class TranslationWorker(QThread):
         skip = set()
         for i, t in done.items():
             marks = digests.get(i, ())
-            if len(marks) >= 2 or f'p:{self._shift_digest(t)}' in marks:
+            # v2.7.6: the one paragraph-by-paragraph pass is what is counted here. A chunk whose
+            # two whole redos were used up by an older build still gets it once; after it the
+            # chunk is never asked again.
+            if any(str(m).startswith('p:') for m in marks):
                 skip.add(i)
         self.api_state.emit('최종 점검 중 · 저장된 청크의 문단 자리 확인')
         try:
@@ -979,7 +982,7 @@ class TranslationWorker(QThread):
             if self._stop:
                 raise TranslationCancelled()
             c = by_index[i]; old = done[i]
-            whole_redone = self._shift_digest(old) in digests.get(i, ())
+            whole_redone = any(not str(m).startswith('p:') for m in digests.get(i, ()))
             try:
                 targets, why = structure_targets(c.source_text, old, lang, self.terms, set(skipped_paragraph_ids(old)))
             except Exception:

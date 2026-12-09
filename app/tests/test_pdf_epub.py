@@ -425,6 +425,8 @@ def test_reading_pdf_reads_back_as_the_same_paragraphs(qt_app, tmp_path):
     assert extract_pdf_text(tmp_path / 'k.pdf').text.strip().split('\n\n') == paras
 
 
+@pytest.mark.skipif(__import__('sys').platform != 'win32',
+                    reason='Windows 글꼴로 그린 PDF가 있어야 하는 시험 (리눅스 글꼴 환경에서는 건너뜀, v2.7.6)')
 def test_a_line_drawn_in_several_fonts_stays_one_line(qt_app, tmp_path):
     """Font fallback (a Latin font asked to draw Chinese) splits a line into pieces."""
     if not _cjk_family():
