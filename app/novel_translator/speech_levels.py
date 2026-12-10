@@ -862,7 +862,8 @@ def render_instruction(rows, genders: dict | None = None, mode: str = 'fixed') -
     # 문맥대로 rows (v2.7.7.0): only their 호칭 are sent, as in 모델에 맡김; without one, nothing.
     open_rows = [r for r in rows if r['level'] == CONTEXT_LEVEL]
     if open_rows and mode != 'model':
-        rows = [r for r in rows if r['level'] != CONTEXT_LEVEL or r.get('address')]
+        # v2.7.7.1: an open row with a note ("해요체 → 반말") is sent too: the model needs the change.
+        rows = [r for r in rows if r['level'] != CONTEXT_LEVEL or r.get('address') or r.get('note')]
     if mode == 'model':
         # 모델에 맡김: the speech level is the model's call scene by scene; the 호칭 stay fixed.
         rows = [r for r in rows if r.get('address')]
@@ -873,6 +874,7 @@ def render_instruction(rows, genders: dict | None = None, mode: str = 'fixed') -
     body = '\n'.join(f"- {r['speaker']} → {r['listener']}: " + ('' if _bare(r) else r['level'])
                      + ((f"호칭 '{r['address']}'" if _bare(r) else f", 호칭 '{r['address']}'") if r.get('address') else '')
                      + (f" ({r['note']})" if r['note'] else '') for r in rows)
+    body = body.replace(':  (', ': (')     # an open row with a note and no 호칭
     if any(r.get('address') for r in rows):
         body += ('\n(호칭 = what this speaker calls this listener in Korean. Whenever the speaker addresses or refers to the '
                  'listener with a kinship or address word (姐/哥/弟/妹, 师兄/师姐, お姉さん, sis …), write exactly this 호칭, '
@@ -969,10 +971,12 @@ def settle_votes(results) -> tuple[list[dict], int, list[tuple[str, str, list[st
             continue
         fams = [_LEVEL_FAMILY[lv] for lv in levels]
         top = max(dict.fromkeys(fams), key=fams.count)
-        if fams.count(top) * 2 > len(fams):
+        if fams.count(top) == len(fams):     # v2.7.7.1: every sample agrees, or it stays open
             inside = [lv for lv in levels if _LEVEL_FAMILY[lv] == top]
             r['level'] = max(dict.fromkeys(inside), key=inside.count)
         else:
+            order = [lv for i, lv in enumerate(levels) if i == 0 or _LEVEL_FAMILY[lv] != _LEVEL_FAMILY[levels[i - 1]]]
             r['level'] = CONTEXT_LEVEL
+            r['note'] = (' → '.join(order) + (' · ' + r['note'] if r.get('note') else ''))[:40]
             opened.append((r['speaker'], r['listener'], list(dict.fromkeys(levels))))
     return rows, voted, opened

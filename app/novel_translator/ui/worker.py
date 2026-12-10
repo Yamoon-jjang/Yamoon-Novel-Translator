@@ -1056,6 +1056,12 @@ class TranslationWorker(QThread):
             # has more such lines (a model's repeated mistake is not taken for a change in the
             # story any more). 문맥대로 rows and rows whose note writes a change are not checked.
             found=outliers(src, out, rows, strict=True)
+            # v2.7.7.1: a pair whose lines the model kept in its own level twice in a row even
+            # when told the table's level is left alone for the rest of this run: the table
+            # does not fit this part of the story (주지약 ↔ 송청서 polite early on, 반말 in the
+            # table). A model's slip (빙설아 → 송청서) is corrected when asked, so it never stops.
+            held=self.__dict__.setdefault('_speech_held',set())
+            found=[(q,r) for q,r in found if (r['speaker'],r['listener']) not in held]
         except Exception:
             return text
         if not found:
@@ -1065,6 +1071,7 @@ class TranslationWorker(QThread):
         pairs=sorted({f"{r['speaker']}→{r['listener']} {r['level']}" for _,r in found})
         self.issue.emit(f'{self._chunk_label} · 말투 확인 · '+', '.join(pairs)+f' · 다른 말투로 튄 대사 {len(found)}문단만 다시 번역')
         fixed=0
+        tried={}; took={}
         saved=(self._chunk_exclusions,self._pending_traces,self._para_text)
         down_before=dict(self._down); bench_before=dict(self._benched)
         try:
@@ -1076,6 +1083,7 @@ class TranslationWorker(QThread):
                 ctx=self._roll_context(prev, '\n\n'.join(before), getattr(self,'context_chars',3000)) if before else prev
                 work=Chunk(chunk.index,[para],_estimate_tokens(para.text,lang),len(para.text))
                 self._chunk_exclusions=[]; self._pending_traces=[]
+                key=(row['speaker'],row['listener']); tried[key]=tried.get(key,0)+1
                 self._speech_override=[dict(row, note=('이 문단의 대사는 이 말투로 · '+(row.get('note') or ''))[:40])]
                 try:
                     new_text,*_=self._translate_with_engines(engines, work, ctx)
@@ -1092,7 +1100,7 @@ class TranslationWorker(QThread):
                     continue
                 indent=re.match(r'[ \t\u3000]*', old).group(0)
                 out[pid_]=new if (not indent or new.startswith(indent)) else indent+new
-                fixed+=1
+                fixed+=1; took[key]=took.get(key,0)+1
         finally:
             self._speech_override=None
             self._chunk_exclusions,self._pending_traces,self._para_text=saved
@@ -1101,6 +1109,17 @@ class TranslationWorker(QThread):
             for n,v in bench_before.items():
                 if n in self._benched: self._benched[n]=v
         self.issue.emit(f'{self._chunk_label} · 말투 확인 · {fixed}문단 고침 ✓'+(f' · {len(found)-fixed}문단은 이전 번역 유지' if len(found)>fixed else ''))
+        try:
+            refused=self.__dict__.setdefault('_speech_refused',{})
+            held=self.__dict__.setdefault('_speech_held',set())
+            for key in tried:
+                refused[key]=0 if took.get(key) else refused.get(key,0)+1
+                if refused[key]>=2 and key not in held:
+                    held.add(key)
+                    self.issue.emit(f'{self._chunk_label} · 말투 확인 · {key[0]}→{key[1]} · 말투를 알려 줘도 두 번 이어서 장면 말투를 지킴 '
+                                    '· 말투표가 이 대목과 맞지 않는 것으로 보고 이번 번역에서는 다시 번역하지 않음')
+        except Exception:
+            pass
         if not fixed:
             return text
         return '\n\n'.join(f'<P{p.pid:06d}>\n{out[p.pid]}' for p in chunk.paragraphs if p.pid in out)
