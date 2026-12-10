@@ -339,6 +339,7 @@ def test_start_over_defaults_to_no(qt_app, sandbox, monkeypatch):
         monkeypatch.setattr(ui.QMessageBox, 'question', lambda *a: asked.append(a) or ui.QMessageBox.No)
         started = []
         monkeypatch.setattr(w, 'start_translation', lambda force=False: started.append(force))
+        monkeypatch.setattr(w, '_restart_has_record', lambda: True)   # v2.7.6.2: asked only with a record
         w._restart_translation()
         assert asked and asked[0][1] == '처음부터 다시 번역' and asked[0][-1] == ui.QMessageBox.No
         assert not started
