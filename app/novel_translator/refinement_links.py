@@ -50,7 +50,7 @@ def _load(root: Path | None) -> list[dict]:
 
 
 def record_translation(result_path, text: str, speech_rows, terms: dict | None,
-                       source_name: str = '', root: Path | None = None) -> bool:
+                       source_name: str = '', root: Path | None = None, source_sha: str = '') -> bool:
     """Remember what this result was translated with. Never raises: refinement simply
     falls back to its own sample analysis when nothing was recorded."""
     try:
@@ -66,6 +66,8 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
         entry = {'path': _path_key(result_path), 'sha256': text_digest(text),
                  'source': str(source_name or '')[:200], 'speech': rows,
                  'names': names[:MAX_TERMS], 'saved': int(time.time())}
+        if source_sha:
+            entry['source_sha'] = str(source_sha)   # v2.7.7.0: finds the book's translation time
         links = [r for r in _load(root) if r.get('path') != entry['path'] and r.get('sha256') != entry['sha256']]
         links.insert(0, entry)
         save_json(_store(root), {'schema': 1, 'links': links[:MAX_LINKS]})

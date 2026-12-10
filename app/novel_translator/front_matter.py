@@ -11,8 +11,11 @@ changed, the translation instructions are not changed, and the line is never tak
 an untranslated paragraph (the stored translation has no Chinese characters in it); the
 refinement (재정비) keeps such a line exactly as it is.
 
-Chapter headings, the table of contents and everything after the first chapter heading
-stay Korean only, as before.
+v2.7.7.0: chapter headings show their original too, all through the book:
+
+    第一章 归来          ->  제1장 귀환(第一章 归来)
+
+The table of contents lines that are not headings and every other line stay Korean only.
 """
 from __future__ import annotations
 import re
@@ -81,11 +84,18 @@ def front_labels(paragraphs) -> dict[int, str]:
             or (heading_at is not None and heading_at <= 15)
         if marked:
             out[first.pid] = 'title'
+    # v2.7.7.0: every chapter heading of the book (第一章 归来, Chapter 3, プロローグ).
+    for p in items:
+        if p.pid not in out and is_heading(p.text):
+            out[p.pid] = 'heading'
     return out
 
 
 def _plain(text: str) -> str:
-    return re.sub(r'\s+', ' ', (text or '').strip())
+    # Invisible marks are already put back into the Korean (hidden_marks): the original shown
+    # after it must not carry them a second time (v2.7.7.0).
+    from .hidden_marks import strip as strip_marks
+    return re.sub(r'\s+', ' ', strip_marks(text or '').strip())
 
 
 def apply(label: str, source: str, korean: str) -> str:
@@ -104,6 +114,12 @@ def apply(label: str, source: str, korean: str) -> str:
             # mess, so the original goes in square brackets (v2.7.53).
             return f'{ko} [{inner}]'
         return f'{ko}({inner})'
+    if label == 'heading':
+        if src in ko or ko == src or not re.search(r'[가-힣]', ko) or len(ko) > 80 or '\n' in ko:
+            return korean            # a bare number (12), already shown, untranslated or not a heading
+        if re.search(r'[()（）\[\]]', src + ko):
+            return korean            # brackets of its own: left as it was, never a mess of brackets
+        return f'{ko}({src})'
     if label == 'author':
         name = author_name(src)
         if not name:
@@ -121,7 +137,14 @@ _MARKED_AUTHOR = re.compile(r'^\s*[가-힣 ]{1,6}\s*:\s*(?P<o>\S.{0,60})$')
 
 
 def is_marked_line(text: str, pid: int) -> bool:
-    """A title / author line written by apply() near the top of a result file."""
+    """A title / author line written by apply() near the top of a result file, or a chapter
+    heading anywhere in it (v2.7.7.0)."""
+    t0 = (text or '').strip()
+    if len(t0) <= 140:
+        m = _MARKED_TITLE.match(t0)
+        orig = m.group('o') if m else None
+        if orig and is_heading(orig) and _LETTER.search(orig) and not re.search(r'[가-힣]', orig):
+            return True
     if pid > SCAN_MAX + 5:
         return False
     t = (text or '').strip()

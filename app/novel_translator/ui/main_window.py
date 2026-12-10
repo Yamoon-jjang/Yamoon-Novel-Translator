@@ -108,6 +108,27 @@ def _call_until_cancelled(provider, request, secret, cancelled):
     return box['resp']
 
 
+def analysis_step(stage: str) -> str:
+    """v2.7.7.0: the step an analysis is on, for the line beside the moving bar
+    ("② 말투표 만드는 중 2/3묶음"): which part of the work, not only that something runs."""
+    head=str(stage or '').split(' · ')[0].strip()
+    if not head:
+        return ''
+    num=head[:1] if head[:1] in '①②③' else ''
+    body=head[1:].strip() if num else head
+    part=re.search(r'(\d+/\d+)', body)
+    part=f' {part.group(1)}묶음' if part and '묶음' in body else (f' {part.group(1)}' if part else '')
+    if '작품 개요' in body:
+        name='작품 개요 만드는 중'
+    elif '빠진 인물' in body:
+        name='빠진 인물 말투 보강 중'+(' (다시)' if '다시' in body else '')
+    elif '대사' in body or '분석' in body or '말투' in body:
+        name='말투표 만드는 중'
+    else:
+        return ''
+    return (num+' ' if num else '')+name+part
+
+
 def _ask_analysis(thread, kind: str, what: str, system: str, user: str, local, parse, max_output: int, counter: dict):
     """One analysis question to the engines in order (작품 개요, v2.7.4); the first usable
     answer wins. Returns the parsed answer, a falsy value when no engine gave one, or None
@@ -202,7 +223,7 @@ class SpeechExtractThread(QThread):
 
     def run(self):
         from ..providers.base import TranslationRequest
-        from ..speech_levels import MAX_ROWS, add_genders, vote_rows
+        from ..speech_levels import MAX_ROWS, add_genders, settle_votes
         errors=[]; used=set(); requests=0
         genders={}
         if self.overview:
@@ -275,7 +296,8 @@ class SpeechExtractThread(QThread):
             if result: results.append(result)
             else: failed_main+=1
         if results:
-            rows,voted=vote_rows(results)
+            # v2.7.7.0: a pair the samples did not agree on is left open (문맥대로), not forced.
+            rows,voted,opened=settle_votes(results)
             # 호칭 as the speaker's gender says it, in the table the user sees too (v2.7.4).
             from ..speech_levels import apply_genders
             rows=apply_genders(rows,genders)[:MAX_ROWS]
@@ -284,7 +306,7 @@ class SpeechExtractThread(QThread):
                 self.done.emit(False,'사용자 취소'); return
             self.done.emit(True,{'rows':rows, 'parts':len(self.prompts),'failed':failed_main,
                                  'errors':errors,'used':sorted(used),
-                                 'requests':requests,'conflicts':0,'voted':voted,'filled':filled})
+                                 'requests':requests,'conflicts':0,'voted':voted,'filled':filled,'opened':opened})
             return
 
         # A failed/empty full sample alone is not sufficient evidence; split only now.
@@ -312,8 +334,9 @@ class SpeechExtractThread(QThread):
                     # Only conflicting speech levels are uncertain.
                     if grouped[key]['level'] != row['level']:
                         conflicts.add(key)
-        from ..speech_levels import apply_genders
-        rows=apply_genders([row for key,row in grouped.items() if key not in conflicts][:MAX_ROWS],genders)
+        from ..speech_levels import apply_genders, CONTEXT_LEVEL
+        # v2.7.7.0: a pair whose levels conflicted stays in the table as 문맥대로 (호칭 kept).
+        rows=apply_genders([dict(row,level=CONTEXT_LEVEL) if key in conflicts else row for key,row in grouped.items()][:MAX_ROWS],genders)
         if not rows:
             self.done.emit(False,' · '.join(dict.fromkeys(errors)) or '확실한 인물 관계 없음')
             return
@@ -322,7 +345,8 @@ class SpeechExtractThread(QThread):
             self.done.emit(False,'사용자 취소'); return
         self.done.emit(True,{'rows':rows,'parts':len(self.fallback_prompts),
                              'failed':failed,'errors':errors,'used':sorted(used),
-                             'requests':requests,'conflicts':len(conflicts),'filled':filled})
+                             'requests':requests,'conflicts':len(conflicts),'filled':filled,
+                             'opened':[(k[0],k[1],[]) for k in conflicts]})
 
     def _fill_one(self, item, analyse, genders):
         from ..speech_levels import add_genders
@@ -557,6 +581,28 @@ class WheelGuard(QObject):
             event.ignore(); return True
         return False
 
+
+
+class SortableHeaderGuard(QObject):
+    """v2.7.7.0: on a table header, only the sortable columns take clicks (hand cursor);
+    the others ignore presses, so Qt never moves the sort arrow onto them."""
+    def __init__(self, header, columns, parent=None):
+        super().__init__(parent); self.header=header; self.columns=set(columns)
+    def eventFilter(self, obj, event):
+        try:
+            t=event.type()
+            if t in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+                col=self.header.logicalIndexAt(event.position().toPoint())
+                ok=col in self.columns
+                if t==QEvent.MouseMove:
+                    obj.setCursor(Qt.PointingHandCursor if ok else Qt.ArrowCursor)
+                    return False
+                return not ok
+            if t==QEvent.Leave:
+                obj.unsetCursor()
+        except Exception:
+            pass
+        return False
 
 
 class DbCheckThread(QThread):
@@ -1107,8 +1153,9 @@ class MainWindow(QMainWindow):
         # Short line beside the progress bar; the engine/stage detail goes to the API state.
         label=getattr(self,'_analysis_label','')
         short='말투표 만드는 중' if '말투표' in label else ('인명·용어 추출 중' if '용어' in label else label)
-        if stage[:1] in ('①','②'):
-            short=stage.split(' · ')[0].replace(' 만들기','').replace('작품 개요(요약)','작품 개요')
+        step=analysis_step(stage)
+        if step:
+            short=step
         line=f'{short} · 경과 {took}'
         if getattr(self,'_speech_skip',False):
             line+=' · 건너뛰는 중…'
@@ -2907,7 +2954,7 @@ class MainWindow(QMainWindow):
         return area
 
     def _build_speech_tab(self):
-        from ..speech_levels import LEVELS, LEVEL_HINTS
+        from ..speech_levels import EDITOR_LEVELS, LEVEL_HINTS
         tab=QWidget(); v=QVBoxLayout(tab)
         help=QLabel('인물끼리 서로 어떤 말투(반말·존댓말)와 호칭(누나·언니·형·오빠 등)을 쓰는지 정해 두면, 책 전체에서 같은 두 사람의 말투와 호칭이 흔들리지 않습니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
@@ -2920,10 +2967,14 @@ class MainWindow(QMainWindow):
         # rows are read and written again whole, so 말투 · 호칭 · 메모 move with their row.
         hh.setSectionsClickable(True); hh.setSortIndicatorShown(False)
         hh.sectionClicked.connect(self._sort_speech_rows)
+        # v2.7.7.0: only 화자 · 상대 react (hand cursor); 말투 · 호칭 · 관계·메모 ignore clicks, so no
+        # sort arrow ever moves onto a column that does not sort.
+        self._speech_header_guard=SortableHeaderGuard(hh,(0,1),self); hh.viewport().installEventFilter(self._speech_header_guard)
+        hh.viewport().setMouseTracking(True)
         for col in (0,1):
             self.speech_table.horizontalHeaderItem(col).setToolTip('누르면 이 칸 기준으로 가나다순 정렬 · 한 번 더 누르면 반대 순서')
         self.speech_table.verticalHeader().setVisible(False); self.speech_table.setMinimumHeight(150)
-        self.speech_table.setToolTip('\n'.join(f'{lv}: {LEVEL_HINTS[lv]}' for lv in LEVELS))
+        self.speech_table.setToolTip('\n'.join(f'{lv}: {LEVEL_HINTS[lv]}' for lv in EDITOR_LEVELS))
         v.addWidget(self.speech_table,1)
         row=QHBoxLayout()
         self.speech_add=QPushButton('말투 추가'); self.speech_add.clicked.connect(lambda: self._add_speech_row({}))
@@ -2941,15 +2992,13 @@ class MainWindow(QMainWindow):
         row.addWidget(QLabel('말투 적용'))
         self.speech_mode=NoWheelCombo()
         for m in SPEECH_MODES: self.speech_mode.addItem(SPEECH_MODE_LABELS[m],m)
-        self.speech_mode.setToolTip('번역할 때 말투표의 말투(반말·존댓말)를 얼마나 굳게 지킬지 정합니다. 호칭은 어느 쪽이든 항상 고정합니다.\n'
-                                    '· 고정: 싸울 때나 관계가 바뀌어도 말투표 말투 그대로. 말투가 튄 대사는 장면 전체가 달라도 다시 번역\n'
-                                    '   (다시 번역하는 문단이 늘어 시간이 조금 더 걸릴 수 있음)\n'
-                                    '· 기본(권장): 말투표 말투를 지키고, 튄 대사만 다시 번역. 두 사람의 말투가 여러 대목 이어서 바뀌면\n'
-                                    '   이야기 속 변화(친구→연인 등)로 보고 그 두 사람은 자동 고침을 멈춤\n'
+        self.speech_mode.setToolTip('번역할 때 말투표의 말투(반말·존댓말)를 지킬지 정합니다. 호칭은 어느 쪽이든 항상 고정합니다.\n'
+                                    '· 말투표대로(권장): 말투표 말투를 지키고, 다른 말투로 나온 대사는 다시 번역\n'
+                                    '   (화난 대사·욕설, 관계 메모에 바뀌는 때가 적힌 쌍, 말투가 \'문맥대로\'인 쌍은 그대로)\n'
                                     '· 모델에 맡김: 말투는 장면마다 모델이 판단(말투 다시 번역 없음). 호칭만 말투표대로\n'
                                     '번역 중에 바꿔도 다음 요청부터 적용되고, 처음부터 다시 번역하지 않습니다.')
         try: cur=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
-        except Exception: cur='default'
+        except Exception: cur='fixed'
         self.speech_mode.setCurrentIndex(max(0,self.speech_mode.findData(cur)))
         self.speech_mode.currentIndexChanged.connect(self._speech_mode_changed)
         row.addWidget(self.speech_mode)
@@ -2962,7 +3011,7 @@ class MainWindow(QMainWindow):
 
     def _speech_mode_changed(self, _i=None):
         try:
-            cfg=load_json(CONFIG_DIR/'app.json'); cfg['speech_mode']=str(self.speech_mode.currentData() or 'default'); save_json(CONFIG_DIR/'app.json',cfg)
+            cfg=load_json(CONFIG_DIR/'app.json'); cfg['speech_mode']=str(self.speech_mode.currentData() or 'fixed'); save_json(CONFIG_DIR/'app.json',cfg)
         except Exception:
             pass
 
@@ -2974,14 +3023,14 @@ class MainWindow(QMainWindow):
             pass
 
     def _add_speech_row(self, r: dict):
-        from ..speech_levels import LEVELS, normalize_level
+        from ..speech_levels import EDITOR_LEVELS, normalize_level
         self._filling_speech=True
         try:
             i=self.speech_table.rowCount(); self.speech_table.insertRow(i)
             self.speech_table.setItem(i,0,QTableWidgetItem(str(r.get('speaker',''))))
             self.speech_table.setItem(i,1,QTableWidgetItem(str(r.get('listener',''))))
             from .table_combo import TableComboBox
-            combo=TableComboBox(); combo.addItems(LEVELS)
+            combo=TableComboBox(); combo.addItems(EDITOR_LEVELS)
             lv=normalize_level(r.get('level','')) or '반말'; combo.setCurrentIndex(max(0,combo.findText(lv)))
             combo.currentIndexChanged.connect(lambda _i: (self._save_workspace(), self._update_speech_tab_title()))
             self.speech_table.setCellWidget(i,2,combo)
@@ -3435,7 +3484,7 @@ class MainWindow(QMainWindow):
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
             requests=info.get('requests',0); conflicts=info.get('conflicts',0)
             voted=info.get('voted',0)
-            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 말투 충돌 {conflicts}쌍 제외' if conflicts else '')+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
+            how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍 중 {voted-len(info.get("opened") or [])}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 판정이 갈려 확정 못 한 {len(info.get("opened"))}쌍은 문맥대로(호칭만 고정): '+', '.join(f"{a}→{b}"+(f" {'/'.join(c)}" if c else '') for a,b,c in info.get('opened')[:4])+(' …' if len(info.get('opened'))>4 else '') if info.get('opened') else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
             note=(f'인물 말투표 자동 생성 · {len(rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in rows[:6])+(' …' if len(rows)>6 else '')
                   if rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
         else:
@@ -4431,6 +4480,15 @@ class MainWindow(QMainWindow):
         if self._job_paused_at:
             self._job_paused_total+=time.monotonic()-self._job_paused_at; self._job_paused_at=None
         self._last_job_seconds=self._job_elapsed(); self._job_t0=None; self._clock.stop()
+        # v2.7.7.0: this run's time and the share of the book it moved forward, so the
+        # refinement can say how long the whole book takes (번역 시간 × 70~95 %).
+        try:
+            if self.input_mode=='single' and self.source_text:
+                from ..translate_time import note as note_time
+                share=self._job_fraction()-(self._prog_start if self._prog_start is not None else self._job_fraction())
+                note_time(self._source_sha(), float(self._last_job_seconds or 0)-float(getattr(self,'_job_carry',0.0) or 0.0), share)
+        except Exception:
+            pass
         self.time_label.setText(f'걸린 시간 {self._clock_text(self._last_job_seconds)}')
 
     def _toggle_pause(self):
@@ -5370,9 +5428,12 @@ class MainWindow(QMainWindow):
             from ..refinement_links import record_translation
             from ..textio import read_txt
             text,_=read_txt(Path(path))
+            try: sha=self._source_sha()
+            except Exception: sha=''
             record_translation(path,text,getattr(self.worker,'speech_table',None),
                                getattr(self.worker,'terms',None),
-                               Path(str(self.source_path)).name if self.source_path else '')
+                               Path(str(self.source_path)).name if self.source_path else '',
+                               source_sha=sha)
         except Exception:
             pass
 

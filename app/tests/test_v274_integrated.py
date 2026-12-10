@@ -220,7 +220,7 @@ def test_title_and_author_lines_show_the_original():
     from novel_translator.front_matter import front_labels, apply, is_marked_line
     ps = [P(1, '《陆沉星传》'), P(2, '作者：陆沉'), P(3, '内容简介：这是一个故事。'), P(4, '第一章 开始'), P(5, '第二天，他走了。')]
     labels = front_labels(ps)
-    assert labels == {1: 'title', 2: 'author'}
+    assert labels == {1: 'title', 2: 'author', 4: 'heading'}   # v2.7.7.0: chapter headings too
     assert apply('title', '《陆沉星传》', '육침성전') == '육침성전(陆沉星传)'
     assert apply('author', '作者：陆沉', '작가: 육침') == '작가: 陆沉'
     assert apply('author', 'By Stephen King', '스티븐 킹 지음') == '작가: Stephen King'
@@ -231,8 +231,8 @@ def test_title_and_author_lines_show_the_original():
 def test_no_title_is_invented():
     from novel_translator.front_matter import front_labels, is_heading
     assert front_labels([P(1, '三年后'), P(2, '他回来了。' * 40)]) == {}              # a story's first line
-    assert front_labels([P(1, '第101章 再会'), P(2, '正文。')]) == {}                  # a later file of the book
-    assert front_labels([P(1, '他推开门，走了进去。'), P(2, '第一章')]) == {}          # a sentence
+    assert front_labels([P(1, '第101章 再会'), P(2, '正文。')]) == {1: 'heading'}      # a later file: its heading only (v2.7.7.0)
+    assert front_labels([P(1, '他推开门，走了进去。'), P(2, '第一章')]) == {2: 'heading'}  # a sentence is no title
     assert not is_heading('Part of me wanted to run.') and not is_heading('第二天早上') and is_heading('Chapter 12')
 
 

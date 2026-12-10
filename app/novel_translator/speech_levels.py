@@ -15,18 +15,22 @@ import re
 
 SPEECH_KEY = '__speech_table__'
 SPEECH_MODE_KEY = '__speech_mode__'
-# v2.7.6.2: how firmly the table's speech levels are kept (인물 말투 tab).
-#   fixed   — the table's level in every scene; lines that stray are always translated again
-#   default — the table's level; a pair whose level keeps changing over several passages is
-#             taken as a real change in the story and no longer corrected
-#   model   — the model judges the level from each scene; only the 호칭 are kept
-SPEECH_MODES = ('fixed', 'default', 'model')
-SPEECH_MODE_LABELS = {'fixed': '고정', 'default': '기본(권장)', 'model': '모델에 맡김'}
+# How firmly the table's speech levels are kept (인물 말투 tab).
+#   fixed — 말투표대로: the table's level in every scene; lines that stray are translated again
+#           (heated lines and rows whose note writes a change are left alone)
+#   model — the model judges the level from each scene; only the 호칭 are kept
+# v2.7.7.0: the v2.7.6.2 'default' mode (a pair whose level kept changing over a few passages
+# stopped being corrected) is gone: a model's mistake repeated a few times looked exactly like
+# a change in the story and then spread. A saved 'default' reads as 'fixed'.
+SPEECH_MODES = ('fixed', 'model')
+SPEECH_MODE_LABELS = {'fixed': '말투표대로(권장)', 'model': '모델에 맡김'}
 
 
 def speech_mode(value) -> str:
     value = str(value or '').strip()
-    return value if value in SPEECH_MODES else 'default'
+    return value if value in SPEECH_MODES else 'fixed'
+
+
 MAX_ROWS = 30
 SAMPLE_CHARS = 6000
 ROSTER_MAX = 60          # characters shown to the model
@@ -34,6 +38,11 @@ ANSWER_TOKENS = 3072     # a 30-row table is ~1k tokens; more is a model ramblin
 
 # Korean speech levels offered in the table (the order shown in the editor).
 LEVELS = ['반말', '해요체', '합쇼체', '하오체', '하게체', '해라체']
+# v2.7.7.0: a pair whose level the samples did not agree on (or the user leaves open) is not
+# forced: the model writes its level from the scene, the 호칭 still stay fixed. Offered in the
+# editor only; the analysis prompts still ask for one of LEVELS.
+CONTEXT_LEVEL = '문맥대로'
+EDITOR_LEVELS = LEVELS + [CONTEXT_LEVEL]
 LEVEL_HINTS = {
     '반말': '친구·연인·가족(손아랫사람에게)·아랫사람에게 쓰는 편한 말 (해, 했어, 가자)',
     '해요체': '부드러운 존댓말 (해요, 했어요)',
@@ -41,6 +50,7 @@ LEVEL_HINTS = {
     '하오체': '예스러운 대등·약한 존대 (하오, 하시오) — 무협·사극의 동년배·낯선 이',
     '하게체': '예스러운 하대 (하게, 하네) — 스승이 장성한 제자에게, 어른이 아랫사람에게',
     '해라체': '권위 있는 하대 (해라, 한다) — 윗사람이 아랫사람에게 명령·훈계',
+    CONTEXT_LEVEL: '정하지 않음 — 장면마다 문맥대로(검출이 엇갈린 쌍). 호칭은 그대로 지킴',
 }
 _ALIASES = {
     '반말': '반말', '해체': '반말', '반말체': '반말', '평어': '반말', 'banmal': '반말', 'informal': '반말', 'casual': '반말',
@@ -94,6 +104,8 @@ def normalize_level(raw: str) -> str:
     s = re.sub(r'[\s()（）\[\]·.,:;]+', '', str(raw or '')).lower()
     if not s:
         return ''
+    if s.startswith('문맥'):
+        return CONTEXT_LEVEL
     for keys in (_KO_ALIASES, _CJK_ALIASES):   # a Korean level name decides first
         for key in keys:
             if key in s:
@@ -844,16 +856,22 @@ def merge_rows(kept, new) -> tuple[list[dict], int]:
     return merged, sum(1 for r in merged if (r['speaker'], r['listener']) not in have)
 
 
-def render_instruction(rows, genders: dict | None = None, mode: str = 'default') -> str:
+def render_instruction(rows, genders: dict | None = None, mode: str = 'fixed') -> str:
     mode = speech_mode(mode)
     rows = apply_genders(clean_rows(rows), genders)
+    # 문맥대로 rows (v2.7.7.0): only their 호칭 are sent, as in 모델에 맡김; without one, nothing.
+    open_rows = [r for r in rows if r['level'] == CONTEXT_LEVEL]
+    if open_rows and mode != 'model':
+        rows = [r for r in rows if r['level'] != CONTEXT_LEVEL or r.get('address')]
     if mode == 'model':
         # 모델에 맡김: the speech level is the model's call scene by scene; the 호칭 stay fixed.
         rows = [r for r in rows if r.get('address')]
     if not rows:
         return ''
-    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: " + ('' if mode == 'model' else r['level'])
-                     + ((f"호칭 '{r['address']}'" if mode == 'model' else f", 호칭 '{r['address']}'") if r.get('address') else '')
+    def _bare(r):
+        return mode == 'model' or r['level'] == CONTEXT_LEVEL
+    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: " + ('' if _bare(r) else r['level'])
+                     + ((f"호칭 '{r['address']}'" if _bare(r) else f", 호칭 '{r['address']}'") if r.get('address') else '')
                      + (f" ({r['note']})" if r['note'] else '') for r in rows)
     if any(r.get('address') for r in rows):
         body += ('\n(호칭 = what this speaker calls this listener in Korean. Whenever the speaker addresses or refers to the '
@@ -883,8 +901,12 @@ def render_instruction(rows, genders: dict | None = None, mode: str = 'default')
         return ('CHARACTER FORMS OF ADDRESS (confirmed for this book; the Korean speech level of each line — 반말 or 존댓말 — '
                 'is yours to judge from the characters\' relationship and the scene, and may change as the story does; '
                 'the 호칭 below stay exactly as written):\n' + body)
-    firm = (' Keep it even in quarrels, in excitement and as the relationship develops; only the fixed rules come first.'
-            if mode == 'fixed' else '')
+    # v2.7.7.0: the request text is the one the earlier 기본 mode sent (no "even in quarrels"):
+    # a heated line keeps the level the scene gives it, and the checker leaves such lines alone.
+    firm = ''
+    if any(_bare(r) for r in rows):
+        body += ('\n(A line with no speech level after the colon: that pair\'s level is yours to judge from the scene; '
+                 'only its 호칭 is fixed.)')
     return ('CHARACTER SPEECH LEVELS (confirmed for this book; in dialogue, when the speaker and the listener are one of these '
             'pairs, use exactly this Korean speech level and keep it the same throughout the book; narration is not affected; '
             'when the speaker or the listener is unclear, infer them from context first; these override the reader\'s style '
@@ -921,3 +943,36 @@ def vote_rows(results) -> tuple[list[dict], int]:
                     'address': (common(addresses.get((key, best), []))
                                 or common([a for lv in seen for a in addresses.get((key, lv), [])]))})
     return out, voted
+
+
+_LEVEL_FAMILY = {'반말': 'low', '해라체': 'low', '하오체': 'hao', '하게체': 'hao', '해요체': 'polite', '합쇼체': 'polite'}
+
+
+def settle_votes(results) -> tuple[list[dict], int, list[tuple[str, str, list[str]]]]:
+    """v2.7.7.0: vote_rows, then a pair the samples did not agree on is left open (문맥대로)
+    instead of being forced. Agreement is counted by family (반말·해라체 / 하오체·하게체 /
+    해요체·합쇼체): a family chosen by more than half of the samples that saw the pair keeps
+    its level (the most chosen inside that family); otherwise the pair is 문맥대로, its note
+    and 호칭 kept. A pair only one sample saw stays as it is. No model call of its own.
+    Returns (rows, pairs that disagreed, [(speaker, listener, levels seen)] left open)."""
+    rows, voted = vote_rows(results)
+    seen: dict = {}
+    for res in results or []:
+        for r in res or []:
+            key = (r.get('speaker'), r.get('listener'))
+            if key[0] and key[1]:
+                seen.setdefault(key, []).append(r.get('level'))
+    opened = []
+    for r in rows:
+        levels = [lv for lv in seen.get((r['speaker'], r['listener']), []) if lv in _LEVEL_FAMILY]
+        if len(set(levels)) < 2:
+            continue
+        fams = [_LEVEL_FAMILY[lv] for lv in levels]
+        top = max(dict.fromkeys(fams), key=fams.count)
+        if fams.count(top) * 2 > len(fams):
+            inside = [lv for lv in levels if _LEVEL_FAMILY[lv] == top]
+            r['level'] = max(dict.fromkeys(inside), key=inside.count)
+        else:
+            r['level'] = CONTEXT_LEVEL
+            opened.append((r['speaker'], r['listener'], list(dict.fromkeys(levels))))
+    return rows, voted, opened

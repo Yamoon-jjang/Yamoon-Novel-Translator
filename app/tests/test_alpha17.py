@@ -1296,7 +1296,8 @@ def test_speech_fallback_only_after_failed_whole_and_excludes_conflicting_levels
     assert calls==['ALL','P1','P2','P3']
     assert result[0][0]
     assert result[0][1]['conflicts']==1
-    assert [(x['speaker'],x['listener']) for x in result[0][1]['rows']]==[('쑤칭','린위')]
+    # v2.7.7.0: the conflicting pair stays as 문맥대로 (its level is the model's call, 호칭 kept)
+    assert [(x['speaker'],x['listener'],x['level']) for x in result[0][1]['rows']]==[('린위','쑤칭','문맥대로'),('쑤칭','린위','반말')]
 
 
 def test_refinement_launch_and_main_menu_hand_cursors(qt_app,sandbox,monkeypatch):

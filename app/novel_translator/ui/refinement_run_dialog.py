@@ -802,6 +802,18 @@ class RefinementRunDialog(QDialog):
             self._log_line(f'기존 결과 보관 · {old.name} → {new.name}')
         return True
 
+    def _book_translate_seconds(self):
+        """The whole book's translation time when this TXT is a result of this program (v2.7.7.0)."""
+        try:
+            from ..refinement_links import find_reference
+            from ..translate_time import whole_book_seconds
+            from ..textio import read_txt
+            text,_=read_txt(Path(self.source),'ko')
+            ref=find_reference(self.source,text) or {}
+            return whole_book_seconds(ref.get('source_sha','')) if ref.get('source_sha') else None
+        except Exception:
+            return None
+
     def _confirm_long_run(self, model, fresh: bool = False) -> bool:
         """Before a long run (LONG_RUN_REQUESTS editing requests or more): how much it asks of
         the local LLM, so a book of days is never started by surprise. Shorter runs start at once."""
@@ -820,10 +832,19 @@ class RefinementRunDialog(QDialog):
         lo,hi=left*10,left*20      # v2.7.6.1: a local 26B model answers a request in about 10~15 s
         def hours(sec): return f'{sec/3600:,.0f}시간' if sec>=3600*2 else f'{sec/60:,.0f}분'
         resumed=(f'\n이전 실행에서 다듬은 {est["done"]:,}문단은 건너뛰고 이어서 합니다.' if est.get('done') else '')
+        # v2.7.7.0: a book this program translated: the refinement takes about 70~95 % of the
+        # book's translation time (the requests-based guess frightened with tens of hours).
+        book=self._book_translate_seconds()
+        if book:
+            rest=left/max(1,int(est.get('requests') or left))
+            lo,hi=book*0.70*rest,book*0.95*rest
+            how=(f'이 책 번역에 약 {hours(book)} 걸렸으므로, 재정비는 약 {hours(lo)}~{hours(hi)}(번역 시간의 70~95%)가 걸립니다.\n')
+        else:
+            how=f'요청 1회에 10초면 약 {hours(lo)}, 20초면 약 {hours(hi)}가 걸립니다.\n'
         box=QMessageBox(QMessageBox.Question,'오래 걸리는 재정비',
             f'{self.source.name}\n'
             f'{est["paragraphs"]:,}문단 · 로컬 LLM 윤문 요청 약 {left:,}회{resumed}\n\n'
-            f'요청 1회에 10초면 약 {hours(lo)}, 20초면 약 {hours(hi)}가 걸립니다.\n'
+            +how+
             f'실제 시간은 PC와 모델({model})에 따라 크게 달라지며, 시작하면 경과 시간과 남은 예상 시간을 보여 줍니다.\n'
             '중간에 [안전 중지]해도 다듬은 문단은 저장되고, 다시 시작하면 이어서 합니다.\n\n'
             '시작할까요?', QMessageBox.Yes|QMessageBox.No, self)
