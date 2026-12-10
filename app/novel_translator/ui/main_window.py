@@ -365,7 +365,10 @@ class SpeechExtractThread(QThread):
         """v2.7.6: main characters the table left out (named often in the book, in no row) are
         asked about once more with dialogue around them only. Rows already in the table stay as
         they are; only pairs it does not have are added. Any failure here keeps the table as it
-        was. (None, 0) when the user cancelled."""
+        was. (None, 0) when the user cancelled.
+        v2.7.8.0: switched off - the extra requests made the table slow to build and the
+        translation no steadier; a character it misses can be added with [말투 추가]."""
+        return rows,0
         if not self.fill:
             return rows,0
         from ..speech_levels import merge_rows, add_genders, apply_genders
@@ -565,6 +568,12 @@ class FitComboBox(QComboBox):
         s=super().sizeHint(); s.setWidth(max(s.width(),self._fit_width())); return s
     def minimumSizeHint(self):
         s=super().minimumSizeHint(); s.setWidth(max(s.width(),self._fit_width())); return s
+
+class FitNoWheelCombo(FitComboBox):
+    """Wide enough for its longest item and never changed by the mouse wheel (v2.7.8.0)."""
+    def wheelEvent(self, event):
+        event.ignore()
+
 
 class NoChainTextEdit(QPlainTextEdit):
     """A text box inside a scrolling tab: the mouse wheel scrolls only the box, never the
@@ -1043,7 +1052,7 @@ class MainWindow(QMainWindow):
         self.auto_refine.toggled.connect(self._auto_refine_toggled)
         api_row=QHBoxLayout(); api_row.setSpacing(10); api_row.addWidget(self.api_runtime_label,1); api_row.addWidget(self.auto_refine)
         layout.addLayout(api_row)
-        bottom=QHBoxLayout(); self.progress=QProgressBar(); self.progress.setValue(0); self.status=ElidedLabel('대기 중'); self.status.setMinimumWidth(220)
+        bottom=QHBoxLayout(); self.progress=QProgressBar(); self.progress.setValue(0); self.status=ElidedLabel('대기 중'); self.status.setMinimumWidth(320)
         self.open_result=QPushButton('결과 폴더 열기'); self.open_result.setEnabled(False); self.open_result.clicked.connect(self._open_result_folder)
         self.cleanreader_btn=QPushButton('클린리더로 열기'); self.cleanreader_btn.setEnabled(False); self.cleanreader_btn.clicked.connect(self._open_in_cleanreader)
         self.cleanreader_btn.setToolTip('번역 결과를 야문 클린리더(문단 정리기)로 엽니다. 폴더 번역이면 결과 파일 전체를 일괄 변환 창으로 엽니다.\n'
@@ -1057,13 +1066,13 @@ class MainWindow(QMainWindow):
         self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(40); self.pause_btn.setEnabled(False); self._user_paused=False
         self.pause_btn.setToolTip('진행 중이던 요청 하나를 마무리한 뒤 멈춥니다. [다시 진행]을 누르면 그 자리에서 이어서 번역합니다. (폴더 작업이면 다음 파일도 멈춘 상태로 기다립니다)')
         self.pause_btn.clicked.connect(self._toggle_pause)
-        self.time_label=QLabel(''); self.time_label.setStyleSheet('color:#475569;'); self.time_label.setMinimumWidth(150)
+        self.time_label=QLabel(''); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
         self.time_label.setToolTip('번역에 걸린 시간 (사용자 일시정지 시간 제외)')
         self._job_t0=None; self._job_paused_total=0.0; self._job_paused_at=None; self._last_job_seconds=None; self._prog=(0,0); self._prog_start=None
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
         from .busy_bar import BusyBar
         self.busy_bar=BusyBar(); self.busy_bar.hide()   # analysis steps: a calm moving bar, not a stuck 0 % (v2.7.4)
-        bottom.addWidget(self.status,2); bottom.addWidget(self.progress,3); bottom.addWidget(self.busy_bar,3); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
+        bottom.addWidget(self.status,3); bottom.addWidget(self.progress,2); bottom.addWidget(self.busy_bar,2); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
         bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
@@ -2666,6 +2675,8 @@ class MainWindow(QMainWindow):
             self._update_ready_state()
             self.status.setText('인명·용어 추출 취소됨 · 결과를 적용하지 않았으며 번역도 시작하지 않았습니다')
             return
+        if ok and getattr(self,'_term_source_sha','')==self._source_sha():
+            self._terms_tried_sha=self._source_sha()   # v2.7.8.0: an extraction (button or automatic) ran for this text
         if ok and getattr(self,'_term_source_sha','')!=self._source_sha():
             # The source changed meanwhile: these names belong to the previous text.
             if batch is not None:
@@ -2990,7 +3001,7 @@ class MainWindow(QMainWindow):
         # v2.7.6.2: how firmly the table's levels are kept (호칭 are kept in every mode).
         from ..speech_levels import SPEECH_MODES, SPEECH_MODE_LABELS, speech_mode
         row.addWidget(QLabel('말투 적용'))
-        self.speech_mode=NoWheelCombo()
+        self.speech_mode=FitNoWheelCombo(); self.speech_mode.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed)
         for m in SPEECH_MODES: self.speech_mode.addItem(SPEECH_MODE_LABELS[m],m)
         self.speech_mode.setToolTip('번역할 때 말투표의 말투(반말·존댓말)를 지킬지 정합니다. 호칭은 어느 쪽이든 항상 고정합니다.\n'
                                     '· 말투표대로(권장): 말투표 말투를 지키고, 다른 말투로 나온 대사는 다시 번역\n'
@@ -3001,8 +3012,7 @@ class MainWindow(QMainWindow):
         except Exception: cur='fixed'
         self.speech_mode.setCurrentIndex(max(0,self.speech_mode.findData(cur)))
         # v2.7.7.1: wide enough for "말투표대로(권장)" (it was cut to "말투표대로(권").
-        self.speech_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.speech_mode.setMinimumContentsLength(max(len(t) for t in SPEECH_MODE_LABELS.values())+1)
+        self.speech_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents); self.speech_mode.updateGeometry()
         self.speech_mode.currentIndexChanged.connect(self._speech_mode_changed)
         row.addWidget(self.speech_mode)
         v.addLayout(row)
@@ -3350,6 +3360,11 @@ class MainWindow(QMainWindow):
                 self.status.setText('말투표 생성 취소 요청 · 중단하는 중…')
             return
         if self.worker and self.worker.isRunning(): return
+        # v2.7.8.0: the button needs the book's character names: roles alone (나 · 누나) made a
+        # table of roles. Only after an extraction found fewer than two names (a nameless
+        # first-person family story) are roles enough.
+        if len(self._speech_names())<2 and self._source_sha() not in (self._auto_terms_sha,getattr(self,'_terms_tried_sha','')):
+            QMessageBox.information(self,'인명·용어 추출 먼저','말투표는 확정 용어집의 인물 이름으로 만듭니다. 먼저 확정 용어집 탭에서 [인명·용어 자동 추출]을 해 주세요.'); return
         if self._speech_people()<2:
             QMessageBox.information(self,'인물 이름 필요','말투표는 확정 용어집의 인물 이름(그리고 1인칭 화자·가족 호칭)을 바탕으로 만듭니다. 먼저 확정 용어집 탭에서 [인명·용어 자동 추출]로 이름을 채워 주세요.'); return
         if not self._speech_source().strip():

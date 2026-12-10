@@ -73,22 +73,7 @@ def test_missing_main_characters_are_found_and_sampled():
     assert '冰雪兒' in text and len(text) <= 6000
 
 
-def test_fill_adds_only_new_pairs_and_cancel_is_kept():
-    from novel_translator.ui.main_window import SpeechExtractThread as T
-    t = T.__new__(T)
-    t._cancel_requested = False
-    t.isInterruptionRequested = lambda: False
-    rows = [{'speaker': '송청서', 'listener': '황용', 'level': '반말', 'note': '', 'address': '형수님'}]
-    t.fill = lambda r: [('빠진 인물', ('s', 'u'), ('ls', 'lu'))]
-    answer = [{'speaker': '송청서', 'listener': '황용', 'level': '하오체', 'note': '', 'address': ''},
-              {'speaker': '송청서', 'listener': '빙설아', 'level': '하오체', 'note': '', 'address': '형수님'}]
-    new, n = t._fill_missing(list(rows), lambda *a: answer, {})
-    assert n == 1 and new[0]['level'] == '반말' and new[1]['listener'] == '빙설아'
-    assert t._fill_missing(list(rows), lambda *a: None, {}) == (None, 0)
-    t.fill = lambda r: 1 / 0                                         # a failure keeps the table
-    assert t._fill_missing(list(rows), lambda *a: answer, {}) == (rows, 0)
-    t.fill = None
-    assert t._fill_missing(list(rows), lambda *a: answer, {}) == (rows, 0)
+# test_fill_adds_only_new_pairs_and_cancel_is_kept: removed in v2.7.8.0 (빠진 인물 말투 보강 switched off)
 
 
 def test_completion_window_shows_the_whole_book_after_retries():

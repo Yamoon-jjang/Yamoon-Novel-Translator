@@ -70,7 +70,9 @@ def scene_rows(rows, terms: dict | None, source_text: str, prev_korean: str = ''
         srcs = to_src.get(name)
         if not srcs or name in prev or name in text or any(s in text for s in srcs):
             present.add(name)
-    kept = [r for r in rows if r['speaker'] in present and r['listener'] in present]
+    # v2.7.8.0: a row with a 호칭 goes whenever its speaker is in the passage: the listener is
+    # often called only 嫂子 / 姐 there, and without the row the model wrote 새언니 for 형수.
+    kept = [r for r in rows if r['speaker'] in present and (r['listener'] in present or r.get('address'))]
     return kept
 
 

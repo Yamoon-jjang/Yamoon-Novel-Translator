@@ -119,23 +119,7 @@ def test_ranking_by_talk_with_the_hero_and_a_country_in_the_roster_is_left_out()
     assert fill_asks('가' * 3_000_000) == 5 and fill_asks('가' * 1_000_000) == 4 and fill_asks('가') == 3
 
 
-def test_a_character_with_no_row_after_the_groups_is_asked_alone_once():
-    from novel_translator.ui.main_window import SpeechExtractThread as T
-    t = T.__new__(T)
-    t._cancel_requested = False
-    t.isInterruptionRequested = lambda: False
-    calls = []
-
-    def fill(rows, single=False):
-        calls.append(single)
-        return [('묶음', ('s', 'u'), ('ls', 'lu'))] if not single else [('다시', ('s', 'u'), ('ls', 'lu'))]
-    t.fill = fill
-    answers = iter([[], [{'speaker': '송청서', 'listener': '빙설아', 'level': '하오체', 'note': '', 'address': ''}]])
-    rows = [{'speaker': '송청서', 'listener': '황용', 'level': '반말', 'note': '', 'address': ''}]
-    new, n = t._fill_missing(list(rows), lambda *a: next(answers), {})
-    assert calls == [False, True] and n == 1 and new[-1]['listener'] == '빙설아'
-
-
+# test_a_character_with_no_row_after_the_groups_is_asked_alone_once: removed in v2.7.8.0 (빠진 인물 말투 보강 switched off)
 from test_alpha17 import qt_app, sandbox, _window  # noqa: E402,F401
 
 
