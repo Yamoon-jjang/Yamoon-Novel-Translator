@@ -151,8 +151,14 @@ def test_only_speaker_and_listener_headers_take_clicks():
     QTest.mouseClick(hh.viewport(), Qt.LeftButton, pos=at(3))
     QTest.mouseClick(hh.viewport(), Qt.LeftButton, pos=at(0))
     assert clicked == [0]
-    QTest.mouseMove(hh.viewport(), at(1)); assert hh.viewport().cursor().shape() == Qt.PointingHandCursor
-    QTest.mouseMove(hh.viewport(), at(4)); assert hh.viewport().cursor().shape() == Qt.ArrowCursor
+    # a move event sent straight to the filter (QTest.mouseMove moves the real cursor on Windows)
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent, QPointF
+    def move(col):
+        pt = QPointF(at(col))
+        g.eventFilter(hh.viewport(), QMouseEvent(QEvent.MouseMove, pt, hh.viewport().mapToGlobal(pt), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        return hh.viewport().cursor().shape()
+    assert move(1) == Qt.PointingHandCursor and move(4) == Qt.ArrowCursor
 
 
 def _fix_worker(answer):
