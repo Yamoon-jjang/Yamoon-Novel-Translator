@@ -250,7 +250,10 @@ class TranslationWorker(QThread):
                     rows=scene_rows(rows, self.terms, chunk.source_text, getattr(self,'_chunk_prev','') or '')
                 except Exception:
                     rows=self.speech_table
-            if rows: extra[SPEECH_KEY]=rows
+            if rows:
+                extra[SPEECH_KEY]=rows
+                from ..speech_levels import SPEECH_MODE_KEY
+                extra[SPEECH_MODE_KEY]=self._speech_mode()
         if not extra:
             return self.language_options
         return dict(self.language_options, **extra)
@@ -1020,6 +1023,19 @@ class TranslationWorker(QThread):
                 pass
         self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 고침 ✓')
 
+    def _speech_mode(self) -> str:
+        """인물 말투 tab's 말투 적용 (v2.7.6.2): read again when app.json changes, so a change
+        made while the job runs applies from the next request."""
+        from ..speech_levels import speech_mode
+        try:
+            m=(CONFIG_DIR/'app.json').stat().st_mtime
+            if m!=getattr(self,'_speech_mode_mtime',None):
+                self._speech_mode_mtime=m
+                self._speech_mode_value=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
+        except Exception:
+            pass
+        return getattr(self,'_speech_mode_value','default')
+
     def _speech_fix(self, chunk, text: str, engines, prev: str) -> str:
         """v2.7.6.1: a line between two characters in another speech level than the table
         gives them, while the rest of the same scene keeps it, is translated again with that
@@ -1029,11 +1045,25 @@ class TranslationWorker(QThread):
         rows=getattr(self,'speech_table',None)
         if not rows:
             return text
+        mode=self._speech_mode()
+        if mode=='model':
+            return text      # 모델에 맡김: the level is the model's call; nothing is corrected
         try:
-            from ..speech_check import outliers, keeps_level
+            from ..speech_check import outliers, keeps_level, update_flow, flow_off
             out=parse_tagged_translation(text)
             src={p.pid:p.text for p in chunk.paragraphs}
-            found=outliers(src, out, rows)
+            flow=self.__dict__.setdefault('_speech_flow',{})
+            tally={}
+            found=outliers(src, out, rows, skip=flow_off(flow) if mode=='default' else (), tally=tally, strict=(mode=='fixed'))
+            if mode=='default':
+                # v2.7.6.2: a pair that keeps another level over several passages has changed
+                # it in the story; its lines are left as the model wrote them from here on.
+                for sp,li in update_flow(flow, tally):
+                    off=(sp,li) in flow_off(flow)
+                    self.issue.emit(f'{self._chunk_label} · 말투 흐름 · {sp}→{li} '
+                                    + ('말투가 이어서 바뀜 · 이야기 속 변화로 보고 자동 고침 멈춤' if off else '말투표 말투로 돌아옴 · 자동 고침 다시 함'))
+                if found and flow_off(flow):
+                    found=[(q,r) for q,r in found if (r['speaker'],r['listener']) not in flow_off(flow)]
         except Exception:
             return text
         if not found:

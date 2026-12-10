@@ -76,16 +76,23 @@ def _open(w, path):
     w._update_ready_state()
 
 
-def test_restart_dimmed_for_a_new_book_and_usable_with_a_record(qt_app, sandbox, monkeypatch):
+def test_restart_always_usable_and_warns_only_with_a_record(qt_app, sandbox, monkeypatch):
+    """v2.7.6.2: [처음부터 다시] is usable for any opened book; the record is looked up when it
+    is pressed — none: starts at once with no warning; one: the warning (default No)."""
+    from PySide6.QtWidgets import QMessageBox
     root, _ = sandbox
     book = root / '새 소설.txt'
     book.write_text('第一章\n\n他静静地看着窗外的雨。\n\n她笑了。', encoding='utf-8')
     w = _window(monkeypatch)
+    asked, started = [], []
+    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: asked.append(a) or QMessageBox.No))
+    monkeypatch.setattr(w, 'start_translation', lambda force=False: started.append(force))
     try:
         _open(w, book)
-        assert w.start.isEnabled() and w.start.text() == '번역 시작 / 계속'
-        assert not w.restart_btn.isEnabled(), 'nothing translated yet: [번역 시작 / 계속] starts it'
-        # the same text already has translated parts (any file name): [처음부터 다시] is usable
+        assert w.start.isEnabled() and w.restart_btn.isEnabled()
+        w._restart_translation()
+        assert started == [True] and not asked, 'a new book starts with no warning'
+        # the same text already has translated parts (any file name), found without a run first
         raw = book.read_bytes()
         db = Database(ui.DATA_DIR / 'translations.db')
         with db.connect() as con:
@@ -93,32 +100,10 @@ def test_restart_dimmed_for_a_new_book_and_usable_with_a_record(qt_app, sandbox,
                               ('다른 이름.txt', 'zh', w.pm.active.id, hashlib.sha256(raw).hexdigest())).lastrowid
             con.execute("INSERT INTO chunks(project_id,chunk_index,source_text,translation,status,source_sha) VALUES(?,?,?,?,'COMPLETED','x')",
                         (pid, 0, '他', '그'))
-        w._set_running_ui(True); w._set_running_ui(False)   # a run ended: looked up again
-        w._update_ready_state()
-        assert w.restart_btn.isEnabled()
-        # another book with no record: dimmed again
-        other = root / '다른 소설.txt'
-        other.write_text('第二章\n\n雨停了。', encoding='utf-8')
-        _open(w, other)
-        assert not w.restart_btn.isEnabled() and w.start.isEnabled()
-    finally:
-        w.close()
-
-
-def test_restart_lookup_is_cached_per_book(qt_app, sandbox, monkeypatch):
-    root, _ = sandbox
-    book = root / 'a.txt'
-    book.write_text('第一章\n\n雨。', encoding='utf-8')
-    w = _window(monkeypatch)
-    calls = []
-    real = Database.has_progress_for_source
-    monkeypatch.setattr(Database, 'has_progress_for_source', lambda self, *a: calls.append(a) or real(self, *a))
-    try:
         _open(w, book)
-        n = len(calls)
-        for _ in range(5):
-            w._update_ready_state()
-        assert len(calls) == n, 'the record is not looked up on every refresh'
+        assert w.restart_btn.isEnabled()
+        w._restart_translation()
+        assert len(asked) == 1 and started == [True], 'with a record: warned, and No keeps it'
     finally:
         w.close()
 
