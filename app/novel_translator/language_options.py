@@ -60,10 +60,10 @@ def prompt_instructions(language_options: dict | None) -> list[str]:
     if not language_options:
         return []
     out=[]
-    from .speech_levels import SPEECH_KEY, render_instruction
+    from .speech_levels import SPEECH_KEY, SPEECH_MODE_KEY, render_instruction
     from .book_overview import OVERVIEW_KEY, render_instruction as render_overview, split as split_overview
     for name, value in language_options.items():
-        if name in (USER_GUIDELINES_KEY, SPEECH_KEY, OVERVIEW_KEY, CHINA_NAMES_KEY):
+        if name in (USER_GUIDELINES_KEY, SPEECH_KEY, SPEECH_MODE_KEY, OVERVIEW_KEY, CHINA_NAMES_KEY):
             continue
         key=str(value)
         if key in INSTRUCTIONS:
@@ -76,7 +76,7 @@ def prompt_instructions(language_options: dict | None) -> list[str]:
     if overview:
         out.append(overview)
     genders = split_overview(overview_text)[1] if overview_text.strip() else {}
-    speech = render_instruction(language_options.get(SPEECH_KEY), genders)
+    speech = render_instruction(language_options.get(SPEECH_KEY), genders, language_options.get(SPEECH_MODE_KEY))
     if speech:
         out.append(speech)
     guide = str(language_options.get(USER_GUIDELINES_KEY) or '').strip()[:USER_GUIDELINES_MAX]

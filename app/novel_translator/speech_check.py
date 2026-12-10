@@ -83,8 +83,11 @@ def _subject(narration: str, names) -> list[str]:
     return found
 
 
-def outliers(source: dict, korean: dict, rows) -> list[tuple[int, dict]]:
-    """(pid, row) for the paragraphs to ask again, at most OUTLIERS_MAX."""
+def outliers(source: dict, korean: dict, rows, skip=(), tally: dict | None = None, strict: bool = False) -> list[tuple[int, dict]]:
+    """(pid, row) for the paragraphs to ask again, at most OUTLIERS_MAX. skip: pairs not to
+    correct. tally (v2.7.6.2), when given, receives {(speaker, listener): (kept, strayed)} for
+    every pair whose clear lines were counted in this passage. strict (고정 mode): stray lines are
+    corrected even when the scene has more of them than of kept ones."""
     table = {}
     for r in rows or []:
         fam = family(r.get('level'))
@@ -123,7 +126,11 @@ def outliers(source: dict, korean: dict, rows) -> list[tuple[int, dict]]:
     for key, items in lines.items():
         ok = sum(1 for _, good in items if good)
         bad = [pid for pid, good in items if not good]
-        if bad and ok > len(bad):          # the scene keeps the table's level; these lines do not
+        if tally is not None:
+            tally[key] = (ok, len(bad))
+        if key in skip:
+            continue
+        if bad and (strict or ok > len(bad)):   # the scene keeps the table's level (고정: always); these lines do not
             out += [(pid, table[key]) for pid in bad]
     out.sort(key=lambda x: x[0])
     return out[:OUTLIERS_MAX]
@@ -134,3 +141,32 @@ def keeps_level(korean: str, speaker: str, level_family: str) -> bool:
     quotes = [next(g for g in m.groups() if g is not None) for m in _QUOTE.finditer(korean or '')]
     fams = {f for q in quotes for s in _SENT.findall(q) for f in [sentence_family(s)] if f}
     return bool(fams) and fams == {level_family}
+
+
+FLOW_PASSAGES = 3
+
+
+def update_flow(state: dict, tally: dict) -> list:
+    """기본 mode (v2.7.6.2): a pair whose counted lines take another level than the table in
+    FLOW_PASSAGES passages running (at least 2 such lines each time, more than the kept
+    ones) has changed its level in the story, so its lines are no longer corrected; the same
+    number of passages back in the table's level corrects it again. state: {pair: [off, run]}.
+    Returns the pairs that just changed side, for the log."""
+    changed = []
+    for key, (ok, bad) in tally.items():
+        off, run = state.get(key, [False, 0])
+        if bad >= 2 and bad > ok:
+            run = 0 if off else run + 1
+        elif ok >= 2 and ok > bad:
+            run = run + 1 if off else 0
+        else:
+            continue
+        if run >= FLOW_PASSAGES:
+            off, run = not off, 0
+            changed.append(key)
+        state[key] = [off, run]
+    return changed
+
+
+def flow_off(state: dict) -> set:
+    return {k for k, (off, _) in state.items() if off}

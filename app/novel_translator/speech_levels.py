@@ -14,6 +14,19 @@ from __future__ import annotations
 import re
 
 SPEECH_KEY = '__speech_table__'
+SPEECH_MODE_KEY = '__speech_mode__'
+# v2.7.6.2: how firmly the table's speech levels are kept (인물 말투 tab).
+#   fixed   — the table's level in every scene; lines that stray are always translated again
+#   default — the table's level; a pair whose level keeps changing over several passages is
+#             taken as a real change in the story and no longer corrected
+#   model   — the model judges the level from each scene; only the 호칭 are kept
+SPEECH_MODES = ('fixed', 'default', 'model')
+SPEECH_MODE_LABELS = {'fixed': '고정', 'default': '기본(권장)', 'model': '모델에 맡김'}
+
+
+def speech_mode(value) -> str:
+    value = str(value or '').strip()
+    return value if value in SPEECH_MODES else 'default'
 MAX_ROWS = 30
 SAMPLE_CHARS = 6000
 ROSTER_MAX = 60          # characters shown to the model
@@ -831,12 +844,16 @@ def merge_rows(kept, new) -> tuple[list[dict], int]:
     return merged, sum(1 for r in merged if (r['speaker'], r['listener']) not in have)
 
 
-def render_instruction(rows, genders: dict | None = None) -> str:
+def render_instruction(rows, genders: dict | None = None, mode: str = 'default') -> str:
+    mode = speech_mode(mode)
     rows = apply_genders(clean_rows(rows), genders)
+    if mode == 'model':
+        # 모델에 맡김: the speech level is the model's call scene by scene; the 호칭 stay fixed.
+        rows = [r for r in rows if r.get('address')]
     if not rows:
         return ''
-    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: {r['level']}"
-                     + (f", 호칭 '{r['address']}'" if r.get('address') else '')
+    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: " + ('' if mode == 'model' else r['level'])
+                     + ((f"호칭 '{r['address']}'" if mode == 'model' else f", 호칭 '{r['address']}'") if r.get('address') else '')
                      + (f" ({r['note']})" if r['note'] else '') for r in rows)
     if any(r.get('address') for r in rows):
         body += ('\n(호칭 = what this speaker calls this listener in Korean. Whenever the speaker addresses or refers to the '
@@ -862,10 +879,16 @@ def render_instruction(rows, genders: dict | None = None) -> str:
                  '姐/姐姐/〇〇姐 (姉/姉さん), write 언니 (〇〇 언니, 二姐 = 둘째 언니); an older man she calls 哥/哥哥/〇〇哥 (兄/兄さん) '
                  'is 오빠 (〇〇 오빠, 二哥 = 둘째 오빠). '
                  'The same holds for every similar address she uses; other characters keep their own address words.)')
+    if mode == 'model':
+        return ('CHARACTER FORMS OF ADDRESS (confirmed for this book; the Korean speech level of each line — 반말 or 존댓말 — '
+                'is yours to judge from the characters\' relationship and the scene, and may change as the story does; '
+                'the 호칭 below stay exactly as written):\n' + body)
+    firm = (' Keep it even in quarrels, in excitement and as the relationship develops; only the fixed rules come first.'
+            if mode == 'fixed' else '')
     return ('CHARACTER SPEECH LEVELS (confirmed for this book; in dialogue, when the speaker and the listener are one of these '
             'pairs, use exactly this Korean speech level and keep it the same throughout the book; narration is not affected; '
             'when the speaker or the listener is unclear, infer them from context first; these override the reader\'s style '
-            'preferences but never the fixed rules):\n' + body)
+            'preferences but never the fixed rules):' + firm + '\n' + body)
 
 
 def vote_rows(results) -> tuple[list[dict], int]:

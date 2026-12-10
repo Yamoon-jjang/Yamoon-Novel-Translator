@@ -1307,7 +1307,6 @@ class MainWindow(QMainWindow):
         dlg.exec()
         if dlg.result_text:
             self.status.setText('번역 기록 정리 · '+dlg.result_text)
-        self._restart_record=None      # [처음부터 다시] follows whether the open book still has a record
         self._update_ready_state()
 
     def open_refinement_run(self):
@@ -2936,12 +2935,36 @@ class MainWindow(QMainWindow):
         try: self.auto_speech.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('auto_speech_table',True)))
         except Exception: self.auto_speech.setChecked(True)
         for w in (self.speech_add,self.speech_delete,self.speech_generate,self.auto_speech): row.addWidget(w)
-        row.addStretch(1); v.addLayout(row)
+        row.addStretch(1)
+        # v2.7.6.2: how firmly the table's levels are kept (호칭 are kept in every mode).
+        from ..speech_levels import SPEECH_MODES, SPEECH_MODE_LABELS, speech_mode
+        row.addWidget(QLabel('말투 적용'))
+        self.speech_mode=NoWheelCombo()
+        for m in SPEECH_MODES: self.speech_mode.addItem(SPEECH_MODE_LABELS[m],m)
+        self.speech_mode.setToolTip('번역할 때 말투표의 말투(반말·존댓말)를 얼마나 굳게 지킬지 정합니다. 호칭은 어느 쪽이든 항상 고정합니다.\n'
+                                    '· 고정: 싸울 때나 관계가 바뀌어도 말투표 말투 그대로. 말투가 튄 대사는 장면 전체가 달라도 다시 번역\n'
+                                    '   (다시 번역하는 문단이 늘어 시간이 조금 더 걸릴 수 있음)\n'
+                                    '· 기본(권장): 말투표 말투를 지키고, 튄 대사만 다시 번역. 두 사람의 말투가 여러 대목 이어서 바뀌면\n'
+                                    '   이야기 속 변화(친구→연인 등)로 보고 그 두 사람은 자동 고침을 멈춤\n'
+                                    '· 모델에 맡김: 말투는 장면마다 모델이 판단(말투 다시 번역 없음). 호칭만 말투표대로\n'
+                                    '번역 중에 바꿔도 다음 요청부터 적용되고, 처음부터 다시 번역하지 않습니다.')
+        try: cur=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
+        except Exception: cur='default'
+        self.speech_mode.setCurrentIndex(max(0,self.speech_mode.findData(cur)))
+        self.speech_mode.currentIndexChanged.connect(self._speech_mode_changed)
+        row.addWidget(self.speech_mode)
+        v.addLayout(row)
         self.speech_tab=self._scroll_page(tab); self.tabs.addTab(self.speech_tab,'인물 말투')
         for sig in (self.speech_table.model().rowsInserted, self.speech_table.model().rowsRemoved, self.speech_table.model().modelReset):
             sig.connect(lambda *_: self._update_speech_tab_title())
         self._speech_tried=set(); self._speech_fail=''; self._auto_notes=[]; self._analysis_lines=[]
         self.speech_table.itemChanged.connect(lambda _i: self._save_workspace() if not getattr(self,'_filling_speech',False) else None)
+
+    def _speech_mode_changed(self, _i=None):
+        try:
+            cfg=load_json(CONFIG_DIR/'app.json'); cfg['speech_mode']=str(self.speech_mode.currentData() or 'default'); save_json(CONFIG_DIR/'app.json',cfg)
+        except Exception:
+            pass
 
     def _update_speech_tab_title(self):
         try:
@@ -4161,7 +4184,7 @@ class MainWindow(QMainWindow):
         self.refinement_run_btn.setEnabled(not running and not extracting and not batch_busy)
         self._refresh_auto_refine_box()
         self.start.setEnabled(batch_busy or ((running or (has_input and has_provider)) and not extracting) or self._speech_skippable())
-        self.restart_btn.setEnabled((not running) and has_input and not extracting and not batch_busy and self._restart_has_record())
+        self.restart_btn.setEnabled((not running) and has_input and not extracting and not batch_busy)
         checks=[]
         checks.append(('✓' if has_input else '○')+' 원문')
         checks.append(('✓' if has_keys else '○')+f' Gemini 키 {len(self._enabled_keys())}개')
@@ -4468,25 +4491,20 @@ class MainWindow(QMainWindow):
         return bool(self._term_thread and self._term_thread.isRunning())
 
     def _restart_has_record(self) -> bool:
-        """[처음부터 다시] means "throw the translated part away": a book with nothing translated
-        yet (a new file, a new paste) has nothing to throw away, so the button is dimmed and
-        [번역 시작 / 계속] starts it (v2.7.1). A folder, and text edited in the 원문 window, keep it
-        as before. The answer is kept per opened source and looked up again after a run."""
+        """Whether [처음부터 다시] would throw a translated part away. Looked up fresh when the
+        button is pressed (v2.7.6.2): the button itself is always usable, a book with no record
+        starts at once with no warning, and one with a record gets the warning. The lookup is
+        the one a resume uses (same text, same profile), so the two buttons never disagree.
+        A folder, and text edited in the 원문 window, always get the warning as before."""
         if self.input_mode!='single' or self._preview_edited():
             return True
         raw=self.source_bytes or b''
         if not raw:
             return True
-        key=(id(raw),len(raw),getattr(self.pm.active,'id',''))
-        cached=getattr(self,'_restart_record',None)
-        if cached and cached[0]==key:
-            return cached[1]
         try:
-            found=Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id)
+            return Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id)
         except Exception:
-            found=True   # when the record cannot be read, the button stays usable as before
-        self._restart_record=(key,found)
-        return found
+            return True   # when the record cannot be read, the warning is shown as before
 
     def _back_to_idle(self, keep_awake: bool = False):
         """A run ended (finished, stopped, failed to start): the main button is [번역 시작 / 계속]
@@ -4500,7 +4518,6 @@ class MainWindow(QMainWindow):
         request is dropped after the idle time has passed, even for a moment (v2.6.8)."""
         if not running and (getattr(self,'_batch_folder',None) is not None or getattr(self,'_batch_scope',None)):
             self._end_batch_scope()   # a folder run ended: the tables show the folder's own again
-        self._restart_record=None   # a run adds (or [처음부터 다시] replaces) translated parts
         if not running: QTimer.singleShot(0,self._update_preview_hint)
         if hasattr(self,'_clock'):
             self._job_clock_start() if running else self._job_clock_stop()
@@ -4654,6 +4671,8 @@ class MainWindow(QMainWindow):
         if self.input_mode not in {'single','folder'}:
             QMessageBox.information(self,'원문 필요','TXT·PDF·EPUB 파일·폴더를 선택하거나, 원문 창에 번역할 글을 붙여넣으세요.')
             return
+        if not self._restart_has_record():
+            self.start_translation(True); return   # nothing translated yet: nothing to warn about
         label=('원문 창의 글 전체' if self._paste_active else f'선택한 {self._source_doc_kind() or "TXT"} 전체') if self.input_mode=='single' else f'폴더의 {self._count_kinds(self.batch_files)} 전체'
         msg=(f'{label}를 현재 설정으로 처음부터 다시 번역할까요?\n\n'
              '같은 작업의 저장된 완료 청크는 재사용하지 않습니다. 기존 결과 파일이 달라질 경우 자동 백업 후 새 결과를 저장합니다.')
