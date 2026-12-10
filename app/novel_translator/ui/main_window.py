@@ -324,6 +324,19 @@ class SpeechExtractThread(QThread):
                              'failed':failed,'errors':errors,'used':sorted(used),
                              'requests':requests,'conflicts':len(conflicts),'filled':filled})
 
+    def _fill_one(self, item, analyse, genders):
+        from ..speech_levels import add_genders
+        if self._cancelled():
+            return None
+        what,(system,user),local=item
+        if genders:
+            user=add_genders(user,genders)
+            if local: local=(local[0],add_genders(local[1],genders))
+        try:
+            return analyse(system,user,what,local)
+        except Exception:
+            return []
+
     def _fill_missing(self, rows, analyse, genders):
         """v2.7.6: main characters the table left out (named often in the book, in no row) are
         asked about once more with dialogue around them only. Rows already in the table stay as
@@ -337,7 +350,27 @@ class SpeechExtractThread(QThread):
         except Exception:
             return rows,0
         added=0
-        for what,(system,user),local in asks:
+        try:
+            asks=asks+[('again',)]   # marker: the single pass is built after the groups are answered
+        except Exception:
+            pass
+        for item in asks:
+            if item==('again',):
+                try:
+                    more=list(self.fill(rows,True) or [])
+                except Exception:
+                    more=[]
+                for m in more:
+                    res=self._fill_one(m,analyse,genders)
+                    if res is None:
+                        return None,0
+                    if res:
+                        try:
+                            rows,n=merge_rows(rows,apply_genders(res,genders)); added+=n
+                        except Exception:
+                            pass
+                continue
+            what,(system,user),local=item
             if self._cancelled():
                 return None,0
             if genders:
@@ -2884,6 +2917,12 @@ class MainWindow(QMainWindow):
         self.speech_table=QTableWidget(0,5); self.speech_table.setHorizontalHeaderLabels(['화자','상대','말투','호칭','관계·메모'])
         self.speech_table.horizontalHeaderItem(3).setToolTip('화자가 상대를 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
         hh=self.speech_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch)
+        # v2.7.6.1: 화자 · 상대 headers sort the rows (a small ▲▼ on the sorted column); the
+        # rows are read and written again whole, so 말투 · 호칭 · 메모 move with their row.
+        hh.setSectionsClickable(True); hh.setSortIndicatorShown(False)
+        hh.sectionClicked.connect(self._sort_speech_rows)
+        for col in (0,1):
+            self.speech_table.horizontalHeaderItem(col).setToolTip('누르면 이 칸 기준으로 가나다순 정렬 · 한 번 더 누르면 반대 순서')
         self.speech_table.verticalHeader().setVisible(False); self.speech_table.setMinimumHeight(150)
         self.speech_table.setToolTip('\n'.join(f'{lv}: {LEVEL_HINTS[lv]}' for lv in LEVELS))
         v.addWidget(self.speech_table,1)
@@ -2989,6 +3028,19 @@ class MainWindow(QMainWindow):
             return ' · '.join(parts)
         except Exception:
             return ''
+
+    def _sort_speech_rows(self, col: int):
+        if col not in (0,1) or not hasattr(self,'speech_table'): return
+        hh=self.speech_table.horizontalHeader()
+        same=getattr(self,'_speech_sort',None)
+        desc=bool(same and same[0]==col and not same[1])
+        self._speech_sort=(col,desc)
+        keys=('speaker','listener') if col==0 else ('listener','speaker')
+        rows=sorted(self._speech_rows(), key=lambda r: (r[keys[0]], r[keys[1]]), reverse=desc)
+        self._set_speech_rows(rows)
+        hh.setSortIndicatorShown(True)
+        hh.setSortIndicator(col, Qt.DescendingOrder if desc else Qt.AscendingOrder)
+        self._save_workspace()
 
     def _set_speech_rows(self, rows):
         from ..speech_levels import clean_rows
@@ -3262,17 +3314,27 @@ class MainWindow(QMainWindow):
         local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
         local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
         overview=self._overview_request(source,roster,lang,roles=roles)
-        def fill(rows,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues),glossary=dict(names)):
+        asked=[]
+        def fill(rows,single=False,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues),glossary=dict(names),asked=asked):
             # v2.7.6: main characters the first answer left out, asked about with their own dialogue.
-            from ..speech_levels import missing_people, focused_samples, FILL_PER_ASK
-            people=missing_people(rows,source,roster,roles,glossary=glossary,lang=lang)
+            from ..speech_levels import missing_people, focused_samples, FILL_PER_ASK, hero_source
+            if single:
+                # v2.7.6.1: characters asked about in a group that still have no row, each alone (at most 3)
+                have={r['speaker'] for r in rows}|{r['listener'] for r in rows}
+                groups=[[p] for p in asked if p[1] not in have][:3]
+                label='빠진 인물 말투 다시 · '
+            else:
+                hero=hero_source(rows,glossary,source)
+                people=missing_people(rows,source,roster,roles,glossary=glossary,lang=lang,hero=hero)
+                asked[:]=people
+                groups=[people[n:n+FILL_PER_ASK] for n in range(0,len(people),FILL_PER_ASK)]
+                label='빠진 인물 말투 '
             asks=[]
-            for n in range(0,len(people),FILL_PER_ASK):
-                group=people[n:n+FILL_PER_ASK]
+            for k,group in enumerate(groups,1):
                 shown={**roster,**{p:ko for p,ko in group}}   # a glossary character outside the roster is named to the model
                 text=focused_samples(source,shown,[p for p,_ in group],cues=cues)
                 if not text: continue
-                what=('③ ' if overview else '')+'빠진 인물 말투 '+', '.join(ko for _,ko in group)
+                what=('③ ' if overview else '')+label+f'{k}/{len(groups)} · '+', '.join(ko for _,ko in group)
                 asks.append((what,build_prompts(text,shown,lang),build_prompts(text,shown,lang,as_json=True)))
             return asks
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
@@ -3284,12 +3346,12 @@ class MainWindow(QMainWindow):
                            +(' · 작품 개요(요약) 사용 중 — 요약을 먼저 만든 뒤 말투표를 만들어 시간이 더 걸릴 수 있음' if overview else '')
                            +' · 엔진 '+self._analysis_engine_text(engines), auto)
         self._lock_inputs(True); self.start.setEnabled(False)
-        self.speech_generate.setEnabled(True); self.speech_generate.setText('말투표 생성 취소'); self.status.setText(('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · {provider_id}')
+        self.speech_generate.setEnabled(True); self.speech_generate.setText('말투표 생성 취소'); self.status.setText(('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · {provider_id} · 정밀 검출로 시간이 걸릴 수 있음')
         self._speech_skip=False
         # Short caption (v2.7.51): the long [말투표 건너뛰고 번역 시작] widened the button and
         # squeezed the moving bar beside it to a sliver on a normal-width window.
         self._set_analysis_busy(True, SPEECH_SKIP_CAPTION if auto else '말투표 검출 중…',
-                                ('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명')
+                                ('번역 전 ' if auto else '')+f'인물 말투표 만드는 중 · 인물 {len(names)}명 · 정밀 검출로 시간이 걸릴 수 있음')
         self._term_thread=SpeechExtractThread(engines,prompts,lambda text,n=dict(parse_names): parse_table(text,n),self,
                                               fallback_prompts=fallback_prompts,local_prompts=local_prompts,
                                               local_fallback_prompts=local_fallback,overview=overview,fill=fill)

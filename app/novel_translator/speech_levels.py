@@ -733,8 +733,43 @@ def speaks_count(source: str, name: str, lang: str = 'zh') -> int:
     return len(re.findall(re.escape(name) + pat, source or ''))
 
 
+def fill_asks(source: str) -> int:
+    """Extra requests for left-out characters: more for a long book, where more of them are
+    left out (3, 4 from 1,000,000 characters, 5 from 3,000,000)."""
+    n = len(source or '')
+    return 5 if n >= 3_000_000 else 4 if n >= 1_000_000 else FILL_ASKS_MAX
+
+
+def hero_source(rows, glossary: dict[str, str] | None, source: str) -> str:
+    """The source spelling of the character the table names most (the hero)."""
+    count: dict[str, int] = {}
+    for r in clean_rows(rows):
+        for n in (r['speaker'], r['listener']):
+            count[n] = count.get(n, 0) + 1
+    if not count:
+        return ''
+    ko = max(count, key=count.get)
+    spellings = [src for src, k in (glossary or {}).items() if k == ko]
+    return max(spellings, key=lambda x: (source or '').count(x)) if spellings else ''
+
+
+def _talks_with(source: str, a: str, b: str) -> int:
+    """Dialogue lines (and the line before one) naming both characters: how much they talk."""
+    if not a or not b:
+        return 0
+    n = 0
+    prev = ''
+    for ln in (source or '').splitlines():
+        if _QUOTES.search(ln) and ((a in ln or a in prev) and (b in ln or b in prev)):
+            n += 1
+        if ln.strip():
+            prev = ln
+    return n
+
+
 def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_count: int | None = None,
-                   glossary: dict[str, str] | None = None, lang: str = 'zh') -> list[tuple[str, str]]:
+                   glossary: dict[str, str] | None = None, lang: str = 'zh', hero: str = '',
+                   limit: int | None = None) -> list[tuple[str, str]]:
     """v2.7.6: characters named often in the book (in the source script) that no row of the
     table has as speaker or listener, most frequent first. The table is made from a few
     thousand characters of dialogue, so in a long book where the hero meets someone new
@@ -749,9 +784,11 @@ def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_coun
     # v2.7.6.1: the whole glossary is looked at, not only the characters ranked into the
     # roster (a character called 胡夫人 for chapters before her name is used ranked low);
     # an entry outside the roster must speak in the book to count as a character.
-    candidates = dict(roster or {})
-    for src, ko in (glossary or {}).items():
-        if src in candidates:
+    # v2.7.6.1: every entry, the roster's too, must speak in the book (金國 is in the roster
+    # of a long war story but never speaks).
+    candidates = {}
+    for src, ko in {**(glossary or {}), **(roster or {})}.items():
+        if src in roles:
             continue
         said = speaks_count(source, src, lang)
         if said >= 3 and said >= 0.02 * max(1, (source or '').count(src)):
@@ -766,8 +803,11 @@ def missing_people(rows, source: str, roster: dict[str, str], roles=(), min_coun
         if n > entry[2]:
             entry[1], entry[2] = src, n          # the most used spelling (冰雪兒 / 冰雪儿)
     found = [(n, src, ko) for ko, (n, src, _) in by_ko.items() if n >= min_count]
-    found.sort(key=lambda x: -x[0])
-    return [(src, ko) for _, src, ko in found[:FILL_PER_ASK * FILL_ASKS_MAX]]
+    # Who talks with the hero most comes first (빙설아 talks with 송청서 in hundreds of lines);
+    # then who is named most.
+    found.sort(key=lambda x: (-_talks_with(source, hero, x[1]), -x[0]))
+    cap = FILL_PER_ASK * (limit if limit is not None else fill_asks(source))
+    return [(src, ko) for _, src, ko in found[:cap]]
 
 
 def focused_samples(source: str, roster: dict[str, str], people, cues=(), limit: int = SAMPLE_CHARS) -> str:
