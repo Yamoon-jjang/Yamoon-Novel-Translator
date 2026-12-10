@@ -3000,6 +3000,9 @@ class MainWindow(QMainWindow):
         try: cur=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
         except Exception: cur='fixed'
         self.speech_mode.setCurrentIndex(max(0,self.speech_mode.findData(cur)))
+        # v2.7.7.1: wide enough for "말투표대로(권장)" (it was cut to "말투표대로(권").
+        self.speech_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.speech_mode.setMinimumContentsLength(max(len(t) for t in SPEECH_MODE_LABELS.values())+1)
         self.speech_mode.currentIndexChanged.connect(self._speech_mode_changed)
         row.addWidget(self.speech_mode)
         v.addLayout(row)

@@ -51,9 +51,15 @@ def test_votes_leave_split_pairs_open():
     got = {(r['speaker'], r['listener']): r for r in rows}
     assert got[('A', 'B')]['level'] == CONTEXT_LEVEL and got[('E', 'F')]['level'] == CONTEXT_LEVEL
     assert got[('E', 'F')]['address'] == '누나', '호칭 stays fixed'
-    assert got[('C', 'D')]['level'] == '해요체', '해요체 · 합쇼체 agree as 존댓말: the majority family wins'
+    assert got[('C', 'D')]['level'] == CONTEXT_LEVEL, 'v2.7.7.1: 존댓말 · 존댓말 · 반말 is a split too'
+    assert got[('C', 'D')]['note'] == '해요체 → 반말', 'the change in book order'
+    assert got[('A', 'B')]['note'] == '반말 → 해요체'
     assert got[('G', 'H')]['level'] == '합쇼체', 'seen once: kept'
-    assert {(a, b) for a, b, _ in opened} == {('A', 'B'), ('E', 'F')} and voted == 3
+    assert {(a, b) for a, b, _ in opened} == {('A', 'B'), ('C', 'D'), ('E', 'F')} and voted == 3
+    rows, _, opened = settle_votes([[R('A', 'B', '해요체')], [R('A', 'B', '합쇼체')], [R('A', 'B', '해요체')]])
+    assert not opened and rows[0]['level'] == '해요체', '해요체 · 합쇼체 are one family: agreed'
+    sent = render_instruction([dict(R('주지약', '송청서', CONTEXT_LEVEL), note='해요체 → 반말')])
+    assert '- 주지약 → 송청서: (해요체 → 반말)' in sent, 'an open row with its change is sent'
     rows, _, opened = settle_votes([[R('A', 'B', '해요체'), R('X', 'Y', '반말')], [R('A', 'B', '해요체')]])
     assert not opened and rows[0]['level'] == '해요체'
 
@@ -147,3 +153,45 @@ def test_only_speaker_and_listener_headers_take_clicks():
     assert clicked == [0]
     QTest.mouseMove(hh.viewport(), at(1)); assert hh.viewport().cursor().shape() == Qt.PointingHandCursor
     QTest.mouseMove(hh.viewport(), at(4)); assert hh.viewport().cursor().shape() == Qt.ArrowCursor
+
+
+def _fix_worker(answer):
+    from types import SimpleNamespace
+    from novel_translator.chunking import Chunk, Paragraph
+    from novel_translator.ui.worker import TranslationWorker as W
+    from test_v2754_final_check import _Sig
+    ko = {1: '주지약이 말했다. "송청서, 어디 가는 거야?"', 2: '주지약이 말했다. "송청서, 빨리 와."',
+          3: '주지약이 웃으며 말했다. "송청서, 고마워요."'}
+    c = Chunk(0, [Paragraph(i, '朱芷若道') for i in ko], 100)
+    text = '\n\n'.join(f'<P{k:06d}>\n{v}' for k, v in ko.items())
+    w = W.__new__(W)
+    w.speech_table = [R('주지약', '송청서', '해요체')]; w.profile = SimpleNamespace(source_language='zh')
+    w.issue = _Sig(); w._chunk_label = '청크 1'; w._chunk_exclusions = []; w._pending_traces = []; w._para_text = {}
+    w._down = {}; w._benched = {}; w.context_chars = 3000; w._speech_mode_value = 'fixed'
+    w._speech_mode = lambda: 'fixed'
+    w._roll_context = lambda prev, t, n: t
+    calls = []
+    def tr(engines, work, ctx):
+        calls.append(work.paragraphs[0].pid)
+        return (f'<P{work.paragraphs[0].pid:06d}>\n' + answer[0],)
+    w._translate_with_engines = tr
+    return w, c, text, calls
+
+
+def test_a_pair_the_model_refuses_twice_is_left_alone():
+    """주지약 → 송청서: the table's level does not fit; after two refused rounds no more requests."""
+    answer = ['주지약이 말했다. "송청서, 어디 가는 거야?"']           # the model keeps its own level
+    w, c, text, calls = _fix_worker(answer)
+    assert w._speech_fix(c, text, [], '') == text and len(calls) == 2
+    assert w._speech_fix(c, text, [], '') == text and len(calls) == 4
+    assert w._speech_fix(c, text, [], '') == text and len(calls) == 4, 'held: no request any more'
+
+
+def test_a_model_slip_is_corrected_every_time():
+    """빙설아 → 송청서 style slip: the model follows when told, so the pair is never held."""
+    answer = ['주지약이 말했다. "송청서, 어디 가세요?"']
+    w, c, text, calls = _fix_worker(answer)
+    for n in range(3):
+        out = w._speech_fix(c, text, [], '')
+        assert '어디 가세요' in out and len(calls) == 2 * (n + 1)
+    assert not getattr(w, '_speech_held', set())

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>야문 Novel Translator v2.7.7.0 사용 설명서</title>
+<title>야문 Novel Translator v2.7.7.1 사용 설명서</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#f6f8fb; --line:#e5e7eb; --text:#1f2937; --muted:#4b5563;
@@ -84,7 +84,7 @@
     <text x="92" y="103" text-anchor="middle" font-size="30" font-weight="700" fill="#fff" font-family="Malgun Gothic,sans-serif">가</text>
   </svg>
   <div>
-    <h1>야문 Novel Translator v2.7.7.0 사용 설명서</h1>
+    <h1>야문 Novel Translator v2.7.7.1 사용 설명서</h1>
     <p>중국어 · 일본어 · 영어 소설과 문서를 한국어로 번역 · 2026년 11월</p>
   </div>
 </div></header>
@@ -160,6 +160,13 @@
   <li><b>PDF · EPUB도</b> — 글자만 꺼내(PDF는 머리글 · 쪽 번호 · 줄 끊김까지 정리) TXT와 똑같이 번역합니다 (<a href="#pdf">4-4</a>).</li>
   <li><b>원본 보호</b> — 원본 파일은 바꾸지 않고, 결과를 <code>.ko.txt</code> 파일로 따로 저장합니다. 원문에 숨은 저작권 · 배포처 표식(보이지 않는 문자)도 결과에 그대로 남깁니다.</li>
 </ul>
+<div class="box info"><b>v2.7.7.1에서 달라진 점 — 말투표 판정 보완 · 헛된 다시 번역 멈춤</b>
+<ul>
+  <li><b>판정이 모두 같을 때만 확정</b> — 말투표를 만들 때 책의 여러 곳에서 한 쌍의 판정이 하나라도 갈리면(앞은 존댓말, 뒤는 반말처럼 관계가 바뀌는 사이) <b>문맥대로</b>로 두고, 관계·메모에 <code>해요체 → 반말</code>처럼 책 순서대로 적습니다. 이 메모는 번역 지시에도 함께 가서 모델이 관계가 바뀐다는 것을 압니다. 추가 요청이 없어 말투표 만드는 시간은 그대로입니다.</li>
+  <li><b>모델이 따르지 않는 쌍은 다시 번역 멈춤</b> — 말투를 알려 주고 다시 번역했는데 같은 쌍이 두 번 이어서 장면 말투를 지키면, 말투표가 그 대목과 맞지 않는 것으로 보고 이번 번역에서는 그 쌍을 다시 번역하지 않습니다(기록에 남음). 모델의 실수는 다시 번역하면 고쳐지므로 계속 바로잡습니다. 헛된 요청은 쌍마다 최대 두 번이라 번역 시간에 거의 영향이 없습니다.</li>
+  <li><b>말투 적용 칸</b> — "말투표대로(권장)"이 잘려 보이던 칸 폭을 글자에 맞췄습니다.</li>
+</ul>
+</div>
 <div class="box info"><b>v2.7.7.0에서 달라진 점 — 말투 지키기 강화 · 문맥대로 · 회차 원문 병기 · 재정비 시간 안내</b>
 <ul>
   <li><b>말투 적용은 두 가지</b> — <b>말투표대로(권장)</b> / <b>모델에 맡김</b>. 예전 "기본"은 두 사람의 말투가 세 대목 이어서 바뀌면 이야기 속 변화로 보고 고침을 멈췄는데, 모델이 같은 실수를 몇 번 이어 하면(존댓말 쓰던 사이가 몇 문장 연달아 반말) 그 실수를 변화로 받아들이고 그 뒤로 더 번지는 빈틈이 있었습니다. 이제 말투표대로는 장면 대부분이 다른 말투여도 말투표 말투로 다시 번역하고, 도중에 고침을 멈추지 않습니다. 화난 대사 · 욕설, 관계 메모에 "어릴 땐 · 싸울 땐 · 결혼 후"처럼 바뀌는 때가 적힌 쌍은 예전처럼 그대로 둡니다. 예전에 "고정"이나 "기본"을 고른 설정은 말투표대로로 이어집니다. 다시 번역은 다른 말투가 나온 문단만, 청크마다 최대 4문단이라 번역 시간에는 거의 영향이 없습니다.</li>
@@ -1866,6 +1873,6 @@ hauhau-gemma4-26B_IQ4_XS       15 GB    100% GPU     16384</span>
 
 </main>
 </div>
-<footer>야문 Novel Translator v2.7.7.0 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
+<footer>야문 Novel Translator v2.7.7.1 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
 </body>
 </html>
