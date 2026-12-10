@@ -1034,7 +1034,7 @@ class TranslationWorker(QThread):
                 self._speech_mode_value=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
         except Exception:
             pass
-        return getattr(self,'_speech_mode_value','default')
+        return getattr(self,'_speech_mode_value','fixed')
 
     def _speech_fix(self, chunk, text: str, engines, prev: str) -> str:
         """v2.7.6.1: a line between two characters in another speech level than the table
@@ -1049,21 +1049,13 @@ class TranslationWorker(QThread):
         if mode=='model':
             return text      # 모델에 맡김: the level is the model's call; nothing is corrected
         try:
-            from ..speech_check import outliers, keeps_level, update_flow, flow_off
+            from ..speech_check import outliers, keeps_level
             out=parse_tagged_translation(text)
             src={p.pid:p.text for p in chunk.paragraphs}
-            flow=self.__dict__.setdefault('_speech_flow',{})
-            tally={}
-            found=outliers(src, out, rows, skip=flow_off(flow) if mode=='default' else (), tally=tally, strict=(mode=='fixed'))
-            if mode=='default':
-                # v2.7.6.2: a pair that keeps another level over several passages has changed
-                # it in the story; its lines are left as the model wrote them from here on.
-                for sp,li in update_flow(flow, tally):
-                    off=(sp,li) in flow_off(flow)
-                    self.issue.emit(f'{self._chunk_label} · 말투 흐름 · {sp}→{li} '
-                                    + ('말투가 이어서 바뀜 · 이야기 속 변화로 보고 자동 고침 멈춤' if off else '말투표 말투로 돌아옴 · 자동 고침 다시 함'))
-                if found and flow_off(flow):
-                    found=[(q,r) for q,r in found if (r['speaker'],r['listener']) not in flow_off(flow)]
+            # v2.7.7.0: 말투표대로 — a line that strays is translated again even when the scene
+            # has more such lines (a model's repeated mistake is not taken for a change in the
+            # story any more). 문맥대로 rows and rows whose note writes a change are not checked.
+            found=outliers(src, out, rows, strict=True)
         except Exception:
             return text
         if not found:

@@ -143,30 +143,5 @@ def keeps_level(korean: str, speaker: str, level_family: str) -> bool:
     return bool(fams) and fams == {level_family}
 
 
-FLOW_PASSAGES = 3
 
 
-def update_flow(state: dict, tally: dict) -> list:
-    """기본 mode (v2.7.6.2): a pair whose counted lines take another level than the table in
-    FLOW_PASSAGES passages running (at least 2 such lines each time, more than the kept
-    ones) has changed its level in the story, so its lines are no longer corrected; the same
-    number of passages back in the table's level corrects it again. state: {pair: [off, run]}.
-    Returns the pairs that just changed side, for the log."""
-    changed = []
-    for key, (ok, bad) in tally.items():
-        off, run = state.get(key, [False, 0])
-        if bad >= 2 and bad > ok:
-            run = 0 if off else run + 1
-        elif ok >= 2 and ok > bad:
-            run = run + 1 if off else 0
-        else:
-            continue
-        if run >= FLOW_PASSAGES:
-            off, run = not off, 0
-            changed.append(key)
-        state[key] = [off, run]
-    return changed
-
-
-def flow_off(state: dict) -> set:
-    return {k for k, (off, _) in state.items() if off}
