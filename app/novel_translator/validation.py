@@ -717,9 +717,12 @@ def fix_heading_number(body: str, source: str) -> str:
     if len(got) != 1 or len(_NUMBER.findall(source)) != 1 or got[0].start() > 12:
         return body
     text = unicodedata.normalize('NFKC', got[0].group(0))
-    if int(text) == want:
+    src_num = unicodedata.normalize('NFKC', m.group(1) or m.group(2))
+    copied_zero = text.startswith('0') and len(text) > 1 and src_num.startswith('0')
+    if int(text) == want and not copied_zero:
         return body
-    new = str(want).zfill(len(text)) if text.startswith('0') else str(want)
+    # v2.7.8.0: a leading 0 copied from the source (第0363章 -> 제0363장) is dropped: 제363장
+    new = str(want) if copied_zero or not text.startswith('0') else str(want).zfill(len(text))
     return body[:got[0].start()] + new + body[got[0].end():]
 
 

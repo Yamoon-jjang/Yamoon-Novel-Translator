@@ -16,6 +16,7 @@ def test_particle():
 
 
 def _built(qt_app, w):
+    w._terms_tried_sha = w._source_sha()   # v2.7.8.0: the extraction ran (it found no names)
     w._generate_speech()
     assert _wait(qt_app, lambda: w._term_thread is None, 10)
     assert w._speech_rows()

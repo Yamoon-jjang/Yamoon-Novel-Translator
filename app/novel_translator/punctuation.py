@@ -150,7 +150,12 @@ def _english_commas(s: str) -> str:
     return _SPEAKER_COMMA.sub('. ', s)
 
 
+# v2.7.8.0: a model's leftover after a closing quote at the end of a line ("……", true).
+_TRAILING_LITERAL = re.compile(r'(["”」』\'’])[ \t]*,[ \t]*(?:true|false|null|True|False|None)[ \t]*$', re.M)
+
+
 def korean_punctuation(text: str, quote_style: str = 'straight') -> str:
+    text = _TRAILING_LITERAL.sub(r'\1', text or '')
     if not should_clean(text):
         return text
     lines = []

@@ -2121,7 +2121,9 @@ class TranslationWorker(QThread):
                         self.issue.emit(f'청크 {i+1}/{total} · 이전 번역은 그대로 쓰고 아직 번역되지 않은 {len(work.paragraphs)}문단만 요청')
                     chunk_exclusions_now=(list(self._chunk_exclusions), getattr(self,'_extra_kept',set()))
                     text=self._structure_fix(c, text, engines, prev)
-                    text=self._speech_fix(c, text, engines, prev)
+                    # v2.7.8.0: no re-translation of lines in another speech level (v2.7.6.1~):
+                    # it cost time and did not make the speech steadier. The table and 호칭 go in
+                    # every request as before.
                     self._chunk_exclusions, self._extra_kept = chunk_exclusions_now
                 except TranslationCancelled:
                     if partial_base is None:

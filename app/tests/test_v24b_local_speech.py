@@ -102,6 +102,7 @@ def test_memoir_with_no_named_characters_gets_a_speech_table_from_a_local_model(
     w, calls = _memoir_window(qt_app, sandbox, monkeypatch, lambda pid, req: answer)
     try:
         assert w._terms() == {} and w._speech_people() >= 2
+        w._terms_tried_sha = w._source_sha()   # v2.7.8.0: the extraction ran (it found no names)
         w._generate_speech()
         assert _wait(qt_app, lambda: w._term_thread is None, 10)
         assert [(r['speaker'], r['listener'], r['level']) for r in w._speech_rows()] == [('나', '엄마', '해요체'), ('엄마', '나', '반말')]
@@ -118,6 +119,7 @@ def test_cloud_engine_keeps_the_original_request_and_bad_answers_are_logged(qt_a
         return '모르겠습니다. 관계가 분명하지 않아요.' if pid == 'local' else '나\t엄마\t해요체\t모자'
     w, calls = _memoir_window(qt_app, sandbox, monkeypatch, reply)
     try:
+        w._terms_tried_sha = w._source_sha()   # v2.7.8.0: the extraction ran (it found no names)
         w._generate_speech()
         assert _wait(qt_app, lambda: w._term_thread is None, 10)
         assert [c[0] for c in calls] == ['local', 'openai']

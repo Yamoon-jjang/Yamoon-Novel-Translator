@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>야문 Novel Translator v2.7.7.1 사용 설명서</title>
+<title>야문 Novel Translator v2.7.8.0 사용 설명서</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#f6f8fb; --line:#e5e7eb; --text:#1f2937; --muted:#4b5563;
@@ -84,7 +84,7 @@
     <text x="92" y="103" text-anchor="middle" font-size="30" font-weight="700" fill="#fff" font-family="Malgun Gothic,sans-serif">가</text>
   </svg>
   <div>
-    <h1>야문 Novel Translator v2.7.7.1 사용 설명서</h1>
+    <h1>야문 Novel Translator v2.7.8.0 사용 설명서</h1>
     <p>중국어 · 일본어 · 영어 소설과 문서를 한국어로 번역 · 2026년 11월</p>
   </div>
 </div></header>
@@ -160,6 +160,15 @@
   <li><b>PDF · EPUB도</b> — 글자만 꺼내(PDF는 머리글 · 쪽 번호 · 줄 끊김까지 정리) TXT와 똑같이 번역합니다 (<a href="#pdf">4-4</a>).</li>
   <li><b>원본 보호</b> — 원본 파일은 바꾸지 않고, 결과를 <code>.ko.txt</code> 파일로 따로 저장합니다. 원문에 숨은 저작권 · 배포처 표식(보이지 않는 문자)도 결과에 그대로 남깁니다.</li>
 </ul>
+<div class="box info"><b>v2.7.8.0에서 달라진 점 — 정밀 말투 기능의 오류로 인해 일부 기능을 이전 방식으로 되돌림</b>
+<ul>
+  <li><b>되돌린 것</b> — 말투표를 만들 때 빠진 인물을 다시 묻던 단계(빠진 인물 말투 보강)와, 번역 중 다른 말투로 나온 대사를 다시 번역하던 단계를 뺐습니다. 장편에서 시간만 늘고 말투가 더 고르지 않았기 때문입니다. 말투표와 호칭은 예전처럼 매 요청의 번역 지시에 들어갑니다. 말투표에 빠진 인물은 [말투 추가]로 넣으면 됩니다. 아래 v2.7.6~v2.7.7.1 설명 중 "다시 번역", "빠진 인물 보강" 부분은 이제 적용되지 않습니다.</li>
+  <li><b>말투 적용</b> — 말투표대로는 번역 지시에 말투를 넣고, 모델에 맡김은 말투를 넣지 않습니다(호칭은 둘 다 고정).</li>
+  <li><b>호칭 지키기</b> — 이름 없이 嫂子처럼만 불리는 대목에서도 호칭("형수")이 지켜지도록, 호칭이 적힌 줄은 화자만 나와도 보냅니다.</li>
+  <li><b>정리</b> — 대사 끝에 붙어 나오던 <code>, true</code> 같은 찌꺼기를 지우고, 장 제목의 <code>제0363장</code>을 <code>제363장</code>으로 씁니다.</li>
+  <li><b>[말투표 자동 생성]</b> — 인명·용어 추출 전에 누르면 먼저 추출하라고 안내합니다.</li>
+</ul>
+</div>
 <div class="box info"><b>v2.7.7.1에서 달라진 점 — 말투표 판정 보완 · 헛된 다시 번역 멈춤</b>
 <ul>
   <li><b>판정이 모두 같을 때만 확정</b> — 말투표를 만들 때 책의 여러 곳에서 한 쌍의 판정이 하나라도 갈리면(앞은 존댓말, 뒤는 반말처럼 관계가 바뀌는 사이) <b>문맥대로</b>로 두고, 관계·메모에 <code>해요체 → 반말</code>처럼 책 순서대로 적습니다. 이 메모는 번역 지시에도 함께 가서 모델이 관계가 바뀐다는 것을 압니다. 추가 요청이 없어 말투표 만드는 시간은 그대로입니다.</li>
@@ -1873,6 +1882,6 @@ hauhau-gemma4-26B_IQ4_XS       15 GB    100% GPU     16384</span>
 
 </main>
 </div>
-<footer>야문 Novel Translator v2.7.7.1 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
+<footer>야문 Novel Translator v2.7.8.0 · 2026년 12월 · 제작 야문 짱 &amp; Claude · 무료 프로그램 · Copyright © 2026 야문 짱. All rights reserved.</footer>
 </body>
 </html>
