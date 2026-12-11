@@ -8,9 +8,36 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QRectF, QTimer, Qt
+from PySide6.QtCore import QRectF, QTimer, Qt, QSize
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget, QProgressBar
+
+
+PREFERRED_BAR_WIDTH = 240
+MIN_BAR_WIDTH = 135
+
+
+class BottomProgressBar(QProgressBar):
+    """Same preferred/minimum width as the analysis bar. A stretch item gets spare space."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setMinimumWidth(MIN_BAR_WIDTH)
+        self.setMaximumWidth(PREFERRED_BAR_WIDTH)
+
+    def setValue(self, value):
+        super().setValue(value)
+        span=self.maximum()-self.minimum()
+        if span>0:
+            done=max(0,min(span,self.value()-self.minimum()))
+            percent=100.0*done/span
+            self.setFormat('0%' if not done else '100%' if done==span else '<0.1%' if percent<0.1 else f'{percent:.1f}%')
+
+    def sizeHint(self):
+        return QSize(PREFERRED_BAR_WIDTH, max(18, super().sizeHint().height()))
+
+    def minimumSizeHint(self):
+        return QSize(MIN_BAR_WIDTH, max(18, super().minimumSizeHint().height()))
 
 
 class BusyBar(QWidget):
@@ -19,13 +46,21 @@ class BusyBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setMinimumWidth(MIN_BAR_WIDTH)
+        self.setMaximumWidth(PREFERRED_BAR_WIDTH)
         self.setMinimumHeight(18)
         self._t0 = time.monotonic()
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
         self.setToolTip('분석 중입니다 · 엔진의 답을 기다리는 동안이라 진행률(%)을 알 수 없어 움직임으로만 표시합니다')
+
+    def sizeHint(self):
+        return QSize(PREFERRED_BAR_WIDTH, max(18, self.minimumHeight()))
+
+    def minimumSizeHint(self):
+        return QSize(MIN_BAR_WIDTH, max(18, self.minimumHeight()))
 
     def _tick(self):
         self.update()

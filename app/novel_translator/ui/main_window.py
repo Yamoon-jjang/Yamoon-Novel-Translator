@@ -122,6 +122,8 @@ def analysis_step(stage: str) -> str:
         name='작품 개요 만드는 중'
     elif '빠진 인물' in body:
         name='빠진 인물 말투 보강 중'+(' (다시)' if '다시' in body else '')
+    elif '용어' in body or '인명' in body:
+        name='용어 검출 중'
     elif '대사' in body or '분석' in body or '말투' in body:
         name='말투표 만드는 중'
     else:
@@ -225,7 +227,11 @@ class SpeechExtractThread(QThread):
         from ..providers.base import TranslationRequest
         from ..speech_levels import MAX_ROWS, add_genders, settle_votes
         errors=[]; used=set(); requests=0
-        genders={}
+        genders=dict(getattr(self,"cached_genders",{}) or {})
+        scene_mode=bool(getattr(self,'phase3_samples',None))
+        phase6_votes=[]
+        if scene_mode:
+            from ..phase3_detection import parse_scene_answer, settle_scene_votes
         if self.overview:
             # 작품 개요 first: its character genders decide 누나 / 언니 in the table below.
             from ..book_overview import parse_answer, ANSWER_TOKENS
@@ -238,13 +244,14 @@ class SpeechExtractThread(QThread):
                 self.overview_failed.emit(' · '.join(dict.fromkeys(counter.get('errors') or [])) or '쓸 수 있는 답 없음')
             if ov:
                 self.overview_done.emit(ov)
-                genders=ov.get('genders') or {}
-                if genders:
-                    add=lambda pairs: [(sp,add_genders(up,genders)) for sp,up in pairs]
-                    self.prompts=add(self.prompts); self.fallback_prompts=add(self.fallback_prompts)
-                    self.local_prompts=add(self.local_prompts); self.local_fallback_prompts=add(self.local_fallback_prompts)
+                genders=ov.get('genders') or genders
+        if genders or getattr(self,'phase2_gender',False):
+            def add(pairs):
+                return [(sp,_phase2_speech_prompt(add_genders(up,genders)) if getattr(self,'phase2_gender',False) and not scene_mode else add_genders(up,genders)) for sp,up in pairs]
+            self.prompts=add(self.prompts); self.fallback_prompts=add(self.fallback_prompts)
+            self.local_prompts=add(self.local_prompts); self.local_fallback_prompts=add(self.local_fallback_prompts)
 
-        def analyse(system, user, what, local=None):
+        def analyse(system, user, what, local=None, scene=None):
             nonlocal requests
             for provider_id,secret,model,endpoint,opts in self.engines:
                 if self._cancelled():
@@ -262,7 +269,16 @@ class SpeechExtractThread(QThread):
                         secret,self._cancelled)
                     if self._cancelled():
                         return None
-                    parsed=self.parse(resp.text)
+                    if scene_mode and scene is not None:
+                        diagnostics=[]
+                        parsed=parse_scene_answer(resp.text,self.phase3_names,scene,diagnostics)
+                        try:
+                            import json
+                            _save_analysis_answer('인물 말투표 선정 원문',what,label,model,scene)
+                            _save_analysis_answer('인물 말투표 채택·탈락',what,label,model,json.dumps(diagnostics,ensure_ascii=False))
+                        except Exception: pass
+                    else:
+                        parsed=self.parse(resp.text)
                 except Exception as e:
                     if self._cancelled():
                         return None
@@ -286,24 +302,79 @@ class SpeechExtractThread(QThread):
         # One 6,000-character sample per request; a long book gets up to three samples from
         # different parts of it (v2.7.4), and a pair seen in several takes the level most
         # of them chose. A short book is still one request, as before.
+        def enrich_addresses(frozen):
+            nonlocal requests
+            if not scene_mode or not frozen or self._cancelled(): return frozen
+            from ..phase3_detection import address_only_plan, address_only_prompt, address_only_parse, address_only_merge
+            import json
+            try:
+                plans=address_only_plan(frozen,self.phase3_samples,self.phase3_names,genders)
+            except Exception as exc:
+                _save_analysis_answer('호칭 보완','표본 준비 실패 · 기존 말투표 유지','local','',type(exc).__name__)
+                return frozen
+            engine=next((e for e in self.engines if e[0] in used),None)
+            if not engine: return frozen
+            provider_id,secret,model,endpoint,opts=engine
+            label=ENGINE_LABELS.get(provider_id,provider_id)
+            observations=[]; address_requests=0
+            for n,batch in enumerate(plans,1):
+                if self._cancelled(): return frozen
+                what=f'③ 호칭만 보완 {n}/{len(plans)}묶음 · {len(batch)}후보'
+                try:
+                    sys_p,user_p=address_only_prompt(batch)
+                    _save_analysis_answer('호칭 보완 선정 원문',what,label,model,user_p)
+                    self.stage.emit(what+f' · {label} 요청 중 (말투 확정 후 별도 요청 {n}회째)')
+                    requests+=1; address_requests+=1
+                    resp=_call_until_cancelled(_make_provider(provider_id,endpoint,opts),
+                        TranslationRequest(model,sys_p,user_p,timeout=40,purpose='json' if provider_id=='local' else 'analysis',cancel=self._cancelled,
+                                           max_output=1400,partial_ok=True),secret,self._cancelled)
+                    if self._cancelled(): return frozen
+                    diagnostics=[]
+                    parsed=address_only_parse(resp.text,batch,diagnostics)
+                    _save_analysis_answer('호칭 보완 모델 응답',what,label,model,resp.text)
+                    _save_analysis_answer('호칭 보완 채택·탈락',what,label,model,json.dumps(diagnostics,ensure_ascii=False))
+                    observations.extend(parsed)
+                except Exception as exc:
+                    if self._cancelled(): return frozen
+                    _save_analysis_answer('호칭 보완 실패',what+' · 재요청 없음',label,model,type(exc).__name__)
+            try:
+                diagnostics=[]
+                enriched=address_only_merge(frozen,observations,diagnostics)
+                _save_analysis_answer('호칭 보완 최종 근거','', 'final','',json.dumps(diagnostics,ensure_ascii=False))
+                _save_analysis_answer('호칭 보완 최종 채택',f'{len(enriched)}쌍 · 호칭 {sum(bool(r.get("address")) for r in enriched)}쌍 · 별도 AI 요청 {address_requests}회','final','',json.dumps(enriched,ensure_ascii=False))
+                return enriched
+            except Exception as exc:
+                _save_analysis_answer('호칭 보완 실패','최종 검증 실패 · 기존 말투표 유지','final','',type(exc).__name__)
+                return frozen
+
         results=[]; failed_main=0
         for n,(system,user) in enumerate(self.prompts):
             what='전체 대사 분석' if len(self.prompts)==1 else f'대사 분석 {n+1}/{len(self.prompts)}묶음'
             if self.overview: what='② 말투 '+what.replace('대사 ','')
-            result=analyse(system,user,what,self.local_prompts[n] if n<len(self.local_prompts) else None)
+            result=analyse(system,user,what,self.local_prompts[n] if n<len(self.local_prompts) else None,self.phase3_samples[n] if scene_mode else None)
             if result is None:
                 self.done.emit(False,'사용자 취소'); return
             if result: results.append(result)
             else: failed_main+=1
         if results:
             # v2.7.7.0: a pair the samples did not agree on is left open (문맥대로), not forced.
-            rows,voted,opened=settle_votes(results)
+            rows,voted,opened=settle_scene_votes(results,self.phase3_names.values(),genders,phase6_votes) if scene_mode else settle_votes(results)
             # 호칭 as the speaker's gender says it, in the table the user sees too (v2.7.4).
             from ..speech_levels import apply_genders
-            rows=apply_genders(rows,genders)[:MAX_ROWS]
+            if not scene_mode: rows=(_phase2_gender_rows(rows,genders) if getattr(self,'phase2_gender',False) else apply_genders(rows,genders))[:60]
             rows,filled=self._fill_missing(rows,analyse,genders)
             if rows is None:
                 self.done.emit(False,'사용자 취소'); return
+            if scene_mode:
+                try:
+                    import json
+                    _save_analysis_answer('인물 말투표 최종 판정 근거','', 'final','',json.dumps(phase6_votes,ensure_ascii=False))
+                    _save_analysis_answer('인물 말투표 최종 채택',f'{len(rows)}쌍 · 호칭 {sum(bool(r.get("address")) for r in rows)}쌍 · AI 요청 {requests}회','final','',json.dumps(rows,ensure_ascii=False))
+                except Exception: pass
+            if scene_mode:
+                rows=enrich_addresses(rows)
+                if self._cancelled():
+                    self.done.emit(False,'사용자 취소'); return
             self.done.emit(True,{'rows':rows, 'parts':len(self.prompts),'failed':failed_main,
                                  'errors':errors,'used':sorted(used),
                                  'requests':requests,'conflicts':0,'voted':voted,'filled':filled,'opened':opened})
@@ -313,17 +384,20 @@ class SpeechExtractThread(QThread):
         if not self.fallback_prompts:
             self.done.emit(False,' · '.join(dict.fromkeys(errors)) or '유효한 인물 관계 없음')
             return
-        grouped={}; conflicts=set(); failed=0
+        grouped={}; conflicts=set(); failed=0; scene_results=[]
         for part_no,(system,user) in enumerate(self.fallback_prompts,1):
             if self._cancelled():
                 self.done.emit(False,'사용자 취소'); return
             result=analyse(system,user,('② 말투 ' if self.overview else '')+f'나눠서 분석 {part_no}/{len(self.fallback_prompts)}묶음',
-                           self.local_fallback_prompts[part_no-1] if part_no<=len(self.local_fallback_prompts) else None)
+                           self.local_fallback_prompts[part_no-1] if part_no<=len(self.local_fallback_prompts) else None,
+                           self.phase3_fallback_samples[part_no-1] if scene_mode else None)
             if result is None:
                 self.done.emit(False,'사용자 취소'); return
             if not result:
                 failed+=1
                 continue
+            if scene_mode:
+                scene_results.append(result); continue
             for row in result:
                 key=(row['speaker'],row['listener'])
                 if key not in grouped:
@@ -336,17 +410,31 @@ class SpeechExtractThread(QThread):
                         conflicts.add(key)
         from ..speech_levels import apply_genders, CONTEXT_LEVEL
         # v2.7.7.0: a pair whose levels conflicted stays in the table as 문맥대로 (호칭 kept).
-        rows=apply_genders([dict(row,level=CONTEXT_LEVEL) if key in conflicts else row for key,row in grouped.items()][:MAX_ROWS],genders)
+        if scene_mode:
+            rows,voted,opened=settle_scene_votes(scene_results,self.phase3_names.values(),genders,phase6_votes)
+        else:
+            rows=[dict(row,level=CONTEXT_LEVEL) if key in conflicts else row for key,row in grouped.items()][:60]
+            rows=_phase2_gender_rows(rows,genders) if getattr(self,'phase2_gender',False) else apply_genders(rows,genders)
         if not rows:
             self.done.emit(False,' · '.join(dict.fromkeys(errors)) or '확실한 인물 관계 없음')
             return
         rows,filled=self._fill_missing(rows,analyse,genders)
         if rows is None:
             self.done.emit(False,'사용자 취소'); return
+        if scene_mode:
+            try:
+                import json
+                _save_analysis_answer('인물 말투표 최종 판정 근거','나눠서 분석','final','',json.dumps(phase6_votes,ensure_ascii=False))
+                _save_analysis_answer('인물 말투표 최종 채택',f'{len(rows)}쌍 · 호칭 {sum(bool(r.get("address")) for r in rows)}쌍 · AI 요청 {requests}회','final','',json.dumps(rows,ensure_ascii=False))
+            except Exception: pass
+        if scene_mode:
+            rows=enrich_addresses(rows)
+            if self._cancelled():
+                self.done.emit(False,'사용자 취소'); return
         self.done.emit(True,{'rows':rows,'parts':len(self.fallback_prompts),
                              'failed':failed,'errors':errors,'used':sorted(used),
-                             'requests':requests,'conflicts':len(conflicts),'filled':filled,
-                             'opened':[(k[0],k[1],[]) for k in conflicts]})
+                             'requests':requests,'conflicts':voted if scene_mode else len(conflicts),'filled':filled,
+                             'opened':opened if scene_mode else [(k[0],k[1],[]) for k in conflicts]})
 
     def _fill_one(self, item, analyse, genders):
         from ..speech_levels import add_genders
@@ -438,6 +526,8 @@ class TermExtractThread(QThread):
         return getattr(self,'_cancel_requested',False) or self.isInterruptionRequested()
 
     def run(self):
+        if getattr(self,"expanded_batches",None):
+            return self._run_expanded_terms()
         from ..providers.base import TranslationRequest
         errors=[]
         for provider_id,secret,model,endpoint,options in self.engines:
@@ -474,6 +564,88 @@ class TermExtractThread(QThread):
                 self.attempt_failed.emit(f'{ENGINE_LABELS.get(provider_id,provider_id)} 실패 · '+(kind+' · ' if kind else '')+str(e).strip().replace('\n',' ')[:100])
         self.done.emit(False,'사용자 취소' if self._cancelled() else (' · '.join(errors) or '응답 없음'))
 
+
+    def _run_expanded_terms(self):
+        """Phase 2: same batches and original parser, whole-pool recognition for Chinese.
+        One request per batch on success, original engine fallback on failures.
+        No AI review, no repair/re-extraction stage for CJK. Keep the same provider
+        instance across batches (particularly the Ollama context allocation).
+        """
+        from ..providers.base import TranslationRequest
+        from ..term_extraction import drop_name_phrases
+        batches=self.expanded_batches
+        all_candidates=list(dict(kv for group,_,_,_ in batches for kv in group).items())
+        aliases={}
+        if self.lang=='zh':
+            from ..zh_variants import to_simplified
+            all_candidates,aliases=_phase2_aliases(all_candidates,to_simplified)
+        out={}; totals={}; failed=[]; used=[]; providers={}; requests=0
+        for number,(cands,system,user,user_local) in enumerate(batches,1):
+            what=f'인명·용어 추출 {number}/{len(batches)}묶음'
+            errors=[]; ok=False
+            for engine_index,(provider_id,secret,model,endpoint,options) in enumerate(self.engines):
+                if self._cancelled():
+                    self.done.emit(False,'사용자 취소'); return
+                label=ENGINE_LABELS.get(provider_id,provider_id)
+                self.stage.emit(f'{what} · {label} 요청 중'+(' · 앞 엔진: '+errors[-1][:60] if errors else ''))
+                try:
+                    if engine_index not in providers:
+                        providers[engine_index]=_make_provider(provider_id,endpoint,options)
+                    provider=providers[engine_index]
+                    prompt=user_local if provider_id=='local' and user_local else user
+                    requests+=1
+                    resp=_call_until_cancelled(provider,
+                        TranslationRequest(model,system,prompt,timeout=60,purpose='json',cancel=self._cancelled,
+                                           max_output=3072,partial_ok=True),secret,self._cancelled)
+                    if self._cancelled():
+                        self.done.emit(False,'사용자 취소'); return
+                    rep={}
+                    # All actual candidates can be recognized even if a different batch
+                    # supplies their full name. Unambiguous script aliases map to the source.
+                    result=parse_glossary(resp.text,all_candidates if self.lang=='zh' else cands,strict=True,known=self.known,report=rep,lang=self.lang)
+                    result=self._repair(provider,model,secret,result,rep)  # original CJK branch: no request
+                    # The original parser permits full-name expansions of fragments. Only keep
+                    # expansions actually present in this book (literal check, not an AI review).
+                    mapped={a:b for a,b in result.items() if a not in aliases}
+                    for a,b in result.items():
+                        if a in aliases: mapped.setdefault(aliases[a],b)
+                    absent=sum(a not in self.expanded_source for a in mapped)
+                    result={a:b for a,b in mapped.items() if a in self.expanded_source}
+                    rep['not_candidate']=rep.get('not_candidate',0)+absent
+                    for k,v in rep.items():
+                        if isinstance(v,int): totals[k]=totals.get(k,0)+v
+                    for a,b in result.items(): out.setdefault(a,b)
+                    if label not in used: used.append(label)
+                    try:
+                        _save_analysis_answer('인명·용어 추출',f'{what} · 후보 {len(cands)}개 · 응답 {rep.get("answer",0)}개 · 채택 {len(result)}개',label,model,resp.text)
+                    except Exception: pass  # diagnostics must not repeat a successful request
+                    ok=True  # an empty, valid JSON answer is not an error
+                    break
+                except Exception as e:
+                    if self._cancelled():
+                        self.done.emit(False,'사용자 취소'); return
+                    kind=getattr(getattr(e,'kind',None),'value','') or type(e).__name__
+                    detail=f'{label} {kind} · {str(e).strip()[:100]}'
+                    errors.append(detail); self.attempt_failed.emit(f'{what} · {detail}')
+            if not ok:
+                failed.append(number)
+                self.attempt_failed.emit(f'{what} · 분석 실패 · 다른 묶음의 정상 결과는 유지')
+        if self._cancelled():
+            self.done.emit(False,'사용자 취소'); return
+        # The original phrase filter is applied to the merged result as well as each
+        # individual batch, so splitting cannot hide a longer name in another batch.
+        kept=drop_name_phrases(out,self.known)
+        if self.lang=='zh' and len(self.expanded_source)>=200_000:
+            from ..phase3_detection import drop_attached_narration
+            kept=drop_attached_narration(kept,self.known,self.expanded_source)
+        totals['phrase']=totals.get('phrase',0)+len(out)-len(kept)
+        totals['kept']=len(kept)
+        self.report=dict(totals,engine=' / '.join(used),requests=requests,failed_batches=failed,batches=len(batches))
+        self.stage.emit(f'인명·용어 추출 완료 · {len(kept)}개 · AI 요청 {requests}회'+(f' · 실패 묶음 {len(failed)}개' if failed else ''))
+        if kept:
+            self.done.emit(True,kept)
+        else:
+            self.done.emit(False,'유효한 인명·용어 없음'+(f' · 실패 묶음 {len(failed)}/{len(batches)}' if failed else ''))
 
     def _repair(self, provider, model, secret, result, rep):
         """English: one more short request for names that came back half converted (엠ily)
@@ -547,6 +719,300 @@ class ElidedLabel(QLabel):
     def text(self):return self._full_text
     def resizeEvent(self,event):
         super().resizeEvent(event);self.setText(self._full_text)
+
+class BottomWidthLabel(ElidedLabel):
+    """Stable preferred width for status, bounded actual width for a running clock."""
+    def __init__(self,text='',parent=None,preferred=None,minimum=0,maximum=320):
+        self._preferred_width=preferred
+        self._minimum_width=minimum
+        self._maximum_width=maximum
+        super().__init__(text,parent,mode=Qt.ElideRight if preferred is None else Qt.ElideMiddle)
+        self.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Preferred)
+        self.setMinimumWidth(minimum)
+        self.setMaximumWidth(maximum)
+
+    def sizeHint(self):
+        hint=super().sizeHint()
+        width=self._preferred_width
+        if width is None:
+            width=self.fontMetrics().horizontalAdvance(getattr(self,'_full_text',''))+self.PAD+6 if getattr(self,'_full_text','') else 0
+        hint.setWidth(max(self._minimum_width,min(self._maximum_width,width)))
+        return hint
+
+    def minimumSizeHint(self):
+        hint=super().minimumSizeHint(); hint.setWidth(self._minimum_width); return hint
+
+    def setText(self,text):
+        super().setText(text)
+        if self._preferred_width is None:
+            # Keep elapsed time readable; when genuinely narrow, only the tail elides.
+            width=self.fontMetrics().horizontalAdvance(str(text))+self.PAD+6 if text else 0
+            self.setMinimumWidth(min(220,width))
+        self.updateGeometry()
+
+
+# Phase 2: bounded source coverage and unambiguous script aliases. No additional AI calls.
+def _phase2_candidates(text, lang, finder=None):
+    from collections import Counter
+    finder = finder or term_candidates
+    base = list(dict(finder(text, lang, limit=500)).items())
+    if lang != 'zh' or len(text) < 200_000:
+        return base
+    # Keep the original top 300, distribute the remainder over actual source windows.
+    # Up to 8 x 120k characters; do not rescan the entire book once per region.
+    result = dict(base[:300]); n = len(text)
+    windows = []
+    parts=min(8,max(2,n//120_000)); width=min(120_000,n//parts)
+    for i in range(parts):
+        start = (n-width)*i//(parts-1)
+        end = start+width
+        windows.append(text[start:end])
+    # Explicit recurring speakers are proposals only, never auto-confirmed names.
+    verb=r'(?:笑道|說道|说道|問道|问道|答道|回道|叫道|低聲道|低声道|冷聲道|冷声道|道)'
+    before=re.compile(r'(?:^|[。！？!?；;\n\r])\s*([一-龥]{2,6}?)'+verb+r'\s*[：:]\s*[“「『"]',re.M)
+    after=re.compile(r'[”」』"]\s*[，,]?\s*([一-龥]{2,6}?)'+verb+r'\s*[。！？!?；;，,\n]')
+    hits=Counter(m.group(1) for w in windows for p in (before,after) for m in p.finditer(w))
+    from ..term_extraction import is_not_name
+    added=0
+    for key,count in hits.most_common():
+        if count<3 or added>=40 or len(result)>=500: break
+        if key not in result and not is_not_name(key):
+            result[key]=text.count(key); added+=1
+    local=[list(dict(finder(w,lang,limit=60)).items()) for w in windows]
+    # Round-robin by local rank: late regions cannot be crowded out by early regions.
+    for rank in range(max(map(len,local),default=0)):
+        for rows in local:
+            if len(result)>=500: break
+            if rank<len(rows):
+                key,count=rows[rank]
+                if key not in result: result[key]=text.count(key)
+        if len(result)>=500: break
+    for key,count in base:
+        if len(result)>=500: break
+        result.setdefault(key,count)
+    return list(result.items())
+
+
+def _phase2_contexts(text,cands):
+    # One example per candidate as in Phase 1, but choose a better actual occurrence.
+    # Do not double every input's length. No full-novel normalization or AI here.
+    out={}; n=len(text)
+    for key,_ in cands:
+        if not key or key in out: continue
+        positions=set()
+        for j in range(3):
+            i=text.find(key,n*j//3,n*(j+1)//3)
+            if i>=0: positions.add(i)
+        if not positions:
+            i=text.find(key)
+            if i<0: continue
+            positions.add(i)
+        def quality(i):
+            tail=text[i+len(key):i+len(key)+8]
+            sample=text[max(0,i-18):min(n,i+len(key)+18)]
+            return (bool(re.match(r'(?:說|说|問|问|答|笑道|冷聲|冷声|道[：:])',tail)),
+                    bool(re.search(r'[“”「」『』：:]',sample)),len(sample),-i)
+        i=max(positions,key=quality)
+        out[key]=re.sub(r'\s+',' ',text[max(0,i-18):min(n,i+len(key)+18)]).strip()
+    return out
+
+
+def _phase2_aliases(cands, normalize):
+    originals=dict(cands); groups={}
+    for key in originals:
+        groups.setdefault(normalize(key),set()).add(key)
+    aliases={key:next(iter(values)) for key,values in groups.items()
+             if len(values)==1 and key not in originals}
+    allowed=list(originals.items())+[(k,originals[v]) for k,v in aliases.items()]
+    return allowed,aliases
+
+
+def _phase2_gender_rows(rows,genders):
+    # Existing speaker-based correction, plus fail-open contextual address for unknown
+    # genders. Do not guess that a speaker is female just because the model wrote 언니.
+    from ..speech_levels import address_for_gender, speaker_gender
+    result=[]; genders=dict(genders or {})
+    for row in rows:
+        r=dict(row); a=str(r.get('address') or '').strip()
+        sp=r.get('speaker'); li=r.get('listener')
+        # Do not infer a gender from a newly guessed relationship note.
+        g=speaker_gender(sp,'',genders)
+        m=re.search(r'(오라버니|언니님|오빠님|누나님|언니|오빠|누나|누님|형님|형)$',a)
+        if not m:
+            if g!='female' and '언니' in a: r['address']=''
+            result.append(r); continue
+        word=m.group(1); head=a[:m.start()]
+        if any(c in a for c in ('/','·','|','→')):
+            r['address']=''; result.append(r); continue
+        if word in ('언니님','오빠님','누나님'):
+            word=word[:-1]; a=head+word
+        if word in ('형','형님') and head and not head.endswith(' '):
+            if g!='female' and '언니' in a: r['address']=''
+            result.append(r); continue  # 사형, 의형, etc. are titles, not kinship
+        listener=genders.get(li,'')
+        target='female' if word in ('언니','누나','누님') else 'male'
+        if listener in ('male','female') and listener!=target:
+            r['address']=''
+        elif g not in ('male','female'):
+            r['address']=''  # no unsupported gendered fixed address
+        elif g=='male' and a.endswith('새언니'):
+            r['address']=''  # not the older-sister meaning; leave the source to decide
+        else:
+            r['address']=address_for_gender(a,g)
+        if g=='male' and '언니' in r.get('address',''): r['address']=''
+        result.append(r)
+    return result
+
+
+def _phase2_speech_prompt(user):
+    # One concise clarification in the existing analysis request only.
+    return user.replace('[OUTPUT]', 'Address: identify the actual speaker and listener, not a third person mentioned. '
+                        'For an actual older-sister kinship or familiar address use 누나/누님 for a male speaker and 언니 for a female speaker. '
+                        'For an actual older-brother address use 형/형님 for a male speaker and 오빠/오라버니 for a female speaker. '
+                        'Do not invent kinship from age alone. Leave the address empty if its meaning or the speaker\'s gender is unclear.\n\n[OUTPUT]',1)
+
+
+from PySide6.QtWidgets import QStyledItemDelegate
+from PySide6.QtGui import QKeySequence
+
+
+class _TableHistoryDelegate(QStyledItemDelegate):
+    def __init__(self,table):
+        super().__init__(table); self.table=table
+
+    def setModelData(self,editor,model,index):
+        before=self.table.capture() if self.table.history_editable() else None
+        super().setModelData(editor,model,index)
+        # This replaces the original commitData->rename connection, preserving one
+        # synchronous rename, so undo includes any dependent speech-table renames.
+        if self.table.kind=='terms': self.table.owner._term_user_committed()
+        if before is not None: self.table.record(before)
+
+
+class HistoryTable(QTableWidget):
+    """Table-local edit history; no cross-book or stale automatic-data restoration."""
+    def __init__(self,owner,kind,columns):
+        super().__init__(0,columns,owner)
+        self.owner=owner; self.kind=kind; self._undo=[]; self._redo=[]
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setItemDelegate(_TableHistoryDelegate(self))
+
+    def history_editable(self):
+        return self.isEnabled() and self.editTriggers()!=QAbstractItemView.NoEditTriggers
+
+    def _scope(self):
+        o=self.owner
+        return (getattr(o,'input_mode',None),getattr(o,'source_path',None),
+                getattr(o,'batch_root',None),getattr(o,'_batch_scope',None),
+                getattr(getattr(getattr(o,'pm',None),'active',None),'id',None),
+                getattr(o,'source_text',None))
+
+    def _state(self):
+        rows=[]
+        for r in range(self.rowCount()):
+            cells=[]
+            for c in range(self.columnCount()):
+                combo=self.cellWidget(r,c) if self.kind=='speech' and c==2 else None
+                item=self.item(r,c)
+                cells.append(combo.currentText() if combo else item.text() if item else '')
+            rows.append(tuple(cells))
+        o=self.owner
+        if self.kind=='terms':
+            return (tuple(rows),tuple(sorted(getattr(o,'_term_locks',{}).items())))
+        return (tuple(rows),bool(getattr(o,'_speech_done_saved',False)),frozenset(getattr(o,'_speech_tried',set())))
+
+    def capture(self):
+        other=getattr(self.owner,'speech_table',None) if self.kind=='terms' else None
+        return self._scope(),self._state(),other._state() if isinstance(other,HistoryTable) else None
+
+    def record(self,before):
+        if before is None: return
+        after=self.capture()
+        if before[0]!=after[0] or before[1:]==after[1:]: return
+        if self._undo:
+            prev,expected=self._undo[-1]
+            if expected[:2]!=before[:2] or (prev[2]!=expected[2] and expected[2]!=before[2]):
+                self._undo.clear()
+        self._undo.append((before,after)); del self._undo[:-40]; self._redo.clear()
+
+    def _restore(self,state):
+        o=self.owner; rows=state[0]
+        blocked=self.blockSignals(True); updates=self.updatesEnabled(); self.setUpdatesEnabled(False)
+        old_internal=getattr(o,'_term_internal_edit',False); old_mark=getattr(o,'_marking_terms',False)
+        try:
+            if self.kind=='terms':
+                o._term_internal_edit=True; o._marking_terms=True
+                self.setRowCount(0)
+                for row in rows:
+                    i=self.rowCount(); self.insertRow(i)
+                    for c,value in enumerate(row): self.setItem(i,c,QTableWidgetItem(value))
+                o._term_locks=dict(state[1]); o._term_seen=o._terms()
+                o._marking_terms=old_mark; o._mark_suspicious_terms(); o._update_terms_tab_title()
+            else:
+                self.setRowCount(0)
+                for row in rows:
+                    o._add_speech_row(dict(zip(('speaker','listener','level','address','note'),row)))
+                o._speech_done_saved=state[1]; o._speech_tried=set(state[2])
+                o._update_speech_tab_title()
+        finally:
+            o._term_internal_edit=old_internal; o._marking_terms=old_mark
+            self.blockSignals(blocked); self.setUpdatesEnabled(updates)
+
+    def apply_history(self,redo=False):
+        if not self.history_editable(): return
+        stack=self._redo if redo else self._undo
+        dest=self._undo if redo else self._redo
+        if not stack: return
+        before,after=stack[-1]; expected,target=(before,after) if redo else (after,before)
+        now=self.capture()
+        if now[:2]!=expected[:2]:
+            # A new source, regeneration, import, or other automatic modification
+            # invalidates stale snapshots. Never overwrite that newer information.
+            self._undo.clear(); self._redo.clear(); return
+        linked=before[2]!=after[2]
+        if linked and now[2]!=expected[2]:
+            self.owner.status.setText('연결된 인물 말투표가 변경되어 이 용어 편집은 되돌릴 수 없습니다.'); return
+        self._restore(target[1])
+        if linked and target[2] is not None: self.owner.speech_table._restore(target[2])
+        stack.pop(); dest.append((before,after))
+        self.owner._save_workspace()
+        self.owner.status.setText(('다시 실행' if redo else '실행 취소')+' · '+('확정 용어집' if self.kind=='terms' else '인물 말투표'))
+
+    def record_combo(self,combo):
+        previous=combo.property('_history_level'); current=combo.currentText()
+        combo.setProperty('_history_level',current)
+        if not self.history_editable() or previous is None or previous==current: return
+        row=next((r for r in range(self.rowCount()) if self.cellWidget(r,2) is combo),None)
+        if row is None: return
+        scope,state,linked=self.capture(); rows=list(state[0]); cells=list(rows[row]); cells[2]=str(previous); rows[row]=tuple(cells)
+        self.record((scope,(tuple(rows),*state[1:]),linked))
+
+    def _shortcut(self,event):
+        keys=QKeySequence.StandardKey
+        if event.matches(keys.SelectAll): self.selectAll(); return True
+        if (event.matches(keys.Redo) or (event.key()==Qt.Key_Z and event.modifiers()==(Qt.ControlModifier|Qt.ShiftModifier))
+                or (event.key()==Qt.Key_Y and event.modifiers()==Qt.ControlModifier)):
+            self.apply_history(True); return True
+        if event.matches(keys.Undo): self.apply_history(); return True
+        if event.key()==Qt.Key_Delete and event.modifiers()==Qt.NoModifier:
+            if self.history_editable():
+                if self.kind=='terms': self.owner._delete_term_rows()
+                else: self.owner._delete_speech_rows()
+            return True
+        return False
+
+    def keyPressEvent(self,event):
+        if self.state()!=QAbstractItemView.EditingState and self._shortcut(event): event.accept(); return
+        super().keyPressEvent(event)
+
+    def eventFilter(self,obj,event):
+        if isinstance(obj,QComboBox) and event.type()==QEvent.KeyPress and not obj.view().isVisible():
+            if event.key()==Qt.Key_Delete and event.modifiers()==Qt.NoModifier and self.history_editable() and not self.selectedIndexes():
+                row=next((r for r in range(self.rowCount()) if self.cellWidget(r,2) is obj),None)
+                if row is not None: self.setCurrentCell(row,2)
+            if self._shortcut(event): event.accept(); return True
+        return super().eventFilter(obj,event)
+
 
 class FitComboBox(QComboBox):
     """A combo box that is always wide enough for its longest item. With the window's
@@ -736,7 +1202,7 @@ class MainWindow(QMainWindow):
         first_label.setWordWrap(True)
         first_layout.addWidget(first_label)
         first_row=QHBoxLayout()
-        for title, provider in (('Gemini 키 연결','gemini'),('OpenAI 키 연결','openai'),('로컬 LLM 연결','local')):
+        for title, provider in (('로컬 LLM 연결','local'),('Gemini 키 연결','gemini'),('OpenAI 키 연결','openai')):
             btn=QPushButton(title)
             btn.clicked.connect(lambda _checked=False, kind=provider: self.open_api(kind))
             first_row.addWidget(btn)
@@ -1000,7 +1466,7 @@ class MainWindow(QMainWindow):
         self.name_option.setToolTip('자동 추출과 번역 모두 이 방식을 따릅니다. 바꾸면 이미 확정 용어집에 있는 이름을 새 방식으로 다시 뽑을지 묻습니다.')
         self.name_option.currentIndexChanged.connect(self._name_option_changed)
         nrow.addWidget(self.name_option_label); nrow.addWidget(self.name_option,1); nrow.addStretch(1); tv.addLayout(nrow)
-        self.term_table=QTableWidget(0,2); self.term_table.setHorizontalHeaderLabels(['원문 용어','확정 한국어'])
+        self.term_table=HistoryTable(self,'terms',2); self.term_table.setHorizontalHeaderLabels(['원문 용어','확정 한국어'])
         self.term_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); tv.addWidget(self.term_table,1); self.term_table.setMinimumHeight(150); self.term_table.verticalHeader().setVisible(False)
         self._marking_terms=False; self.term_table.itemChanged.connect(lambda _i: self._mark_suspicious_terms())
         self.term_table.itemChanged.connect(self._term_manual_edit)
@@ -1012,8 +1478,8 @@ class MainWindow(QMainWindow):
         for sig in (self.term_table.model().dataChanged,self.term_table.model().rowsInserted,
                     self.term_table.model().rowsRemoved,self.term_table.model().modelReset):
             sig.connect(lambda *_: self._schedule_term_seen())
-        self.term_table.itemDelegate().commitData.connect(lambda _e: self._term_user_committed())
-        ta=QHBoxLayout(); self.term_add=QPushButton('용어 추가'); self.term_add.clicked.connect(self._add_term_row); self.term_delete=QPushButton('선택 삭제'); self.term_delete.clicked.connect(self._delete_term_rows)
+        # HistoryTable delegate commits and synchronizes a renamed name exactly once.
+        ta=QHBoxLayout(); self.term_add=QPushButton('용어 추가'); self.term_add.clicked.connect(self._add_term_row); self.term_delete=QPushButton('선택 삭제'); self.term_delete.clicked.connect(self._delete_term_rows); self.term_delete.setToolTip('선택 행 삭제 · Delete · Ctrl+Z 실행 취소 · Ctrl+Y 다시 실행')
         self.term_import=QPushButton('TSV 가져오기'); self.term_import.clicked.connect(self._import_terms); self.term_export=QPushButton('TSV 내보내기'); self.term_export.clicked.connect(self._export_terms)
         self.term_extract=QPushButton('인명·용어 자동 추출'); self.term_extract.setToolTip('원문에서 자주 나오는 단어 후보만(본문 문장 없이) 모델에 보내 인명·지명·고유 용어와 한국어 표기를 제안받습니다. 결과를 확인·수정한 뒤 번역을 시작하세요. 요청 1회.')
         self.term_extract.clicked.connect(self._extract_terms)
@@ -1052,7 +1518,8 @@ class MainWindow(QMainWindow):
         self.auto_refine.toggled.connect(self._auto_refine_toggled)
         api_row=QHBoxLayout(); api_row.setSpacing(10); api_row.addWidget(self.api_runtime_label,1); api_row.addWidget(self.auto_refine)
         layout.addLayout(api_row)
-        bottom=QHBoxLayout(); self.progress=QProgressBar(); self.progress.setValue(0); self.status=ElidedLabel('대기 중'); self.status.setMinimumWidth(320)
+        from .busy_bar import BottomProgressBar, BusyBar
+        bottom=QHBoxLayout(); self.progress=BottomProgressBar(); self.progress.setValue(0); self.status=BottomWidthLabel('대기 중',preferred=210,minimum=115,maximum=210)
         self.open_result=QPushButton('결과 폴더 열기'); self.open_result.setEnabled(False); self.open_result.clicked.connect(self._open_result_folder)
         self.cleanreader_btn=QPushButton('클린리더로 열기'); self.cleanreader_btn.setEnabled(False); self.cleanreader_btn.clicked.connect(self._open_in_cleanreader)
         self.cleanreader_btn.setToolTip('번역 결과를 야문 클린리더(문단 정리기)로 엽니다. 폴더 번역이면 결과 파일 전체를 일괄 변환 창으로 엽니다.\n'
@@ -1066,13 +1533,12 @@ class MainWindow(QMainWindow):
         self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(40); self.pause_btn.setEnabled(False); self._user_paused=False
         self.pause_btn.setToolTip('진행 중이던 요청 하나를 마무리한 뒤 멈춥니다. [다시 진행]을 누르면 그 자리에서 이어서 번역합니다. (폴더 작업이면 다음 파일도 멈춘 상태로 기다립니다)')
         self.pause_btn.clicked.connect(self._toggle_pause)
-        self.time_label=QLabel(''); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
+        self.time_label=BottomWidthLabel('',maximum=480); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
         self.time_label.setToolTip('번역에 걸린 시간 (사용자 일시정지 시간 제외)')
         self._job_t0=None; self._job_paused_total=0.0; self._job_paused_at=None; self._last_job_seconds=None; self._prog=(0,0); self._prog_start=None
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
-        from .busy_bar import BusyBar
         self.busy_bar=BusyBar(); self.busy_bar.hide()   # analysis steps: a calm moving bar, not a stuck 0 % (v2.7.4)
-        bottom.addWidget(self.status,3); bottom.addWidget(self.progress,2); bottom.addWidget(self.busy_bar,2); bottom.addWidget(self.time_label); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
+        bottom.addWidget(self.status); bottom.addWidget(self.progress); bottom.addWidget(self.busy_bar); bottom.addWidget(self.time_label); bottom.addStretch(1); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
         bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
@@ -1655,6 +2121,8 @@ class MainWindow(QMainWindow):
             for i in range(dlg.engine_list.count()):
                 item=dlg.engine_list.item(i)
                 item.setCheckState(Qt.Checked if item.data(Qt.UserRole)==first_provider else Qt.Unchecked)
+            if first_provider=='local' and not analysis_settings:
+                dlg.analysis_engine.setCurrentIndex(dlg.analysis_engine.findData('local'))
             dlg.tabs.setCurrentIndex(dlg._tab_of[first_provider])
         if dlg.exec():
             try:
@@ -1668,6 +2136,7 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 QMessageBox.critical(self,'API 설정 저장 실패',f'API 설정을 안전하게 저장하지 못했습니다. 기존 저장 내용은 유지됩니다.\n{type(e).__name__}: {e}'); return
             self.secrets=candidate
+            self._alt_engine=''  # explicit settings save must override stale focus guard
             if gmodel and gmodel!=self._selected_model_id():   # the Gemini model chosen in the dialog = the main-window box
                 idx=self.model.findData(gmodel)
                 if idx>=0: self.model.setCurrentIndex(idx)
@@ -2514,41 +2983,63 @@ class MainWindow(QMainWindow):
         self._begin_term_extraction(source, auto=False)
 
     def _busy_call(self, fn, label: str):
-        """Run fn() beside the window and keep the window painting meanwhile (wait cursor and
-        a status line, user input held back), so preparing a big book never looks frozen."""
+        # Preserve synchronous caller/return contracts (including folder and automatic chains),
+        # but run pure preparation off the GUI thread and let Qt process ALL events.
+        # A short window-modal status dialog prevents double-start/source mutation during prep.
+        # It has no cancel/close action: only the subsequent analysis thread is cancellable.
         import threading
+        from PySide6.QtCore import QEventLoop, QTimer, Qt
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QProgressBar
         box={}
         def run():
             try: box['v']=fn()
             except BaseException as e: box['e']=e
-        t=threading.Thread(target=run,name='prepare',daemon=True); t.start()
-        t.join(0.15)
-        if t.is_alive():
-            from PySide6.QtCore import QEventLoop
-            from PySide6.QtWidgets import QApplication
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            old=self.status.text() if hasattr(self,'status') else ''
-            if hasattr(self,'status'): self.status.setText(label)
-            try:
-                while t.is_alive():
-                    QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents,50)
-                    t.join(0.03)
-            finally:
-                QApplication.restoreOverrideCursor()
-                if hasattr(self,'status') and self.status.text()==label: self.status.setText(old)
+        class PreparationDialog(QDialog):
+            def reject(self):
+                pass
+            def closeEvent(self,event):
+                event.ignore()
+        old=self.status.text() if hasattr(self,'status') else ''
+        if hasattr(self,'status'): self.status.setText(label)
+        t=threading.Thread(target=run,name='prepare',daemon=True)
+        dialog=PreparationDialog(self)
+        dialog.setWindowTitle('분석 준비 중')
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint,False)
+        layout=QVBoxLayout(dialog); layout.addWidget(QLabel(label))
+        bar=QProgressBar(dialog); bar.setRange(0,0); bar.setTextVisible(False); layout.addWidget(bar)
+        dialog.setMinimumWidth(340)
+        loop=QEventLoop(); timer=QTimer(dialog); timer.setInterval(20)
+        def poll():
+            if not t.is_alive(): loop.quit()
+        timer.timeout.connect(poll)
+        try:
+            t.start()
+            if t.is_alive():
+                dialog.show(); timer.start(); loop.exec()
+            t.join()
+        finally:
+            timer.stop(); dialog.hide(); dialog.deleteLater()
+            if hasattr(self,'status') and self.status.text()==label: self.status.setText(old)
         if 'e' in box: raise box['e']
         return box.get('v')
 
     def _begin_term_extraction(self, source: str, auto: bool) -> bool:
         """Start one extraction request. auto=True: no dialogs; translation starts when it ends."""
         self._auto_terms_fail=''
-        source=strip_marks(source)   # invisible marks never split a name (hidden_marks, v2.6.3)
+        source=self._busy_call(lambda: strip_marks(source),'인명·용어 · 원문 준비 중…')
         lang=self.pm.active.source_language
         common=self._common_terms_for_job() if (self._common_enabled() and not getattr(self,'_term_replace',False)) else {}
         current=self._terms()
         from ..term_extraction import prepare_candidates
+        analysis_engines=self._extraction_engines('terms')
+        expanded=bool(analysis_engines and analysis_engines[0][0]=='local' and lang in ('zh','ja'))
+        find=_phase2_candidates if expanded else term_candidates
+        if expanded and lang=='zh' and len(source)>=200_000:
+            from ..phase3_detection import candidates as phase3_candidates
+            find=lambda text,language: phase3_candidates(text,language,term_candidates)
         # Runs beside the window (see _busy_call): on a 20 MB book this takes a few seconds.
-        cands,earlier,self._term_ordinary=self._busy_call(lambda: prepare_candidates(source,lang,common,current,term_candidates),
+        cands,earlier,self._term_ordinary=self._busy_call(lambda: prepare_candidates(source,lang,common,current,find),
                                                          '인명·용어 후보를 찾는 중…')
         self._term_earlier=earlier
         if common:
@@ -2559,7 +3050,6 @@ class MainWindow(QMainWindow):
             if not auto: QMessageBox.information(self,'후보 없음','원문에서 반복되는 이름/용어 후보를 찾지 못했습니다.')
             self._auto_terms_fail='인명·용어 자동 추출 · 원문에서 여러 번 나오는 이름·용어 후보를 찾지 못해 용어집 없이 번역합니다'
             return False
-        analysis_engines=self._extraction_engines('terms')
         engine=analysis_engines[0] if analysis_engines else None
         if engine is None:
             self._auto_terms_fail='인명·용어 자동 추출 · 추출에 쓸 엔진이 준비되지 않아 용어집 없이 번역합니다'
@@ -2573,19 +3063,39 @@ class MainWindow(QMainWindow):
         policy=' '.join(prompt_instructions(opts))
         self._common_pulled=[]
         existing={} if (getattr(self,'_term_replace',False) or not auto) else self._terms()
-        system,user=term_prompts(cands,self.pm.active.source_language,policy,existing,earlier=self._term_earlier)
-        user_local=''
-        if self.pm.active.source_language=='en':
+        expanded_batches=[]
+        if expanded:
+            from ..term_extraction import cjk_candidate_contexts
+            from ..phase3_detection import term_contexts
+            try: ctx=self._busy_call(lambda: (term_contexts(source,cands) if len(source)>=200_000 else _phase2_contexts(source,cands)) if lang=='zh' else cjk_candidate_contexts(source,cands,limit=len(cands)),'인명·용어 · 원문 문맥을 찾는 중…')
+            except Exception: ctx={}
+            for start in range(0,len(cands),100):
+                batch=cands[start:start+100]; keys={a for a,_ in batch}
+                earlier={a:b for a,b in self._term_earlier.items() if a in keys}
+                system,user=term_prompts(batch,lang,policy,existing,earlier=earlier)
+                local_user=term_prompts(batch,lang,policy,existing,earlier=earlier,contexts={a:ctx[a] for a,_ in batch if a in ctx})[1]
+                if lang=='zh':
+                    system=system.replace('You receive only a frequency-ranked list of strings extracted from a Chinese novel, not the novel itself.',
+                                          'You receive a frequency-ranked candidate list and may receive short original examples. Use their actual spelling; do not invent names.')
+                    if len(source)>=200_000:
+                        from ..phase3_detection import term_system
+                        system=term_system(system)
+                expanded_batches.append((batch,system,user,local_user))
+            system,user,user_local=expanded_batches[0][1:]
+        else:
+            system,user=term_prompts(cands,self.pm.active.source_language,policy,existing,earlier=self._term_earlier)
+            user_local=''
+        if not expanded and self.pm.active.source_language=='en':
             from ..term_extraction import candidate_contexts
             try: ctx=self._busy_call(lambda: candidate_contexts(source,cands),'인명·용어 후보를 찾는 중…')
             except Exception: ctx={}
             if ctx:
                 user_local=term_prompts(cands,'en',policy,existing,earlier=self._term_earlier,contexts=ctx)[1]
-        elif self.pm.active.source_language in ('zh','ja'):
+        elif not expanded and self.pm.active.source_language in ('zh','ja'):
             # Chinese / Japanese (v2.7.4): a short piece of the book for the frequent
             # candidates, for the local model only (cloud engines still get no prose).
             from ..term_extraction import cjk_candidate_contexts
-            try: ctx=cjk_candidate_contexts(source,cands)
+            try: ctx=self._busy_call(lambda: cjk_candidate_contexts(source,cands),'인명·용어 · 원문 문맥을 찾는 중…')
             except Exception: ctx={}
             if ctx:
                 user_local=term_prompts(cands,self.pm.active.source_language,policy,existing,earlier=self._term_earlier,contexts=ctx)[1]
@@ -2599,11 +3109,14 @@ class MainWindow(QMainWindow):
         self.status.setText(('번역 전 ' if auto else '')+f'인명·용어 후보 {len(cands)}개 분석 중 · {provider_id}')
         self._set_analysis_busy(True, '용어 검출 중…', ('번역 전 ' if auto else '')+f'인명·용어 후보 {len(cands)}개 분석')
         if auto:
-            self.on_api_state(f'{ {"gemini":"Gemini","openai":"OpenAI","local":"로컬 LLM"}.get(provider_id,provider_id)} · {model} · 번역 전 인명·용어 자동 추출 (요청 1회)')
+            self.on_api_state(f'{ {"gemini":"Gemini","openai":"OpenAI","local":"로컬 LLM"}.get(provider_id,provider_id)} · {model} · 번역 전 인명·용어 자동 추출 (요청 {len(expanded_batches) or 1}회)')
         self._term_thread=TermExtractThread(provider_id,secret,model,endpoint,system,user,cands,self,local_options=local_opts)
         self._term_thread.known=self._terms()
         self._term_thread.lang=self.pm.active.source_language
         self._term_thread.user_local=user_local
+        if expanded_batches:
+            self._term_thread.expanded_batches=expanded_batches
+            self._term_thread.expanded_source=source
         self._term_thread.engines=analysis_engines
         self._connect_stage(self._term_thread)
         self._term_result=(False,'추출이 종료되었습니다.')
@@ -2967,12 +3480,12 @@ class MainWindow(QMainWindow):
     def _build_speech_tab(self):
         from ..speech_levels import EDITOR_LEVELS, LEVEL_HINTS
         tab=QWidget(); v=QVBoxLayout(tab)
-        help=QLabel('인물끼리 서로 어떤 말투(반말·존댓말)와 호칭(누나·언니·형·오빠 등)을 쓰는지 정해 두면, 책 전체에서 같은 두 사람의 말투와 호칭이 흔들리지 않습니다. '
+        help=QLabel('말투표는 인물별 말투·호칭의 참고 정보입니다. 말투 적용 옵션에 따라 사용하며, 원문 상황에 맞게 자연스럽게 번역합니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
                     '틀린 줄만 고치거나 지우세요. 고쳐도 처음부터 다시 번역하지 않고 다음 요청부터 적용됩니다.')
         help.setWordWrap(True); help.setStyleSheet('color:#4b5563;'); v.addWidget(help)
-        self.speech_table=QTableWidget(0,5); self.speech_table.setHorizontalHeaderLabels(['화자','상대','말투','호칭','관계·메모'])
-        self.speech_table.horizontalHeaderItem(3).setToolTip('화자가 상대를 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
+        self.speech_table=HistoryTable(self,'speech',5); self.speech_table.setHorizontalHeaderLabels(['말하는 사람','듣는 사람','말투','호칭','관계·메모'])
+        self.speech_table.horizontalHeaderItem(3).setToolTip('말하는 사람이 듣는 사람을 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
         hh=self.speech_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch)
         # v2.7.6.1: 화자 · 상대 headers sort the rows (a small ▲▼ on the sorted column); the
         # rows are read and written again whole, so 말투 · 호칭 · 메모 move with their row.
@@ -2989,7 +3502,7 @@ class MainWindow(QMainWindow):
         v.addWidget(self.speech_table,1)
         row=QHBoxLayout()
         self.speech_add=QPushButton('말투 추가'); self.speech_add.clicked.connect(lambda: self._add_speech_row({}))
-        self.speech_delete=QPushButton('말투 삭제'); self.speech_delete.clicked.connect(self._delete_speech_rows)
+        self.speech_delete=QPushButton('말투 삭제'); self.speech_delete.clicked.connect(self._delete_speech_rows); self.speech_delete.setToolTip('선택 행 삭제 · Delete · Ctrl+Z 실행 취소 · Ctrl+Y 다시 실행')
         self.speech_generate=QPushButton('말투표 자동 생성'); self.speech_generate.clicked.connect(self._generate_speech)
         self.speech_generate.setToolTip('확정 용어집의 인물 이름과 원문 대사 일부(책 전체에서 고르게, 긴 책은 약 6천 자씩 최대 3묶음)를 엔진에 보내,\n누가 누구에게 어떤 말투·호칭을 쓰는지 표로 받습니다. 작품 개요가 없으면 먼저 개요(인물 성별 포함)를 만듭니다.')
         self.auto_speech=QCheckBox('번역 시작 시 자동 생성')
@@ -3003,13 +3516,14 @@ class MainWindow(QMainWindow):
         row.addWidget(QLabel('말투 적용'))
         self.speech_mode=FitNoWheelCombo(); self.speech_mode.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed)
         for m in SPEECH_MODES: self.speech_mode.addItem(SPEECH_MODE_LABELS[m],m)
-        self.speech_mode.setToolTip('번역할 때 말투표의 말투(반말·존댓말)를 지킬지 정합니다. 호칭은 어느 쪽이든 항상 고정합니다.\n'
-                                    '· 말투표대로(권장): 말투표 말투를 지키고, 다른 말투로 나온 대사는 다시 번역\n'
-                                    '   (화난 대사·욕설, 관계 메모에 바뀌는 때가 적힌 쌍, 말투가 \'문맥대로\'인 쌍은 그대로)\n'
-                                    '· 모델에 맡김: 말투는 장면마다 모델이 판단(말투 다시 번역 없음). 호칭만 말투표대로\n'
-                                    '번역 중에 바꿔도 다음 요청부터 적용되고, 처음부터 다시 번역하지 않습니다.')
+        self.speech_mode.setToolTip('말투 적용은 다음 번역 요청부터 적용됩니다. 이미 번역된 내용은 변경하지 않습니다.\n'
+                                    '· 모델에 맡김(기본): 원문과 앞선 같은 인물의 대화를 기준으로 말투를 정하고 유지합니다.\n'
+                                    '· 말투표대로: 화자와 상대가 일치할 때 표의 말투를 기본으로 사용합니다.\n'
+                                    '   다툼·명령·위장·관계 변화 등 원문에 이유가 있으면 자연스럽게 달라질 수 있습니다.\n'
+                                    '· 호칭은 두 모드 모두 실제 화자·상대·원문 의미가 일치할 때만 적용합니다.\n'
+                                    '자동 말투 재번역은 하지 않습니다.')
         try: cur=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
-        except Exception: cur='fixed'
+        except Exception: cur='model'
         self.speech_mode.setCurrentIndex(max(0,self.speech_mode.findData(cur)))
         # v2.7.7.1: wide enough for "말투표대로(권장)" (it was cut to "말투표대로(권").
         self.speech_mode.setSizeAdjustPolicy(QComboBox.AdjustToContents); self.speech_mode.updateGeometry()
@@ -3024,7 +3538,7 @@ class MainWindow(QMainWindow):
 
     def _speech_mode_changed(self, _i=None):
         try:
-            cfg=load_json(CONFIG_DIR/'app.json'); cfg['speech_mode']=str(self.speech_mode.currentData() or 'fixed'); save_json(CONFIG_DIR/'app.json',cfg)
+            cfg=load_json(CONFIG_DIR/'app.json'); cfg['speech_mode']=str(self.speech_mode.currentData() or 'model'); save_json(CONFIG_DIR/'app.json',cfg)
         except Exception:
             pass
 
@@ -3036,6 +3550,7 @@ class MainWindow(QMainWindow):
             pass
 
     def _add_speech_row(self, r: dict):
+        history_before=self.speech_table.capture() if not r and self.speech_table.history_editable() else None
         from ..speech_levels import EDITOR_LEVELS, normalize_level
         self._filling_speech=True
         try:
@@ -3047,18 +3562,27 @@ class MainWindow(QMainWindow):
             lv=normalize_level(r.get('level','')) or '반말'; combo.setCurrentIndex(max(0,combo.findText(lv)))
             combo.currentIndexChanged.connect(lambda _i: (self._save_workspace(), self._update_speech_tab_title()))
             self.speech_table.setCellWidget(i,2,combo)
+            combo.setProperty('_history_level',combo.currentText())
+            combo.activated.connect(lambda _i,c=combo: self.speech_table.record_combo(c))
+            combo.installEventFilter(self.speech_table)
             self.speech_table.setItem(i,3,QTableWidgetItem(str(r.get('address',''))))
             self.speech_table.setItem(i,4,QTableWidgetItem(str(r.get('note',''))))
         finally:
             self._filling_speech=False
         if not r: self.speech_table.setCurrentCell(i,0); self.speech_table.editItem(self.speech_table.item(i,0))
         self._update_speech_tab_title()
+        if history_before is not None: self.speech_table.record(history_before)
 
     def _delete_speech_rows(self):
-        for r in sorted({i.row() for i in self.speech_table.selectedIndexes()} | ({self.speech_table.currentRow()} if self.speech_table.currentRow()>=0 else set()), reverse=True):
-            self.speech_table.removeRow(r)
+        if not self.speech_table.history_editable(): return
+        selected={i.row() for i in self.speech_table.selectedIndexes()}
+        if not selected and self.speech_table.currentRow()>=0: selected={self.speech_table.currentRow()}
+        if not selected: return
+        before=self.speech_table.capture()
+        for r in sorted(selected,reverse=True): self.speech_table.removeRow(r)
         self._save_workspace()
         if not self.speech_table.rowCount(): self._forget_speech_attempt()
+        self._update_speech_tab_title(); self.speech_table.record(before)
 
     def _forget_speech_attempt(self):
         """An emptied speech table (or a fresh start) lets the next translation start build it
@@ -3149,11 +3673,15 @@ class MainWindow(QMainWindow):
             out[src]=ko.strip()
         return out
 
-    def _speech_roster(self, source: str, names: dict, lang: str):
+    def _speech_roster(self, source: str, names: dict, lang: str, phase3=False):
         """(roster for the prompt, names the answer may use, narrator/family roles)."""
         from ..speech_levels import rank_names, role_entries, role_parse_names, ROSTER_MAX
         roles=role_entries(source,lang,taken=names.keys())
-        roster={**roles,**rank_names(source,names,limit=max(2,ROSTER_MAX-len(roles)))}
+        if phase3 and '나' not in roles.values():
+            from ..phase3_detection import rank_roster
+            roster=rank_roster(source,rank_names(source,names,limit=len(names)),ROSTER_MAX)
+        else:
+            roster={**roles,**rank_names(source,names,limit=max(2,ROSTER_MAX-len(roles)))}
         return roster,{**role_parse_names(roles),**names},roles
 
     def _speech_people(self) -> int:
@@ -3242,7 +3770,7 @@ class MainWindow(QMainWindow):
             if self.overview_store.get(self._overview_key()): return None
             if (getattr(self,'_batch_analysis',None) is not None and self._batch_analysis.get('continuous')
                     and getattr(self,'_batch_overview_last','')): return None
-        samples=sample_text(source,lang)
+        samples=self._busy_call(lambda: sample_text(source,lang),'작품 개요 · 원문 표본 준비 중…')
         if len(samples)<200: return None
         # Only the main people are asked about (a long list of families and places made a
         # local model repeat one name until the answer was cut off, v2.7.4).
@@ -3385,24 +3913,41 @@ class MainWindow(QMainWindow):
         # The characters shown to the model: the first-person narrator and family roles when the
         # book has them, then the glossary names most present in this book's dialogue (never the
         # first rows of the glossary table). Answers may name any glossary entry or role.
-        source=strip_marks(source)   # after the key: invisible marks never split a name (v2.6.3)
-        roster,parse_names,roles=self._speech_roster(source,names,lang)
-        # Up to three 6,000-character samples from different parts of a long book (v2.7.4).
-        samples=sample_dialogue(source,roster,cues=cues,limit=SAMPLE_CHARS*3) if len(roster)>=2 else ''
-        if not samples:
-            self._speech_fail='인물 말투표 · 원문에서 인물 이름이 나오는 대사를 찾지 못해 말투표 없이 번역합니다'; return False
-        engines=self._extraction_engines()
-        if not engines:
-            self._speech_fail='인물 말투표 · 쓸 수 있는 엔진이 없어 말투표 없이 번역합니다'; return False
-        provider_id=engines[0][0]
-        if len(samples)<=int(SAMPLE_CHARS*1.2):
-            main=[samples]; parts=split_samples(samples)               # a short book: one request, as before
+        source=self._busy_call(lambda: strip_marks(source),'인물 말투 · 원문 준비 중…')
+        from ..phase3_detection import scene_batches, fallback_batches, build_scene_prompt
+        analysis_engines=self._extraction_engines()
+        phase3=bool(lang=='zh' and len(source)>=200_000 and analysis_engines and analysis_engines[0][0]=='local')
+        roster,parse_names,roles=self._busy_call(lambda: self._speech_roster(source,names,lang,phase3=phase3),'인물 말투 · 인물 후보를 찾는 중…')
+        phase3=phase3 and '나' not in roles.values() and len(roster)>=2
+        if phase3:
+            main=self._busy_call(lambda: scene_batches(source,roster,cues=cues),'인물 말투 · 실제 대화 장면을 선별하는 중…')
+            if not main: phase3=False
+        if phase3:
+            samples='\n\n'.join(main); parts=fallback_batches(main)
+            engines=analysis_engines; provider_id=engines[0][0]
+            prompts=[build_scene_prompt(m,roster,lang) for m in main]
+            fallback_prompts=[build_scene_prompt(m,roster,lang) for m in parts]
+            local_prompts=[build_scene_prompt(m,roster,lang,as_json=True) for m in main]
+            local_fallback=[build_scene_prompt(m,roster,lang,as_json=True) for m in parts]
         else:
-            main=split_samples(samples,parts=min(3,-(-len(samples)//SAMPLE_CHARS))); parts=split_samples(samples,parts=6)
-        prompts=[build_prompts(m,roster,lang) for m in main]
-        fallback_prompts=[build_prompts(part,roster,lang) for part in parts]
-        local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
-        local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
+            if lang=='zh' and analysis_engines and analysis_engines[0][0]=='local' and len(source)>=200_000:
+                roster,parse_names,roles=self._busy_call(lambda: self._speech_roster(source,names,lang),'인물 말투 · 기존 대화 표본 준비 중…')
+            # Up to three 6,000-character samples from different parts of a long book (v2.7.4).
+            samples=self._busy_call(lambda: sample_dialogue(source,roster,cues=cues,limit=SAMPLE_CHARS*3),'인물 말투 · 원문 대화 준비 중…') if len(roster)>=2 else ''
+            if not samples:
+                self._speech_fail='인물 말투표 · 원문에서 인물 이름이 나오는 대사를 찾지 못해 말투표 없이 번역합니다'; return False
+            engines=self._extraction_engines()
+            if not engines:
+                self._speech_fail='인물 말투표 · 쓸 수 있는 엔진이 없어 말투표 없이 번역합니다'; return False
+            provider_id=engines[0][0]
+            if len(samples)<=int(SAMPLE_CHARS*1.2):
+                main=[samples]; parts=split_samples(samples)               # a short book: one request, as before
+            else:
+                main=split_samples(samples,parts=min(3,-(-len(samples)//SAMPLE_CHARS))); parts=split_samples(samples,parts=6)
+            prompts=[build_prompts(m,roster,lang) for m in main]
+            fallback_prompts=[build_prompts(part,roster,lang) for part in parts]
+            local_prompts=[build_prompts(m,roster,lang,as_json=True) for m in main]
+            local_fallback=[build_prompts(part,roster,lang,as_json=True) for part in parts]
         overview=self._overview_request(source,roster,lang,roles=roles)
         asked=[]
         def fill(rows,single=False,source=source,roster=dict(roster),roles=set(roles),lang=lang,cues=list(cues),glossary=dict(names),asked=asked):
@@ -3445,6 +3990,16 @@ class MainWindow(QMainWindow):
         self._term_thread=SpeechExtractThread(engines,prompts,lambda text,n=dict(parse_names): parse_table(text,n),self,
                                               fallback_prompts=fallback_prompts,local_prompts=local_prompts,
                                               local_fallback_prompts=local_fallback,overview=overview,fill=fill)
+        self._term_thread.phase2_gender=True
+        if phase3:
+            self._term_thread.phase3_samples=list(main)
+            self._term_thread.phase3_fallback_samples=list(parts)
+            self._term_thread.phase3_names=dict(roster)
+        if not overview:
+            try:
+                from ..book_overview import split as split_overview
+                self._term_thread.cached_genders=split_overview(self._overview_for_job())[1]
+            except Exception: self._term_thread.cached_genders={}
         if overview:
             okey=self._overview_key()
             self._term_thread.overview_done.connect(lambda res,k=okey,a=auto: self._overview_made(res,k,a))
@@ -4088,13 +4643,20 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,'말투표 자동 생성',self._speech_fail)
 
     def _add_term_row(self):
+        if not self.term_table.history_editable(): return
+        before=self.term_table.capture()
         r=self.term_table.rowCount(); self.term_table.insertRow(r); self.term_table.setItem(r,0,QTableWidgetItem('')); self.term_table.setItem(r,1,QTableWidgetItem('')); self.term_table.setCurrentCell(r,0); self.term_table.editItem(self.term_table.item(r,0))
+        self.term_table.record(before)
     def _delete_term_rows(self):
-        for r in sorted({i.row() for i in self.term_table.selectedIndexes()},reverse=True):
+        if not self.term_table.history_editable(): return
+        selected={i.row() for i in self.term_table.selectedIndexes()}
+        if not selected: return
+        before=self.term_table.capture()
+        for r in sorted(selected,reverse=True):
             source=self.term_table.item(r,0)
             if source:self._term_locks.pop(source.text().strip(),None)
             self.term_table.removeRow(r)
-        self._save_workspace()
+        self._update_terms_tab_title(); self._save_workspace(); self.term_table.record(before)
     def _suspicious_terms(self) -> list[tuple[int,str,str]]:
         from ..term_extraction import review_reason
         bad=[]
@@ -4203,7 +4765,7 @@ class MainWindow(QMainWindow):
 
     def _engine_order(self) -> list[str]:
         """Checked engines in the user's order (first = main translator)."""
-        rows=initial_engine_order(self.secrets.get('engines'),self.secrets.get('openai'),self.secrets.get('local'))
+        rows=initial_engine_order(self.secrets.get('engines'),self.secrets.get('openai'),self.secrets.get('local'),(self.secrets.get('gemini') or {}).get('keys',[]))
         return [name for name,on in rows if on]
 
     def _engine_ready(self, name: str) -> bool:
@@ -4370,6 +4932,10 @@ class MainWindow(QMainWindow):
         row=dict(self.secrets.get(engine) or {})
         if not mid or str(row.get('model') or '').strip()==mid: return
         row['model']=mid; candidate=dict(self.secrets); candidate[engine]=row
+        if engine=='local':
+            editing=dict(candidate.get('refinement_editing') or {})
+            if editing.get('provider','local')=='local':
+                candidate['refinement_editing']={**editing,'provider':'local','model':mid}
         try: self.secret_store.save(candidate)
         except Exception as e:
             self.status.setText(f'모델 설정을 저장하지 못했습니다 · {type(e).__name__}: {e}')
@@ -5775,7 +6341,7 @@ class MainWindow(QMainWindow):
     def _untranslated_summary(self) -> str:
         parts=[]
         if self._last_failed: parts.append(f'· 원문으로 남은 부분이 있는 청크 {self._last_failed:,}개')
-        if self._last_leftover: parts.append(f'· 한자·가나·영어 조각이 남은 문단 {self._last_leftover:,}개')
+        if self._last_leftover: parts.append(f'· 번역 정비 미해결 {self._last_leftover:,}항목')
         return '\n'.join(parts)
 
     def _unattended_cfg(self) -> dict:
@@ -5862,7 +6428,7 @@ class MainWindow(QMainWindow):
             lines += [f'자동 재시도 뒤에도 번역되지 않은 부분이 남은 파일 {len(src_left)}개 · 남은 부분은 결과 파일에 원문 그대로 들어 있습니다',
                       '[번역 시작 / 계속]으로 같은 폴더를 다시 시작하면 남은 부분만 다시 번역합니다(API 설정에서 다른 엔진을 켜 두면 더 잘 됩니다)']
         if mark_left:
-            lines += [f'번역은 다 됐지만 확인할 곳(한자·가나·영어 조각)이 남은 파일 {len(mark_left)}개 · 자동으로 다시 번역해도 그대로라 아래에 위치를 적었습니다(문맥상 맞으면 그대로 두어도 됨)']
+            lines += [f'번역 저장 후 정비 미해결 항목이 남은 파일 {len(mark_left)}개 · 자동으로 다시 번역해도 그대로라 아래에 위치를 적었습니다(문맥상 맞으면 그대로 두어도 됨)']
         took=self._human_duration(self._job_elapsed())
         lines += [f'걸린 시간: {took} (일시정지 시간 제외)']
         usage=self._batch_usage_lines()
@@ -5899,7 +6465,7 @@ class MainWindow(QMainWindow):
             names='\n'.join(f'· {p.name} · {self._batch_left_note(p)}' for p in mark_left[:8])+(f'\n· … 외 {len(mark_left)-8}개' if len(mark_left)>8 else '')
             self.error_view.appendPlainText(f'[{time.strftime("%H:%M:%S")}] • 폴더 번역 끝 · 모든 문단 번역됨 · 확인할 곳이 남은 파일 {len(mark_left)}개 · 위치는 미완료 목록 탭과 번역_요약.txt')
             text=(f'{self._count_kinds(self.batch_files)} 순차 처리가 끝났습니다.\n완료 {completed} · 부분 완료 {partial} · 오류/미처리 {failed}\n걸린 시간: {took}'+(('\n'+usage[0]) if usage else '')
-                +f'\n\n모든 문단이 번역되었습니다. 자동으로 다시 번역해도 한자·가나·영어 조각이 그대로 남은 곳이 있는 파일:\n{names}'
+                +f'\n\n모든 청크가 저장되었습니다. 자동 정비 후에도 확인할 항목이 남은 파일:\n{names}'
                 +'\n\n위치(문단 번호 · 앞뒤 글)는 미완료 목록 탭과 요약 파일에 있습니다. 문맥상 맞는 표기면 그대로 두어도 됩니다.'
                 +f'\n\n요약: {summary}')
             if self._offer_shutdown('폴더 번역 완료 · 확인할 곳 있음', text): return
@@ -5921,7 +6487,7 @@ class MainWindow(QMainWindow):
         failed,leftover,rounds,stalled=self._batch_left.get(str(p),(0,0,0,False))
         parts=[]
         if failed: parts.append(f'원문으로 남은 부분이 있는 청크 {failed:,}개')
-        if leftover: parts.append(f'한자·가나·영어 조각이 남은 문단 {leftover:,}개')
+        if leftover: parts.append(f'번역 정비 미해결 {leftover:,}항목')
         why=('자동 재시도로도 줄지 않음' if stalled else f'자동 재시도 {rounds}회 뒤') if rounds else ''
         return '남은 부분: '+' · '.join(parts)+(f' ({why})' if why else '')
 

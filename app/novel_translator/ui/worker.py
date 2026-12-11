@@ -19,6 +19,8 @@ from ..rendering import render_snapshot, html_line_breaks
 from ..punctuation import korean_punctuation
 from ..hidden_marks import strip as strip_marks, restore as restore_marks
 from ..protected_literals import stale_bracket_prose
+from ..phase8_integrity import (paragraph_issues, explicit_missing_note, note_output,
+    latin_fragments, local_repair_better, full_retry_better)
 
 _TAG = re.compile(r'(?m)^<P\d{6}>\s*\n?')
 
@@ -231,8 +233,10 @@ class TranslationWorker(QThread):
                 self._guide_mtime=m; self.user_guidelines=load_user_guidelines(getattr(self.profile,'id',''), DATA_DIR)
         except OSError:
             pass
-        from ..speech_levels import SPEECH_KEY
+        from ..speech_levels import SPEECH_KEY, SPEECH_MODE_KEY
         extra={}
+        if getattr(self,'content_kind','novel')=='novel' or getattr(self,'speech_table',None):
+            extra[SPEECH_MODE_KEY]=self._speech_mode()
         if self.user_guidelines: extra[USER_GUIDELINES_KEY]=self.user_guidelines
         from ..book_overview import OVERVIEW_KEY
         from ..language_options import CHINA_NAMES_KEY
@@ -240,7 +244,8 @@ class TranslationWorker(QThread):
         if getattr(self,'book_overview',''): extra[OVERVIEW_KEY]=self.book_overview
         override=getattr(self,'_speech_override',None)
         if override:
-            extra[SPEECH_KEY]=override          # v2.7.6.1: one paragraph's level, asked again
+            extra[SPEECH_KEY]=override          # explicit paragraph override
+            extra[SPEECH_MODE_KEY]='fixed'
         elif getattr(self,'speech_table',None):
             rows=self.speech_table
             if chunk is not None:
@@ -252,11 +257,37 @@ class TranslationWorker(QThread):
                     rows=self.speech_table
             if rows:
                 extra[SPEECH_KEY]=rows
-                from ..speech_levels import SPEECH_MODE_KEY
-                extra[SPEECH_MODE_KEY]=self._speech_mode()
+
+        if not override and chunk is not None:
+            memory=getattr(self,'_dialogue_continuity',None)
+            if memory is not None:
+                try:
+                    hints=memory.hints(chunk,getattr(self,'speech_table',None),extra.get(SPEECH_MODE_KEY,'model'))
+                    if hints:
+                        extra[SPEECH_KEY]=list(extra.get(SPEECH_KEY) or [])+hints
+                        if not getattr(self,'_dialogue_hint_logged',False):
+                            self._dialogue_hint_logged=True
+                            self.issue.emit('말투 연속성 참고 사용 · 검증된 반복 관찰을 현재 장면에 참고 (강제 재번역 없음)')
+                except Exception:
+                    pass  # advisory context must never stop translation
         if not extra:
             return self.language_options
         return dict(self.language_options, **extra)
+
+    def _remember_dialogue(self, chunk, text):
+        if getattr(self,'content_kind','novel')!='novel' or getattr(self.profile,'source_language','')!='zh':
+            return
+        try:
+            from ..phase3_detection import DialogueContinuity
+            memory=getattr(self,'_dialogue_continuity',None)
+            if memory is None:
+                memory=DialogueContinuity(self.terms)
+                self._dialogue_continuity=memory
+            fixed_pairs={(r['speaker'],r['listener']) for r in self.speech_table
+                         if r.get('level') not in ('','문맥대로')} if self._speech_mode()=='fixed' else set()
+            memory.observe(chunk,parse_tagged_translation(text),fixed_pairs)
+        except Exception:
+            pass  # only optional reference memory; never alter saved output
 
     def _settings_key(self) -> str:
         """What makes two translations of the same chunk interchangeable."""
@@ -747,19 +778,51 @@ class TranslationWorker(QThread):
             if c.index not in translations: continue
             out=parse_tagged_translation(translations[c.index])
             for p in c.paragraphs:
-                if p.pid not in pids or not out.get(p.pid): continue
-                body=tidy_saved(out[p.pid], p.pid, p.text)
-                found=list(dict.fromkeys(leftover_script(body, allowed)))+stray_latin(p.text, body, lang, allowed)
+                if p.pid not in pids: continue
+                raw=out.get(p.pid,'')
+                body=tidy_saved(raw, p.pid, p.text) if raw else ''
+                found=list(dict.fromkeys(leftover_script(body, allowed)))+latin_fragments(p.text, body, lang, allowed)
+                reasons=paragraph_issues(p.text,raw,lang,allowed) if lang in ('zh','ja') else ()
+                found=list(reasons)+found
                 key=found[0] if found else ''
                 at=body.find(key) if key else 0
                 snip=re.sub(r'\s+',' ',body[max(0,at-25):at+25]).strip()
-                rows.append(f'청크 {c.index+1}\tP{p.pid:06d}\t남은 글자: '+' '.join(dict.fromkeys(found))[:40]+f'\t…{snip}…')
+                rows.append(f'청크 {c.index+1}\tP{p.pid:06d}\t정비 사유: '+' '.join(dict.fromkeys(found))[:40]+f'\t…{snip}…')
                 if len(rows)>=limit: break
             if len(rows)>=limit: break
         more=len(pids)-len(rows)
-        head=['한자·가나·영어 조각이 남은 문단 (번역은 끝남 · 자동으로 다시 번역해도 그대로 남은 곳)',
+        head=['번역 정비 미해결 문단 (원문 잔존·문단 누락·주석 누락 의심·한자·가나·영문 조각)',
               '※ 결과 파일에서 "…" 사이의 글을 찾아 확인하세요. 문맥상 맞는 표기면 그대로 두어도 됩니다.','']
         return '\n'.join(head+rows+([f'… 외 {more:,}곳'] if more>0 else []))+'\n'
+
+    def _quality_pids(self, chunk, text: str) -> set[int]:
+        """Unresolved integrity defects, not literary style or uncertain word choices."""
+        lang=self.profile.source_language
+        out=parse_tagged_translation(text or '')
+        if lang not in ('zh','ja'):
+            return self._leftover_pids(chunk,text) | self._bracket_pids(chunk,text)
+        allowed=allowed_terms(self.terms)
+        return {p.pid for p in chunk.paragraphs if getattr(p,'translatable',True)
+                and paragraph_issues(p.text,out.get(p.pid,''),lang,allowed)}
+
+    def _quality_retry_merge(self, chunk, base: str, result: str) -> str:
+        # Guard only repaired saved Korean. Entirely untranslated source and normal new
+        # chunks still follow the established translation path.
+        lang=self.profile.source_language
+        if lang not in ('zh','ja') or not base:
+            return result
+        old=parse_tagged_translation(base); new=parse_tagged_translation(result)
+        allowed=allowed_terms(self.terms); kept=[]
+        for p in chunk.paragraphs:
+            before=old.get(p.pid,''); after=new.get(p.pid,'')
+            if not getattr(p,'translatable',True) or before==after or not re.search(r'[가-힣]',before):
+                continue
+            if paragraph_issues(p.text,before,lang,allowed) and not full_retry_better(p.text,before,after,lang,allowed):
+                new[p.pid]=before; kept.append(p.pid)
+        if not kept:
+            return result
+        self.issue.emit(f'{self._chunk_label} · 정비 결과 불충분 · 기존 번역 유지 {len(kept)}문단 · '+', '.join(f'P{x:06d}' for x in kept[:6]))
+        return '\n\n'.join(f'<P{p.pid:06d}>\n{new[p.pid]}' for p in chunk.paragraphs if p.pid in new)
 
     def _stray_pids(self, chunk, text: str, parsed=None) -> set[int]:
         """Translated paragraphs with a meaningless Latin fragment ("ber", "ing") that is not in
@@ -770,7 +833,7 @@ class TranslationWorker(QThread):
         allowed=allowed_terms(self.terms) if getattr(self,'terms',None) else ''
         out=parsed if parsed is not None else parse_tagged_translation(text or '')
         return {p.pid for p in chunk.paragraphs
-                if out.get(p.pid) and getattr(p,'translatable',True) and stray_latin(p.text, out[p.pid], lang, allowed)}
+                if out.get(p.pid) and getattr(p,'translatable',True) and latin_fragments(p.text, out[p.pid], lang, allowed)}
 
     @staticmethod
     def _bracket_pids(chunk, text: str) -> set[int]:
@@ -841,6 +904,7 @@ class TranslationWorker(QThread):
         stray=self._stray_pids(chunk, base, out)
         norm=lambda t: re.sub(r'\s+','',t or '')
         pieces=[]   # (pid, run)
+        append_notes=set()
         for para in chunk.paragraphs:
             body=out.get(para.pid)
             if not body or not para.translatable or not re.search(r'[가-힣]', body):
@@ -849,6 +913,9 @@ class TranslationWorker(QThread):
             if norm(body)==norm(src):
                 continue
             runs=self._untranslated_runs(src, body) if (para.pid in kept or untranslated_residue(para.text, body, self.profile.source_language)) else []
+            note=explicit_missing_note(src,body,self.profile.source_language)
+            if note and not runs:
+                runs=[note]; append_notes.add((para.pid,note))
             if runs:
                 handled.add(para.pid); kept.discard(para.pid)
                 pieces.extend((para.pid, r) for r in runs)
@@ -876,46 +943,61 @@ class TranslationWorker(QThread):
             done={}
             for k,(pid_,run) in enumerate(pieces, start=1):
                 ko=(got.get(k) or '').strip()
-                if k in failed_ids or not ko:
+                lang=self.profile.source_language; allowed=allowed_terms(self.terms)
+                if k in failed_ids or not ko or norm(ko)==norm(run):
                     still.add(pid_); continue
-                if norm(ko)!=norm(run) and run in out[pid_]:
-                    out[pid_]=out[pid_].replace(run, ko, 1)
-                done[pid_]=done.get(pid_,0)+1   # same text back = it is fine as it is (a name, a title)
+                if lang in ('zh','ja') and (not re.search(r'[가-힣]',ko) or paragraph_issues(run,ko,lang,allowed)):
+                    still.add(pid_); continue
+                if (pid_,run) in append_notes:
+                    # Explicit source annotation, not an inferred missing sentence.
+                    out[pid_]=out[pid_].rstrip()+' '+note_output(ko)
+                elif run in out[pid_]:
+                    out[pid_]=out[pid_].replace(run,ko,1)
+                else:
+                    still.add(pid_); continue
+                done[pid_]=done.get(pid_,0)+1
+            # Failed first-stage pieces get the normal full-paragraph fallback once.
+            # Don't let a handled flag prevent the fallback, or a stale failure flag
+            # mark a later successful full-paragraph repair as still partial.
+            handled.difference_update(still); kept.update(still); still.clear()
             if done:
-                self.issue.emit(f'{self._chunk_label} · 원문으로 남았던 문장 {sum(done.values())}곳만 다시 번역 ✓ (번역된 부분은 유지 · '
+                self.issue.emit(f'{self._chunk_label} · 원문 잔존 문장·명시적 주석 {sum(done.values())}곳만 다시 번역 ✓ (번역된 부분은 유지 · '
                                 +', '.join(f'P{x:06d}' for x in sorted(done)[:6])+')')
         for para in chunk.paragraphs:
             if para.pid in handled or para.pid not in leftover:
                 continue
             body=out.get(para.pid,''); src=escape_protocol_literals(strip_marks(para.text))
             allowed=allowed_terms(self.terms)
-            if para.pid in stray and not leftover_needs_fix(body, allowed):
-                kept.add(para.pid); continue   # a stray Latin fragment: the paragraph is translated again (v2.6.11)
-            before=len(leftover_script(body, allowed)); tried=False
+            lang=self.profile.source_language
+            if lang not in ('zh','ja') and para.pid in stray and not leftover_needs_fix(body,allowed):
+                kept.add(para.pid); continue
+            tried=False
             for name,orch in (engines if getattr(self,'_repair_enabled',True) else []):
                 if name in self._down: continue
                 try:
                     self._wait_if_paused()
                     key=orch._pick_key()
-                    fixed=orch._repair_leftover(f'<P{para.pid:06d}>\n{src}', f'<P{para.pid:06d}>\n{body}', self.terms, key, set())
+                    fixed=orch._repair_leftover(f'<P{para.pid:06d}>\n{src}', f'<P{para.pid:06d}>\n{body}', self.terms, key, set(), repair_language=lang)
                     tried=True
                 except TranslationCancelled:
                     raise
                 except Exception:
                     continue
                 new=parse_tagged_translation(fixed).get(para.pid, body)
-                if len(leftover_script(new, allowed)) < before:
-                    body=new; before=len(leftover_script(body, allowed))
-                if not leftover_needs_fix(body, allowed):
-                    break
+                if local_repair_better(src,body,new,lang,allowed):
+                    body=new
+                if tried:
+                    break  # one returned local repair; next attempt uses a different approach
             out[para.pid]=body
-            if para.pid in stray:
-                kept.add(para.pid); continue   # Han fixed or not, the stray fragment needs a new translation
-            if not leftover_needs_fix(body, allowed) or (tried and len(para.text) > 400):
-                handled.add(para.pid); kept.discard(para.pid)   # fixed, or too long to re-translate for a few characters
+            if not leftover_needs_fix(body,allowed) and not latin_fragments(src,body,lang,allowed):
+                handled.add(para.pid); kept.discard(para.pid)
             else:
-                kept.add(para.pid)   # short paragraph, or repair switched off / unavailable: translate it again
+                kept.add(para.pid)  # full-paragraph fallback, even for a long paragraph
         new_base='\n\n'.join(f'<P{p.pid:06d}>\n{out[p.pid]}' for p in chunk.paragraphs if p.pid in out)
+        # A first-stage response can fix some issues without fixing all. Never skip
+        # the paragraph merely because one piece was successfully translated.
+        pending=self._quality_pids(chunk,new_base)
+        handled.difference_update(pending); kept.update(pending)
         return new_base, kept, handled, still
 
     @staticmethod
@@ -935,7 +1017,8 @@ class TranslationWorker(QThread):
                     continue
                 if t and self._norm_para(t)!=self._norm_para(body) and not meta_leak(body,t) and not untranslated_residue(body,t,self.profile.source_language) \
                         and not leftover_needs_fix(t, allowed_terms(self.terms)) and not stale_bracket_prose(body,t) \
-                        and not stray_latin(body, t, self.profile.source_language, allowed_terms(self.terms)):
+                        and not stray_latin(body, t, self.profile.source_language, allowed_terms(self.terms)) \
+                        and not (self.profile.source_language in ('zh','ja') and paragraph_issues(body,t,self.profile.source_language,allowed_terms(self.terms))):
                     # Keyed by the paragraph's place AND its text: the same book keeps its paragraph
                     # numbers (they come from the source text alone), so a resumed or re-chunked job
                     # finds every paragraph it translated. A short line repeated elsewhere in the book
@@ -966,6 +1049,7 @@ class TranslationWorker(QThread):
         one by one, each alone. A chunk is done this way only once ever (a 'p:' mark with the
         digest of the result; v2.7.6: also when older builds used up both whole redos), so the
         check cannot go round in a loop; a clean book costs no request (only the check)."""
+        self._phase8_shift_pending={}
         if not translations:
             return
         try:
@@ -980,15 +1064,18 @@ class TranslationWorker(QThread):
             # v2.7.6: the one paragraph-by-paragraph pass is what is counted here. A chunk whose
             # two whole redos were used up by an older build still gets it once; after it the
             # chunk is never asked again.
-            if any(str(m).startswith('p:') for m in marks):
+            if any(str(m).startswith('p:2:') for m in marks):
                 skip.add(i)
         self.api_state.emit('최종 점검 중 · 저장된 청크의 문단 자리 확인')
         try:
-            found = self._shifted_chunks(by_index, done, skip)
+            all_found=self._shifted_chunks(by_index,done,set())
         except Exception:
-            found = {}
+            self.issue.emit('최종 점검 · 문단 자리 검사 실패 · 이상 없음으로 확정하지 않음')
+            return
+        self._phase8_shift_pending=dict(all_found)
+        found={i:why for i,why in all_found.items() if i not in skip}
         if not found:
-            self.issue.emit(f'최종 점검 · 저장된 청크 {len(done)}개 확인 · 문단 자리 이상 없음')
+            self.issue.emit(f'최종 점검 · 저장된 청크 {len(done)}개 확인 · 미해결 문단 자리 의심 {len(all_found)}청크')
             return
         total = len(self.chunks); n = len(found); lang = self.profile.source_language
         self.issue.emit(f'최종 점검 · 문단이 어긋난 청크 {n}개 · 그 문단만 하나씩 다시 번역합니다')
@@ -1015,13 +1102,23 @@ class TranslationWorker(QThread):
             except Exception:
                 new = old     # an engine problem here never stops the job: the saved text stays
             try:
-                if new and new != old:
-                    db.set_chunk_status(pid, i, 'COMPLETED', translation=new, prompt_version=PROMPT_VERSION)
-                    translations[i] = new; done[i] = new; fixed += 1
-                db.mark_shift_redone(pid, [i], 'p:' + self._shift_digest(new or old))
+                second=any(str(m).startswith('p:') for m in digests.get(i,()))
+                stage='p:2:' if second else 'p:'
+                # The candidate must actually clear the known shift, including its
+                # boundary, without introducing another suspect neighbouring chunk.
+                local={j:done[j] for j in (i-1,i,i+1) if j in done}
+                old_bad=self._shifted_chunks(by_index,local,set())
+                if new and new!=old:
+                    local[i]=new
+                    new_bad=self._shifted_chunks(by_index,local,set())
+                    if i not in new_bad and not (set(new_bad)-set(old_bad)) and not (self._quality_pids(c,new)-self._quality_pids(c,old)):
+                        db.set_chunk_status(pid,i,'COMPLETED',translation=new,prompt_version=PROMPT_VERSION)
+                        translations[i]=new; done[i]=new; fixed+=1
+                        self._phase8_shift_pending.pop(i,None)
+                db.mark_shift_redone(pid,[i],stage+self._shift_digest(done[i]))
             except Exception:
                 pass
-        self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 고침 ✓')
+        self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 복구 확인 · 문단 자리 미해결 {len(self._phase8_shift_pending)}청크')
 
     def _speech_mode(self) -> str:
         """인물 말투 tab's 말투 적용 (v2.7.6.2): read again when app.json changes, so a change
@@ -1034,7 +1131,7 @@ class TranslationWorker(QThread):
                 self._speech_mode_value=speech_mode(load_json(CONFIG_DIR/'app.json').get('speech_mode'))
         except Exception:
             pass
-        return getattr(self,'_speech_mode_value','fixed')
+        return getattr(self,'_speech_mode_value','model')
 
     def _speech_fix(self, chunk, text: str, engines, prev: str) -> str:
         """v2.7.6.1: a line between two characters in another speech level than the table
@@ -1178,8 +1275,12 @@ class TranslationWorker(QThread):
                 old=out.get(pid_,'')
                 if not new or not re.search(r'[가-힣]',new) or re.sub(r'\s+','',new)==re.sub(r'\s+','',para.text):
                     kept_old+=1; continue
-                if pid_ in dropped_only and narration_dropped(para.text, new, lang) and len(new) <= len(old):
-                    kept_old+=1; continue   # still only the dialogue: no better than before
+                if pid_ in dropped_only and narration_dropped(para.text,new,lang):
+                    kept_old+=1; continue   # more words alone do not prove the missing narration returned
+                if lang in ('zh','ja'):
+                    allowed=allowed_terms(self.terms)
+                    if set(paragraph_issues(para.text,new,lang,allowed))-set(paragraph_issues(para.text,old,lang,allowed)):
+                        kept_old+=1; continue  # do not introduce a new integrity defect
                 indent=re.match(r'[ \t\u3000]*', old).group(0)
                 out[pid_]=new if (not indent or new.startswith(indent)) else indent+new
                 fixed+=1
@@ -1908,12 +2009,12 @@ class TranslationWorker(QThread):
             # Paragraphs a model translated but left Chinese characters / kana in (the one
             # repair request did not fix them): a new run translates just those again.
             leftover_retry = {} if self.restart_existing else \
-                {i: (t, bad) for i, t in done_map.items() if i in by_index and (bad := self._leftover_pids(by_index[i], t))}
+                {i: (t, bad) for i, t in done_map.items() if i in by_index and (bad := self._quality_pids(by_index[i], t))}
             for i in leftover_retry:
                 done_map.pop(i, None)
             if leftover_retry:
                 n = sum(len(b) for _, b in leftover_retry.values())
-                self.issue.emit(f'이어 번역 · 한자·가나·영어 조각이 남은 문단 {n}개(청크 {len(leftover_retry)}개)를 다시 번역합니다')
+                self.issue.emit(f'이어 번역 · 정비가 필요한 문단 {n}개(청크 {len(leftover_retry)}개) · 문제 부분 우선 복구')
             bracket_retry = {} if self.restart_existing else \
                 {i: (t, bad) for i, t in done_map.items() if i in by_index and (bad := self._bracket_pids(by_index[i], t))}
             for i, (t, bad) in bracket_retry.items():
@@ -1957,12 +2058,15 @@ class TranslationWorker(QThread):
             # (restart_existing) deliberately skips this.
             if not self.restart_existing:
                 reused=0
-                todo=[c for c in self.chunks if c.index not in done_map]
+                # Rejected current-project results must not be resurrected by another
+                # project's whole-chunk cache. Partial results have priority over cache.
+                repair_indices=set(leftover_retry)|set(shifted)|set(leaked)|{int(r['chunk_index']) for r in db.partial_translations(pid)}
+                todo=[c for c in self.chunks if c.index not in done_map and c.index not in repair_indices]
                 found=db.cached_translations(self.profile.id, settings_key, todo, pid) if todo else {}
                 updates=[]
                 for c in todo:
                     cached=found.get(c.index)
-                    if cached and not has_meta_leak(c.source_text, cached) and not self._bracket_pids(c, cached) \
+                    if cached and not has_meta_leak(c.source_text, cached) and not self._quality_pids(c,cached) and not self._bracket_pids(c, cached) \
                             and not length_shift_suspect(c.source_text, cached, self.profile.source_language) \
                             and not structure_shift_suspect(c.source_text, cached, self.profile.source_language, self.terms):
                         updates.append((c.index, 'COMPLETED', dict(translation=cached, provider='memory', model='',
@@ -2043,6 +2147,7 @@ class TranslationWorker(QThread):
                     self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 청크는 저장되어 있습니다.',True)
                     return
                 if c.index in translations:
+                    self._remember_dialogue(c, translations[c.index])
                     prev = self._roll_context(prev, translations[c.index], context_chars); self.final_context=prev
                     self.progress.emit(i+1, total, '저장된 번역 사용')
                     try:   # resumed job: the live view shows the saved part too (sent in one block below)
@@ -2079,6 +2184,7 @@ class TranslationWorker(QThread):
                     self._chunk_label=f'청크 {i+1}/{total}'; self._chunk_prev=prev
                     self._chunk_requests=0; self._chunk_loops=0; self._fallback_chain=[]
                     kept_now=kept_map.get(c.index, ())
+                    kept_now=set(kept_now)|self._quality_pids(c,partial_base)
                     if kept_now or self._leftover_pids(c, partial_base) or any(untranslated_residue(p.text, b, self.profile.source_language) for p in c.paragraphs
                                                                               for b in [parse_tagged_translation(partial_base).get(p.pid,'')] if b):
                         try:
@@ -2096,6 +2202,7 @@ class TranslationWorker(QThread):
                                                 error_message=f'일부 문장 원문 유지 ({len(still)}개 문단: '+', '.join(f'P{x:06d}' for x in still[:6])+')', prompt_version=PROMPT_VERSION)
                         else:
                             db.set_chunk_status(pid, c.index, 'COMPLETED', translation=partial_base, error_type=None, error_message=None, prompt_version=PROMPT_VERSION)
+                            self._remember_dialogue(c, partial_base)
                         translations[c.index]=partial_base; prev=self._roll_context(prev, partial_base, context_chars); self.final_context=prev
                         try:   # the live view shows this saved chunk too
                             _parsed=parse_tagged_translation(partial_base)
@@ -2119,6 +2226,8 @@ class TranslationWorker(QThread):
                     if partial_base is not None and work is not c:
                         text=self._merge_partial(c, partial_base, text)
                         self.issue.emit(f'청크 {i+1}/{total} · 이전 번역은 그대로 쓰고 아직 번역되지 않은 {len(work.paragraphs)}문단만 요청')
+                    if partial_base is not None:
+                        text=self._quality_retry_merge(c,partial_base,text)
                     chunk_exclusions_now=(list(self._chunk_exclusions), getattr(self,'_extra_kept',set()))
                     text=self._structure_fix(c, text, engines, prev)
                     # v2.7.8.0: no re-translation of lines in another speech level (v2.7.6.1~):
@@ -2209,6 +2318,7 @@ class TranslationWorker(QThread):
                 else:
                     db.set_chunk_status(pid, c.index, 'COMPLETED', translation=text, provider=used_provider, model=used_model,
                                         error_type=None, error_message=None, retry_count=retries, fallback_used=fallback_used, prompt_version=PROMPT_VERSION)
+                    self._remember_dialogue(c, text)
                 translations[c.index] = text; prev = self._roll_context(prev, context_text, context_chars); self.final_context=prev; consecutive_infra_failures = 0
                 if c.index in getattr(self, '_shift_pending', ()):
                     self._shift_pending.discard(c.index)
@@ -2225,12 +2335,15 @@ class TranslationWorker(QThread):
                 elapsed=self._note_chunk_time(chunk_started)
                 self._eta_note(c.index, elapsed, partial_base is None and c.index not in known_trouble)
                 local_n=getattr(self,'_chunk_local_requests',0)
-                self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else '완료')+f' · {elapsed:.1f}초'
+                quality_left=self._quality_pids(c,text)
+                if quality_left:
+                    self.issue.emit(f'청크 {i+1}/{total} · 정비 미해결 {len(quality_left)}문단 · '+', '.join(f'P{x:06d}' for x in sorted(quality_left)[:6]))
+                self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else ('번역 저장 · 정비 대기' if quality_left else '완료'))+f' · {elapsed:.1f}초'
                                 +(f' · 로컬 요청 {local_n}회' if local_n>1 else ''))
                 usage=self.usage_summary()
                 backup_note=' · 막힌 문단은 보조 엔진이 처리' if self._chunk_fallback_used else ''
                 self.api_state.emit(f'{self._label(used_provider)} · {used_model} · {(self._gemini_key_description(key_id) if used_provider=="gemini" else key_id)} · 정상{backup_note}' + (f' · {usage.split(" · ")[0]}' if usage else ''))
-                self.progress.emit(i+1, total, (f'부분 완료 · {used_provider} · {key_id}' if exclusions else f'완료 · {used_provider} · {key_id}'))
+                self.progress.emit(i+1, total, (f'부분 완료 · {used_provider} · {key_id}' if exclusions else f'정비 대기 · {used_provider} · {key_id}' if quality_left else f'완료 · {used_provider} · {key_id}'))
 
             if self._stop:
                 self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다.',True)
@@ -2248,18 +2361,21 @@ class TranslationWorker(QThread):
             summary=self.run_summary()
             if summary:
                 self.issue.emit('작업 요약 · '+summary.replace('\n',' · '))
-            left=[p for c in self.chunks if c.index in translations for p in sorted(self._leftover_pids(c, translations[c.index]))]
-            self.leftover_count=len(left)   # read by the window to offer / run one retry of the untranslated parts
-            self.leftover_report=self._leftover_report(translations, set(left)) if left else ''
-            if left:
-                self.issue.emit(f'한자·가나·영어 조각이 남은 문단 {len(left)}개 ('+', '.join(f'P{x:06d}' for x in left[:8])+(' …' if len(left)>8 else '')+
-                                ') · 그 문단만 다시 번역할 수 있습니다 · 목록은 미완료 목록 탭')
+            left=[p for c in self.chunks if c.index in translations for p in sorted(self._quality_pids(c,translations[c.index]))]
+            shifts=getattr(self,'_phase8_shift_pending',{})
+            self.leftover_count=len(set(left))+len(shifts)  # bounded UI automatic retry contract
+            self.leftover_report=self._leftover_report(translations,set(left)) if left else ''
+            if shifts:
+                self.leftover_report+='\n문단 자리 정비 미해결 청크 (추정 위치 · 정상 번역 보존)\n'+'\n'.join(f'청크 {i+1}\t{why}' for i,why in sorted(shifts.items())[:300])+'\n'
+            if self.leftover_count:
+                self.issue.emit(f'번역 정비 미해결 · 문단 {len(set(left))}개 · 문단 자리 의심 청크 {len(shifts)}개 · 목록은 미완료 목록 탭')
                 fallback_note += '\n'+summary
             if failed:
                 self.result_ready.emit('partial',str(out),len(failed))
                 self.finished_ok.emit(f'{out}\n미완료 청크: {len(failed)} · 자세한 목록은 미완료 목록 탭{fallback_note}')
             else:
                 self.result_ready.emit('completed',str(out),0)
-                self.finished_ok.emit(f'{out}\n모든 청크 번역 완료{fallback_note}')
+                state='모든 청크 번역 완료' if not self.leftover_count else f'모든 청크 번역 저장 · 정비 미해결 {self.leftover_count}항목'
+                self.finished_ok.emit(f'{out}\n{state}{fallback_note}')
         except Exception as e:
             self.failed.emit(str(e))
