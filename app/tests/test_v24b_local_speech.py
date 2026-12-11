@@ -67,7 +67,11 @@ def test_first_person_book_gets_narrator_and_family_roles():
     assert names['我'] == '나' and names['妈妈'] == '엄마' and names['엄마'] == '엄마'
     rows = parse_table('나\t엄마\t해요체\t모자\n妈妈<TAB>我<TAB>반말', names)
     assert [(r['speaker'], r['listener'], r['level']) for r in rows] == [('나', '엄마', '해요체'), ('엄마', '나', '반말')]
-    assert '1인칭' not in render_instruction(rows) and 'first-person narrator' in render_instruction(rows)
+    instruction = render_instruction(rows, mode='fixed')
+    assert '1인칭' not in instruction and 'first-person narrator' in instruction
+    assert '나 → 엄마: 해요체' in instruction
+    model = render_instruction(rows, mode='model')
+    assert '나 → 엄마' not in model and 'actual speaker, addressee and situation in SOURCE' in model
     _, user = build_prompts('“妈妈，我回来了。”', {**roles, '秦岚': '진란'}, 'zh')
     assert '[ROLES IN THE LIST]' in user and '我 (1인칭 화자) = 나' in user
 
@@ -166,7 +170,11 @@ def test_term_run_logs_where_the_entries_went(qt_app, sandbox, monkeypatch):
     answer = json.dumps([{'source': '妈妈', 'korean': '엄마'}, {'source': '单单姐', 'korean': '단단 언니(单单姐)'},
                          {'source': '없는말', 'korean': '없음'}], ensure_ascii=False)
     w, calls = _memoir_window(qt_app, sandbox, monkeypatch, lambda pid, req: answer)
-    monkeypatch.setattr(ui, 'term_candidates', lambda text, lang: [('单单姐', 9), ('厨房', 7)])
+    # The source-grounded local path rejects names absent from the actual book.
+    p = sandbox[0] / 'memoir_with_name.txt'
+    p.write_text(MEMOIR + '\n' + '单单姐走进厨房。\n' * 9, encoding='utf-8')
+    w._open_txt_path(str(p)); w._apply_profile('zh-ko')
+    monkeypatch.setattr(ui, 'term_candidates', lambda text, lang, limit=500: [('单单姐', 9), ('厨房', 7)])
     try:
         w._extract_terms()
         assert _wait(qt_app, lambda: w._term_thread is None, 10)

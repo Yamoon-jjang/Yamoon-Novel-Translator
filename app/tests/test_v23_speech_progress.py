@@ -129,8 +129,8 @@ def test_cancel_is_immediate_and_the_next_start_tries_again(qt_app, sandbox, mon
 
 
 def test_speech_analysis_requests_are_unchanged(qt_app, sandbox, monkeypatch):
-    """Same single full-context request with the same prompts as before; only a cancel
-    check is attached."""
+    """Keep one full-context request, cancellation, and all original prompt text except
+    the deliberate PHASE2 address clarification."""
     from novel_translator.speech_levels import build_prompts, sample_dialogue
     w, calls, started = _setup(qt_app, sandbox, monkeypatch, lambda pid, req: TABLE)
     try:
@@ -143,7 +143,12 @@ def test_speech_analysis_requests_are_unchanged(qt_app, sandbox, monkeypatch):
         lang = w.pm.active.source_language
         cues = [c for c in list(getattr(w.pm.active, 'lexical_guidance', {}) or {}) + list(extra_pack(lang)) if 0 < len(c) <= 4]
         sysp, user = build_prompts(sample_dialogue(w._speech_source(), names, cues=cues), names, lang)
-        assert speech[0][2] == sysp and speech[0][3] == user
+        address_rule = ('Address: identify the actual speaker and listener, not a third person mentioned. '
+                        'For an actual older-sister kinship or familiar address use 누나/누님 for a male speaker and 언니 for a female speaker. '
+                        'For an actual older-brother address use 형/형님 for a male speaker and 오빠/오라버니 for a female speaker. '
+                        "Do not invent kinship from age alone. Leave the address empty if its meaning or the speaker's gender is unclear.\n\n")
+        assert user.count('[OUTPUT]') == 1
+        assert speech[0][2] == sysp and speech[0][3] == user.replace('[OUTPUT]', address_rule+'[OUTPUT]', 1)
         assert callable(speech[0][4]) and speech[0][4]() is False
     finally:
         w.close()

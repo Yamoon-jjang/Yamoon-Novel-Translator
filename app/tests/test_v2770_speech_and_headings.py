@@ -17,15 +17,18 @@ def R(sp, li, lv, a=''):
 
 
 def test_two_modes_and_old_settings():
-    assert SPEECH_MODES == ('fixed', 'model')
-    assert speech_mode('default') == 'fixed' and speech_mode('') == 'fixed' and speech_mode('model') == 'model'
-    base = render_instruction(ROWS)
-    assert '해요체' in base and 'Keep it even in quarrels' not in base, 'same request text as the old 기본'
-    assert render_instruction(ROWS, None, 'default') == base == render_instruction(ROWS, None, 'fixed')
+    assert SPEECH_MODES == ('model', 'fixed')
+    assert speech_mode('default') == 'fixed' and speech_mode('fixed') == 'fixed'
+    assert speech_mode('') == speech_mode(None) == speech_mode('model') == 'model'
+    fixed = render_instruction(ROWS, mode='fixed')
+    assert '송청서 → 빙설아: 해요체, 호칭 누님' in fixed and '빙설아 → 송청서: 반말' in fixed
+    assert render_instruction(ROWS, None, 'default') == fixed
     model = render_instruction(ROWS, None, 'model')
-    assert "호칭 '누님'" in model and '빙설아 → 송청서' not in model
+    assert render_instruction(ROWS) == model
+    assert '송청서 → 빙설아: 호칭 누님' in model and '빙설아 → 송청서' not in model
+    assert '해요체' not in model and '반말' not in model
     sent = '\n'.join(prompt_instructions({SPEECH_KEY: ROWS, SPEECH_MODE_KEY: 'model'}))
-    assert 'CHARACTER FORMS OF ADDRESS' in sent and 'CHARACTER SPEECH LEVELS' not in sent
+    assert sent == model and 'matching source meaning' in sent and 'do not insert it' in sent
 
 
 def test_context_rows_keep_only_their_address():
@@ -33,10 +36,11 @@ def test_context_rows_keep_only_their_address():
     assert CONTEXT_LEVEL not in LEVELS, 'the analysis prompts still ask for a real level'
     rows = clean_rows([R('갑', '을', CONTEXT_LEVEL, '누나'), R('병', '정', CONTEXT_LEVEL), R('을', '갑', '반말')])
     assert len(rows) == 3
-    text = render_instruction(rows)
-    assert "- 갑 → 을: 호칭 '누나'" in text and '병 → 정' not in text and '- 을 → 갑: 반말' in text
-    assert "yours to judge from the scene" in text
-    assert 'yours to judge' not in render_instruction([R('을', '갑', '반말')]), 'no open row: text unchanged'
+    text = render_instruction(rows, mode='fixed')
+    assert '- 갑 → 을: 호칭 누나' in text and '병 → 정' not in text and '- 을 → 갑: 반말' in text
+    assert 'For unlisted or 문맥대로 pairs, use the scene and previous dialogue.' in text
+    model = render_instruction(rows, mode='model')
+    assert '- 갑 → 을: 호칭 누나' in model and '병 → 정' not in model and '을 → 갑' not in model
     # 문맥대로 is never corrected
     src = {1: '甲说：', 2: '甲道', 3: '甲道'}
     ko = {1: '갑이 말했다. "을아, 밥 먹어요."', 2: '갑이 말했다. "을아, 밥 먹어."', 3: '갑이 말했다. "을아, 가자."'}
@@ -58,8 +62,10 @@ def test_votes_leave_split_pairs_open():
     assert {(a, b) for a, b, _ in opened} == {('A', 'B'), ('C', 'D'), ('E', 'F')} and voted == 3
     rows, _, opened = settle_votes([[R('A', 'B', '해요체')], [R('A', 'B', '합쇼체')], [R('A', 'B', '해요체')]])
     assert not opened and rows[0]['level'] == '해요체', '해요체 · 합쇼체 are one family: agreed'
-    sent = render_instruction([dict(R('주지약', '송청서', CONTEXT_LEVEL), note='해요체 → 반말')])
-    assert '- 주지약 → 송청서: (해요체 → 반말)' in sent, 'an open row with its change is sent'
+    row = dict(R('주지약', '송청서', CONTEXT_LEVEL), note='해요체 → 반말')
+    sent = render_instruction([row], mode='fixed')
+    assert '- 주지약 → 송청서: 해요체 → 반말' in sent, 'explicit fixed mode keeps the relationship note'
+    assert '주지약 → 송청서' not in render_instruction([row], mode='model')
     rows, _, opened = settle_votes([[R('A', 'B', '해요체'), R('X', 'Y', '반말')], [R('A', 'B', '해요체')]])
     assert not opened and rows[0]['level'] == '해요체'
 

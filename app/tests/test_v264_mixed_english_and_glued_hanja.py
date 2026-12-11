@@ -185,7 +185,7 @@ def test_a_glued_character_the_repair_cannot_fix_is_reported(tmp_path):
     w, events = _worker(tmp_path, text, prov)
     w.run()
     assert w.leftover_count == 1
-    assert any('한자·가나·영어 조각이 남은 문단 1개' in e for e in events)
+    assert any('번역 정비 미해결 · 문단 1개' in e for e in events)
     assert '철钳처럼' in _rows(tmp_path)[0]['translation'], 'the translation itself is kept as it was'
 
 

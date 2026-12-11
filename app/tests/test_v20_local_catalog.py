@@ -31,12 +31,13 @@ def test_local_models_populate_both_roles_without_tab_switch(monkeypatch):
     try:
         dialog.show(); app.processEvents()
         assert len(callbacks)==1
-        assert dialog.tabs.currentIndex()==0, 'Gemini stays selected; local tab is never clicked'
+        assert dialog.tabs.currentIndex()==dialog._tab_of['local'], 'fresh settings select the enabled local engine'
         callbacks[0].done.emit(['old:latest','new:latest'],'')
         for combo in (dialog.analysis_model,dialog.editing_model):
             assert combo.findData('new:latest')>=0
             assert combo.currentData()=='old:latest'
         assert dialog.local_model.text()=='old:latest'
-        dialog.tabs.setCurrentIndex(2);app.processEvents()
+        dialog.tabs.setCurrentIndex(dialog._tab_of['gemini']);app.processEvents()
+        dialog.tabs.setCurrentIndex(dialog._tab_of['local']);app.processEvents()
         assert len(callbacks)==1, 'no duplicate request after visiting local tab'
     finally: dialog.close()

@@ -89,6 +89,7 @@ def test_speech_fix_uses_the_new_line_only_when_it_keeps_the_level():
     text = '\n\n'.join(f'<P{k:06d}>\n{v}' for k, v in ko.items())
     w = W.__new__(W)
     w.speech_table = [ROW]; w.profile = SimpleNamespace(source_language='zh'); w.issue = _Sig()
+    w._speech_mode = lambda: 'fixed'
     w._chunk_label = '청크 1'; w._chunk_exclusions = []; w._pending_traces = []; w._para_text = {}
     w._down = {}; w._benched = {}; w.context_chars = 3000
     w._roll_context = lambda prev, text, n: text
@@ -97,6 +98,9 @@ def test_speech_fix_uses_the_new_line_only_when_it_keeps_the_level():
     out = w._speech_fix(c, text, [], '')
     assert '도와주겠소' in out and '도와줄 수도 있어' not in out and w._speech_override is None
     answers[0] = '"내가 도와줄게." 송청서가 웃으며 말했다.'                      # still the wrong level
+    assert w._speech_fix(c, text, [], '') == text
+    w._speech_mode = lambda: 'model'
+    w._translate_with_engines = lambda *a: (_ for _ in ()).throw(AssertionError('model mode must not retranslate speech'))
     assert w._speech_fix(c, text, [], '') == text
 
 

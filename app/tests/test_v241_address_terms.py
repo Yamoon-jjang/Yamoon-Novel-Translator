@@ -46,8 +46,12 @@ def test_words_that_only_look_similar(word):
 
 def test_translation_instruction_states_the_general_principle():
     from novel_translator.speech_levels import render_instruction
-    text = render_instruction([{'speaker': '진란', 'listener': '단단', 'level': '반말', 'note': ''}])
-    assert 'have no fixed Korean rendering' in text and 'not a list' in text
+    row = {'speaker': '진란', 'listener': '단단', 'level': '반말', 'note': '', 'address': '누나'}
+    for mode in ('fixed', 'model'):
+        text = render_instruction([row], mode=mode)
+        assert 'actual speaker and addressee and matching source meaning' in text
+        assert 'do not insert it, replace a different title or pronoun' in text
+        assert 'self-reference' in text and 'translate the source naturally' in text
 
 
 def test_one_chinese_character_is_dropped_but_one_kanji_japanese_name_is_kept():

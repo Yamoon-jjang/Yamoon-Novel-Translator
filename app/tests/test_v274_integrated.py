@@ -90,11 +90,13 @@ def test_the_address_follows_the_speakers_gender_but_titles_stay():
 def test_the_instruction_fixes_the_address_for_the_whole_book():
     from novel_translator.speech_levels import render_instruction
     rows = [{'speaker': '육침성', 'listener': '소견설', 'level': '반말', 'note': '남매', 'address': '언니'}]
-    text = render_instruction(rows, {'육침성': 'male'})
-    assert "육침성 → 소견설: 반말, 호칭 '누나' (남매)" in text and 'never switch it' in text
-    # without addresses the instruction is exactly as before
-    old = render_instruction([{'speaker': '육침성', 'listener': '소견설', 'level': '반말', 'note': '남매'}])
-    assert "호칭" not in old and '- 육침성 → 소견설: 반말 (남매)' in old
+    text = render_instruction(rows, {'육침성': 'male'}, mode='fixed')
+    assert '육침성 → 소견설: 반말, 호칭 누나, 남매' in text
+    assert 'matching source meaning' in text and 'Keep it consistent' in text
+    model = render_instruction(rows, {'육침성': 'male'}, mode='model')
+    assert '육침성 → 소견설: 호칭 누나' in model and '반말' not in model and '남매' not in model
+    old = render_instruction([{'speaker': '육침성', 'listener': '소견설', 'level': '반말', 'note': '남매'}], mode='fixed')
+    assert '호칭' not in old and '- 육침성 → 소견설: 반말, 남매' in old
 
 
 def test_several_samples_vote_and_keep_every_pair():
@@ -149,7 +151,7 @@ def test_the_overview_goes_with_requests_but_never_into_the_job_identity():
     rows = [{'speaker': '육침성', 'listener': '소견설', 'level': '반말', 'note': '', 'address': '언니'}]
     text = '무협 소설이다. ' * 20 + '\n\n인물 성별: 육침성(남)'
     out = '\n'.join(prompt_instructions({OVERVIEW_KEY: text, SPEECH_KEY: rows}))
-    assert 'BOOK OVERVIEW' in out and "호칭 '누나'" in out
+    assert 'BOOK OVERVIEW' in out and '육침성 → 소견설: 호칭 누나' in out
     assert prompt_instructions({}) == [] and 'BOOK OVERVIEW' not in '\n'.join(prompt_instructions({SPEECH_KEY: rows}))
 
 
@@ -347,7 +349,8 @@ def test_the_overview_is_made_with_the_speech_table_and_used(qt_app, sandbox, mo
         from novel_translator.book_overview import OVERVIEW_KEY
         from novel_translator.speech_levels import SPEECH_KEY
         text = '\n'.join(prompt_instructions({OVERVIEW_KEY: sent, SPEECH_KEY: rows}))
-        assert "육침성 → 소견설: 반말, 호칭 '누나'" in text            # … and sent as a man says it
+        assert '육침성 → 소견설: 호칭 누나' in text                 # default model mode keeps the supported address
+        assert '육침성 → 소견설: 반말' not in text
         assert '작품 개요 · 만듦' in w.error_view.toPlainText()
         # a second start does not ask for the overview again
         n = len(calls)
