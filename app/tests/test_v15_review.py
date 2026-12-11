@@ -554,7 +554,7 @@ def test_rerun_retranslates_paragraphs_with_leftover_han(tmp_path):
     w,_,events=make_worker(tmp_path,text,first,chunk_limits=(500,1,1000)); _no_repair(); w.run()
     r=rows(tmp_path)[0]
     assert r['status']=='COMPLETED' and '段落' in r['translation']
-    assert any('한자·가나·영어 조각이 남은 문단 1개' in e for e in events), 'the summary tells the user'
+    assert any('번역 정비 미해결 · 문단 1개' in e for e in events), 'the summary tells the user'
     second=ScriptedProvider(lambda p,s,b: '중간 문단은 깨끗하다')
     w,_,events=make_worker(tmp_path,text,second,chunk_limits=(500,1,1000)); _no_repair(); w.run()
     assert len(second.requests)==1
@@ -581,7 +581,7 @@ def test_rerun_sends_only_the_sentences_left_in_source(tmp_path):
     assert not any('これは' in x for x in sent), 'the translated sentences are not sent again'
     r=rows(tmp_path)[0]
     assert r['status']=='COMPLETED' and 'BADSENT' not in r['translation'] and '번역문장' in r['translation'] and '고친문장' in r['translation']
-    assert any('원문으로 남았던 문장' in e for e in events)
+    assert any('원문 잔존 문장·명시적 주석 1곳만 다시 번역' in e for e in events)
 
 
 class _LeftoverProvider:
@@ -592,7 +592,7 @@ class _LeftoverProvider:
         from novel_translator.prompting import REPAIR_SYSTEM
         from test_refusal_recovery import _source, TAG_BLOCK
         self.requests.append(request)
-        if request.system_prompt==REPAIR_SYSTEM:
+        if request.system_prompt.startswith(REPAIR_SYSTEM):
             body='한국어 문장이 길게 이어진다. '*30+('끝.' if self.fix else '窗外 끝.')
             return TranslationResponse('<P000002>\n'+body,'STOP',{})
         rows_=[]
@@ -609,7 +609,7 @@ def test_rerun_repairs_leftover_han_in_a_long_paragraph_without_retranslating(tm
     second=_LeftoverProvider(fix=True)
     w,_,_=make_worker(tmp_path,text,second,chunk_limits=(2000,1,4000)); w.run()
     from novel_translator.prompting import REPAIR_SYSTEM
-    assert [r.system_prompt==REPAIR_SYSTEM for r in second.requests]==[True], 'one repair request, no full re-translation'
+    assert [r.system_prompt.startswith(REPAIR_SYSTEM) for r in second.requests]==[True], 'one repair request, no full re-translation'
     t=rows(tmp_path)[0]['translation']
     assert '窗外' not in t and t.count('짧은 번역.')==2
 
@@ -1048,7 +1048,7 @@ def test_completed_with_leftover_script_also_retries(qt_app,sandbox,monkeypatch)
     try:
         w._open_txt_path(str(_single_file(root))); w.start_translation()
         assert _wait(qt_app,lambda: infos)
-        assert len(started)==2 and '한자·가나·영어 조각이 남은 문단 3개' in w.error_view.toPlainText()
+        assert len(started)==2 and '번역 정비 미해결 3항목' in w.error_view.toPlainText()
     finally:
         _wait(qt_app,lambda: not (w.worker and w.worker.isRunning())); w.close()
 
@@ -1267,14 +1267,16 @@ def test_parse_table_is_strict():
 def test_speech_table_reaches_the_prompt_and_not_the_job_identity(tmp_path):
     from novel_translator.language_options import prompt_instructions
     rows=[{'speaker':'좌경','listener':'이훤시','level':'해요체','note':'어머니'}]
-    text='\n'.join(prompt_instructions({sl.SPEECH_KEY:rows}))
-    assert 'CHARACTER SPEECH LEVELS' in text and '좌경 → 이훤시: 해요체 (어머니)' in text
+    text='\n'.join(prompt_instructions({sl.SPEECH_KEY:rows,sl.SPEECH_MODE_KEY:'fixed'}))
+    assert 'PAIR GUIDANCE:' in text and '좌경 → 이훤시: 해요체, 어머니' in text
+    model='\n'.join(prompt_instructions({sl.SPEECH_KEY:rows,sl.SPEECH_MODE_KEY:'model'}))
+    assert '좌경 → 이훤시' not in model and 'PREVIOUS KOREAN CONTEXT' in model
     w,chunks,_=make_worker(tmp_path,'彼は窓の外を見た。\n\n「行こう」と彼女は言った。',ScriptedProvider())
     fp=w._fingerprint(); key=w._settings_key()
     w.speech_table=sl.clean_rows(rows)
     assert w._fingerprint()==fp and w._settings_key()==key      # editing the table never restarts a book
     (tmp_path/'b').mkdir(); p=ScriptedProvider(); w2,_,_=make_worker(tmp_path/'b','彼は窓の外を見た。',p)
-    w2.speech_table=sl.clean_rows(rows); w2.run()
+    w2.speech_table=sl.clean_rows(rows); w2._speech_mode=lambda:'fixed'; w2.run()
     assert p.requests and '좌경 → 이훤시: 해요체' in p.requests[0].system_prompt+p.requests[0].user_prompt
 
 

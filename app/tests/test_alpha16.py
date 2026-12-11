@@ -334,8 +334,13 @@ def test_glossary_candidates_contain_no_prose_and_parse_is_strict():
 
 def test_engine_order_migrates_legacy_settings():
     from novel_translator.ui.api_dialog import initial_engine_order
-    assert initial_engine_order(None,{'enabled':True},{'enabled':False}) == [('gemini',True),('local',False),('openai',True)]
-    assert initial_engine_order(None,{'enabled':True},{'enabled':True,'order':'openai_first'})[:3] == [('gemini',True),('openai',True),('local',True)]
+    assert initial_engine_order(None,{}, {},[]) == [('local',True),('gemini',False),('openai',False)]
+    assert initial_engine_order(None,{'enabled':True},{'enabled':False}) == [('openai',True),('local',False),('gemini',False)]
+    assert initial_engine_order(None,{'enabled':True},{'enabled':True,'order':'openai_first'}) == [('openai',True),('local',True),('gemini',False)]
+    # An actually configured, enabled legacy Gemini key retains its priority.
+    keys=[{'id':'GEM-test','secret':'fixture-key','enabled':True}]
+    assert initial_engine_order(None,{'enabled':True},{'enabled':False},keys) == [('gemini',True),('local',False),('openai',True)]
+    assert initial_engine_order(None,{'enabled':True},{'enabled':True,'order':'openai_first'},keys) == [('gemini',True),('openai',True),('local',True)]
     saved=[{'id':'local','enabled':True},{'id':'gemini','enabled':False}]
     assert initial_engine_order(saved,{},{}) == [('local',True),('gemini',False),('openai',False)]
 

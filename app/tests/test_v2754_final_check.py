@@ -123,7 +123,10 @@ def test_final_check_fixes_once_and_never_loops():
     w2._structure_fix = lambda chunk, text, *a, **k: (w2.calls.append(1), text)[1]
     for _ in range(3):
         w2._final_check(db2, 1, {0: tag(out)}, [], 3000)
-    assert len(w2.calls) == 1
+    assert len(w2.calls) == 2, 'one further repair is allowed after an unsuccessful first final check'
+    assert db2.done[0] == tag(out) and db2.saved == {}, 'failed repairs never replace the saved translation'
+    assert any(mark.startswith('p:2:') for mark in db2.marks[0])
+    assert 0 in w2._phase8_shift_pending
 
 
 def test_final_check_after_a_whole_redo_goes_paragraph_by_paragraph():

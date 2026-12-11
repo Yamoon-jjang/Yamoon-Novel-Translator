@@ -68,10 +68,14 @@ def test_combined_roles_become_the_narrators_word():
 
 
 def test_translation_instruction_names_the_narrators_address():
-    text = render_instruction(MOTHER_SON)
-    assert '나 is a man' in text and '누나' in text and '〇〇 형' in text
-    assert 'is a woman' not in text
-    assert 'is a man' not in render_instruction([{'speaker': '엄마', 'listener': '소매', 'level': '반말', 'note': '모녀'}])
+    text = render_instruction(MOTHER_SON, mode='fixed')
+    assert '나 is male' in text and '누나/형' in text and 'first-person narrator' in text
+    assert '나 is female' not in text
+    assert '나 is male' not in render_instruction([{'speaker': '엄마', 'listener': '소매', 'level': '반말', 'note': '모녀'}], mode='fixed')
+    # Model mode does not send relationship guesses or fixed registers from address-free rows.
+    model = render_instruction(MOTHER_SON, mode='model')
+    assert '나 is male' not in model and 'PAIR GUIDANCE:' not in model
+    assert 'actual speaker, addressee and situation in SOURCE' in model
 
 
 def test_address_mismatches():

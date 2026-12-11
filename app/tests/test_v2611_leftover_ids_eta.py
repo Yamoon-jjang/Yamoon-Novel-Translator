@@ -301,7 +301,7 @@ def test_folder_fully_translated_files_list_their_places(qt_app, sandbox, monkey
         pending = w.pending_view.toPlainText()
         assert '── 1.txt ──' in pending and 'P017860' in pending and '2.txt' not in pending
         summary = w.last_result_path.read_text(encoding='utf-8')
-        assert '확인할 곳(한자·가나·영어 조각)이 남은 파일 1개' in summary and 'P017860' in summary
+        assert '정비 미해결 항목이 남은 파일 1개' in summary and 'P017860' in summary
         assert '번역되지 않은 부분이 남은 파일' not in summary
         assert '모든 문단 번역됨 · 확인할 곳이 남은 파일 1개' in w.error_view.toPlainText()
     finally: w.close()
@@ -313,7 +313,7 @@ def test_folder_with_source_left_still_says_so(qt_app, sandbox, monkeypatch):
         title, text = infos[-1]
         assert title == '폴더 번역 완료 · 일부 남음'
         summary = w.last_result_path.read_text(encoding='utf-8')
-        assert '번역되지 않은 부분이 남은 파일 1개' in summary and '확인할 곳(한자·가나·영어 조각)이 남은 파일 1개' in summary
+        assert '번역되지 않은 부분이 남은 파일 1개' in summary and '정비 미해결 항목이 남은 파일 1개' in summary
     finally: w.close()
 
 

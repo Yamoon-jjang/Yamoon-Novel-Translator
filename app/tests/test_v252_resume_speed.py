@@ -96,10 +96,11 @@ def _probe(tmp, text, terms, mode='balanced', book_memory=''):
 
 # ---------------------------------------------------------------- job identity is unchanged
 def test_job_identity_is_exactly_the_v25_one(qt_app):
-    """Books started with v2.5 must continue, not start over: same fingerprint and memory key."""
+    """Preserve the old job fingerprints. PHASE4 intentionally changed the natural-style
+    system prompt, so only that style's translation-memory key changes (not the job ID)."""
     expected = {
         ('zh-ko', 2, 'balanced', 'normal', ''): ('8bb3d1a4b4c79f2e13ef61fe15ba03ce37e03c66cd185f0898e27e05e3e26277', '2a0d6b11d1cc8a2b3d8bb04aee6a39051caa163a8c02b58273a2aa467f51e632'),
-        ('ja-ko', 0, 'quality', 'natural', '인물 관계 메모'): ('4fbbe76e78128cc0137e10fc5e0192bc6418574e8a0887d7b016771feddb6638', '39c72201e97a00c3cff3ea8e5109b2867679aca7b2f45e681209686358d8072c'),
+        ('ja-ko', 0, 'quality', 'natural', '인물 관계 메모'): ('4fbbe76e78128cc0137e10fc5e0192bc6418574e8a0887d7b016771feddb6638', '3235780f8f4e3abd754a7202c4d63a3fef59f373d09cf17d66fc23a6d2c544dc'),
         ('en-ko', 2, 'speed', 'normal', '인물 관계 메모'): ('0298fc5dab961c83affb430c1c17b784f9c8d1eac707c993ebb083f521e5422e', '4bf05ad8c39c54b0da8ce067f546484d479860337c22535d1f947c76f9a69520'),
     }
     # Other tests may leave the worker module's config helpers patched; use the real ones.

@@ -292,20 +292,29 @@ class _KeyTable(QWidget):
 ENGINE_LABELS={'gemini':'Gemini','openai':'OpenAI','local':'로컬 LLM'}
 
 
-def initial_engine_order(engines, openai_settings: dict|None, local_settings: dict|None) -> list[tuple[str,bool]]:
-    """Saved order, or the legacy meaning (Gemini first, enabled backups after)."""
-    out=[]
+def initial_engine_order(engines, openai_settings: dict|None, local_settings: dict|None, gemini_keys=None) -> list[tuple[str,bool]]:
+    """Fresh profile: local checked, other providers unchecked. Preserve saved order,
+    explicit all-off state and legacy configured provider flags/credentials.
+    """
+    gemini_present=any(r.enabled for r in normalize_key_records(gemini_keys or []))
+    ids=('local','gemini','openai'); out=[]; seen=set()
     if isinstance(engines,list):
         for row in engines:
-            if isinstance(row,dict) and row.get('id') in ENGINE_LABELS and row['id'] not in [x for x,_ in out]:
-                out.append((row['id'],bool(row.get('enabled',True))))
+            if isinstance(row,dict) and row.get('id') in ids and row['id'] not in seen:
+                seen.add(row['id']); out.append((row['id'],bool(row.get('enabled',True))))
     if not out:
-        local=dict(local_settings or {}); oai=dict(openai_settings or {})
-        backups=['openai','local'] if str(local.get('order') or 'local_first')=='openai_first' else ['local','openai']
-        out=[('gemini',True)]+[(b,bool((oai if b=='openai' else local).get('enabled'))) for b in backups]
-    for name in ENGINE_LABELS:
-        if name not in [x for x,_ in out]: out.append((name,False))
-    return out
+        local=local_settings if isinstance(local_settings,dict) else {}
+        oai=openai_settings if isinstance(openai_settings,dict) else {}
+        backups=('openai','local') if local.get('order')=='openai_first' else ('local','openai')
+        enabled={'local':bool(local.get('enabled')),'openai':bool(oai.get('enabled'))}
+        if gemini_present:
+            out=[('gemini',True)]+[(b,enabled[b]) for b in backups]
+        elif any(enabled.values()):
+            out=[(b,enabled[b]) for b in backups if enabled[b]]+[(b,False) for b in backups if not enabled[b]]
+        else:
+            out=[('local',True)]
+    seen={name for name,_ in out}
+    return out+[(name,False) for name in ids if name not in seen]
 
 
 class ApiDialog(QDialog):
@@ -331,7 +340,7 @@ class ApiDialog(QDialog):
         self.engine_list=QListWidget()
         self.engine_list.setFixedHeight(91)
         self.engine_list.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.engine_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for name,on in initial_engine_order(engines,openai_settings,local_settings):
+        for name,on in initial_engine_order(engines,openai_settings,local_settings,gemini_keys):
             item=QListWidgetItem('번역 · '+ENGINE_LABELS[name]); item.setData(Qt.UserRole,name)
             item.setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable|Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked if on else Qt.Unchecked)
             self.engine_list.addItem(item)
@@ -354,8 +363,10 @@ class ApiDialog(QDialog):
             self.analysis_engine.addItem(label,key)
         for label,key in [('Gemini','gemini'),('OpenAI','openai'),('로컬 LLM','local')]:
             self.editing_engine.addItem(label,key)
-        prior_terms=extraction_engines.get('terms','auto')
-        prior_speech=extraction_engines.get('speech','auto')
+        enabled_ids={r['id'] for r in self.engine_rows() if r['enabled']}
+        default_analysis='local' if enabled_ids=={'local'} else 'auto'
+        prior_terms=extraction_engines.get('terms',default_analysis)
+        prior_speech=extraction_engines.get('speech',default_analysis)
         self._legacy_analysis_conflict=prior_terms!=prior_speech
         self.analysis_engine.setCurrentIndex(max(0,self.analysis_engine.findData(prior_terms)))
         self.editing_engine.setCurrentIndex(max(0,self.editing_engine.findData(self._saved_editing.get('provider','local'))))
@@ -366,7 +377,7 @@ class ApiDialog(QDialog):
         self.analysis_hint.setWordWrap(True); af.addWidget(self.analysis_hint,3,0,1,3)
         if self._legacy_analysis_conflict:
             self.analysis_hint.setText('기존 용어 검출과 말투표 엔진이 서로 다릅니다. 저장하면 위에서 선택한 하나의 분석 엔진으로 통합합니다. 취소하면 기존 값은 유지됩니다.')
-        guide=QLabel('한국어 소설 재정비는 온라인 AI의 토큰 비용·출력 길이 제한·긴 대기·일부 내용의 교정 거부 문제를 줄이기 위해 로컬 LLM만 지원합니다. 로컬 LLM에도 문맥 길이·처리 속도 제한은 있습니다. 재정비를 사용하려면 위 용어·말투 분석과 문학적 윤문 엔진을 모두 로컬 LLM으로 선택하세요. 번역 시 사용 엔진(Gemini·OpenAI·로컬 LLM)은 별개로 유지됩니다. 로컬 LLM도 품질은 보장되지 않습니다.')
+        guide=QLabel('한국어 소설 재정비는 온라인 AI의 토큰 비용·출력 길이 제한·긴 대기·일부 내용의 교정 거부 문제를 줄이기 위해 로컬 LLM만 지원합니다. 로컬 LLM에도 문맥 길이·처리 속도 제한은 있습니다. 재정비를 사용하려면 위 용어·말투 분석과 문학적 윤문 엔진을 모두 로컬 LLM으로 선택하세요. 번역 엔진 순서는 별개로 유지되며 로컬 LLM의 번역·윤문 모델 이름은 연동됩니다. 로컬 LLM도 품질은 보장되지 않습니다.')
         guide.setWordWrap(True); af.addWidget(guide,4,0,1,3)
         af.setColumnStretch(2,2); af.setColumnStretch(1,1)
         v.addWidget(analysis)
@@ -439,11 +450,20 @@ class ApiDialog(QDialog):
         self.local_model.textChanged.connect(lambda _t: self._refresh_engines())
         self.local_endpoint.textChanged.connect(lambda _t: self._refresh_engines())
         self._refresh_engines()
-        self.engine_list.setCurrentRow(0)
+        first=next((i for i in range(self.engine_list.count()) if self.engine_list.item(i).checkState()==Qt.Checked),0)
+        self.engine_list.setCurrentRow(first)
         self.analysis_engine.currentIndexChanged.connect(lambda _i: self._role_model_changed('analysis'))
         self.editing_engine.currentIndexChanged.connect(lambda _i: self._role_model_changed('editing'))
         self._role_model_changed('analysis', self._saved_analysis.get('model',''))
         self._role_model_changed('editing', self._saved_editing.get('model',''))
+        if self.editing_engine.currentData()=='local':
+            current=self.local_model.text().strip() or self._role_selected_model(self.editing_model)
+            if current:
+                self.local_model.setCurrentText(current)
+                self._role_model_changed('editing',current)
+        self.local_model.textChanged.connect(lambda _t: self._sync_local_editing('local'))
+        self.local_model.textChanged.connect(lambda _t: self._sync_local_analysis_default())
+        self.editing_model.currentTextChanged.connect(lambda _t: self._sync_local_editing('editing'))
         # Fetch the local catalog once when the dialog first opens, even if Gemini is the selected tab.
         # The request is asynchronous and does not change the saved analysis/editing selection.
 
@@ -452,6 +472,8 @@ class ApiDialog(QDialog):
         provider_combo=self.analysis_engine if role=='analysis' else self.editing_engine
         model_combo=self.analysis_model if role=='analysis' else self.editing_model
         provider=provider_combo.currentData()
+        if role=='editing' and provider=='local' and hasattr(self,'local_model'):
+            selected=self.local_model.text().strip() or selected
         if selected is None: selected=''
         model_combo.blockSignals(True)
         model_combo.clear()
@@ -462,7 +484,8 @@ class ApiDialog(QDialog):
             rows=gemini_model_rows() if provider=='gemini' else openai_model_rows() if provider=='openai' else []
             if provider=='local':
                 rows=[{'id':self.local_model.itemText(i)} for i in range(self.local_model.count())]
-            model_combo.addItem('해당 제공자의 기본 모델 사용','')
+            default_label=self._local_analysis_label() if role=='analysis' and provider=='local' else '해당 제공자의 기본 모델 사용'
+            model_combo.addItem(default_label,'')
             for row in rows:
                 mid=str(row.get('id') or '').strip()
                 if mid and model_combo.findData(mid)<0: model_combo.addItem(str(row.get('display_name') or mid),mid)
@@ -480,9 +503,49 @@ class ApiDialog(QDialog):
     def _role_selected_model(self, combo):
         """An entered model ID must not silently turn into the provider default."""
         index=combo.currentIndex()
-        if index>=0:
+        if index>=0 and combo.currentText()==combo.itemText(index):
             return str(combo.currentData() or '').strip()
         return combo.currentText().strip()
+
+    def _sync_local_editing(self, origin):
+        if self.editing_engine.currentData()!='local': return
+        # Block only the target combo's signals while copying; do not alter other roles.
+        if origin=='local':
+            mid=self.local_model.text().strip()
+            if not mid: return
+            if self._role_selected_model(self.editing_model)!=mid:
+                self._role_model_changed('editing',mid)
+        else:
+            mid=self._role_selected_model(self.editing_model)
+            if not mid or mid==self.local_model.text().strip(): return
+            previous=self.local_model.blockSignals(True)
+            try: self.local_model.setCurrentText(mid)
+            finally: self.local_model.blockSignals(previous)
+            self._refresh_engines()
+            self._sync_local_analysis_default()
+
+    def _local_analysis_label(self):
+        mid=self.local_model.text().strip()
+        return mid+' (번역 모델 사용)' if mid else '해당 제공자의 기본 모델 사용'
+
+    def _sync_local_analysis_default(self):
+        if self.analysis_engine.currentData()!='local' or not self.analysis_model.count(): return
+        combo=self.analysis_model
+        # Update only the default entry. A saved/explicit model or custom edit stays.
+        idx=combo.currentIndex(); text=combo.currentText()
+        custom=idx<0 or text!=combo.itemText(idx)
+        follows=(idx==0 and not custom and not combo.itemData(0))
+        label=self._local_analysis_label()
+        if combo.itemText(0)==label: return
+        previous=combo.blockSignals(True)
+        try:
+            combo.setItemText(0,label)
+            if follows:
+                combo.setCurrentIndex(0)
+                combo.setEditText(label)
+            elif custom:
+                combo.setEditText(text)
+        finally: combo.blockSignals(previous)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -546,8 +609,8 @@ class ApiDialog(QDialog):
         self.local_model.blockSignals(False)
         for role, provider_combo, model_combo in [('analysis',self.analysis_engine,self.analysis_model),('editing',self.editing_engine,self.editing_model)]:
             if provider_combo.currentData()=='local':
-                selected=model_combo.currentData() or model_combo.currentText().strip()
-                self._role_model_changed(role, selected if selected!='해당 제공자의 기본 모델 사용' else '')
+                selected=self._role_selected_model(model_combo)
+                self._role_model_changed(role, selected)
         self._refresh_engines()
         for c in open_combos:
             if c.isVisible() and c.isEnabled(): c.showPopup()
@@ -679,6 +742,8 @@ class ApiDialog(QDialog):
         if enabled and (not model or not any(r.get('enabled',True) for r in opkeys)):
             QMessageBox.warning(self,'OpenAI fallback 준비 안 됨','OpenAI fallback을 사용하려면 모델 ID와 사용 가능한 OpenAI API 키가 하나 이상 필요합니다.'); return
         local_enabled='local' in on; local_model=self.local_model.text().strip(); local_endpoint=self.local_endpoint.text().strip()
+        if self.editing_engine.currentData()=='local':
+            local_model=local_model or self._role_selected_model(self.editing_model)
         if local_enabled and (not local_model or not local_endpoint):
             QMessageBox.warning(self,'로컬 LLM 준비 안 됨','로컬 LLM을 사용하려면 주소와 모델 이름이 필요합니다.'); return
         self._saved={'gemini':{'keys':gem},'openai':{'enabled':enabled,'model':model,'keys':opkeys},
@@ -690,7 +755,7 @@ class ApiDialog(QDialog):
                                             'speech':self.analysis_engine.currentData(),
                                             'model':self._role_selected_model(self.analysis_model)},
                      'refinement_editing':{'provider':self.editing_engine.currentData(),
-                                           'model':self._role_selected_model(self.editing_model)}}
+                                           'model':local_model if self.editing_engine.currentData()=='local' else self._role_selected_model(self.editing_model)}}
         self.accept()
 
     def reject(self):

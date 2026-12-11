@@ -7,6 +7,7 @@ from .prompting import build_system_prompt, build_user_prompt, REPAIR_SYSTEM, bu
 from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS, length_shift_suspect, structure_shift_suspect, allowed_terms
 from .protected_literals import protect_literals, restore_literals, bracket_prose
 from .lexical_guidance import relevant_guidance
+from .phase8_integrity import latin_fragments, local_repair_better
 
 
 @dataclass
@@ -240,19 +241,27 @@ class TranslationOrchestrator:
         # Also retain per-key state for diagnostics.
         key.cooldown_until = max(key.cooldown_until, until)
 
-    def _repair_leftover(self, source_text: str, translated: str, terms: dict[str, str], key, skip: set) -> str:
+    def _repair_leftover(self, source_text: str, translated: str, terms: dict[str, str], key, skip: set, repair_language: str = '') -> str:
         """Ask once to replace leftover Chinese characters/kana in Korean paragraphs.
         Returns the original text object unchanged when nothing was (or could be) improved."""
         allowed = allowed_terms(terms)
         src = parse_tagged_translation(source_text); out = parse_tagged_translation(translated)
         targets = [(pid, src.get(pid, ''), body) for pid, body in out.items()
-                   if pid not in skip and leftover_script(body, allowed) and body.strip() != src.get(pid, '').strip()]
+                   if pid not in skip and (leftover_script(body, allowed) or (repair_language and latin_fragments(src.get(pid,''),body,repair_language,allowed))) and body.strip() != src.get(pid, '').strip()]
         if not targets:
             return translated
         try:
             self._pace()
             prompt_terms = relevant_terms(terms, '\n'.join(t[1] for t in targets))
-            resp = self._call_provider(TranslationRequest(self.model, REPAIR_SYSTEM, build_repair_prompt(targets, prompt_terms), 0.2, self.timeout, self.thinking_level), key.secret)
+            system=REPAIR_SYSTEM; prompt=build_repair_prompt(targets,prompt_terms)
+            if repair_language in ('zh','ja'):
+                system+='\nAlso repair accidental Latin fragments absent from the source; preserve source English, proper names in confirmed terminology and intentional Hanja glosses. Do not rewrite surrounding Korean.'
+                for pid,src_body,old_body in targets:
+                    fragments=latin_fragments(src_body,old_body,repair_language,allowed)
+                    if fragments:
+                        prompt+=f'\n<P{pid:06d}> suspect Latin fragments only: '+', '.join(fragments)
+                prompt+='\nPreserve all source-supported English and intentional glosses. Make only local changes.'
+            resp = self._call_provider(TranslationRequest(self.model, system, prompt, 0.2, self.timeout, self.thinking_level), key.secret)
         except ProviderError:
             self._record_usage(False)
             return translated
@@ -265,12 +274,14 @@ class TranslationOrchestrator:
                 new = indent + new   # keep the paragraph's leading 　
             if not new or _is_refusal(new, _src) or len(new) < 0.6 * len(old.strip()) or meta_leak(_src, new):
                 continue
-            if len(leftover_script(new, allowed)) < len(leftover_script(old, allowed)):
+            improved=(local_repair_better(_src,old,new,repair_language,allowed) if repair_language in ('zh','ja')
+                      else len(leftover_script(new,allowed))<len(leftover_script(old,allowed)))
+            if improved:
                 out[pid] = new; repaired += 1
         self._record_usage(repaired > 0)
         if not repaired:
             return translated
-        self._event(f'남은 한자·가나 정리 · 문단 {repaired}개를 한글로 다시 고침')
+        self._event(f'남은 한자·가나·영문 조각 정리 · 문단 {repaired}개 국소 복구' if repair_language in ('zh','ja') else f'남은 한자·가나 정리 · 문단 {repaired}개를 한글로 다시 고침')
         return '\n\n'.join(f'<P{k:06d}>\n{v}' for k, v in out.items())
 
     @staticmethod

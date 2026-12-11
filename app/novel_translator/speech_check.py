@@ -51,13 +51,11 @@ def _names(rows) -> set[str]:
 
 
 def scene_rows(rows, terms: dict | None, source_text: str, prev_korean: str = '') -> list[dict]:
-    """The rows for the characters of this passage when the table is large; the whole table
-    otherwise. A row with a name that cannot be looked for in the source (a role such as
+    """The rows for characters of this passage; keep a small table whole when the source
+    does not establish at least two named participants. A row with a name that cannot be looked for in the source (a role such as
     나 / 엄마, or a name typed into the table that the glossary does not have) is always
     kept: sending a row too many is safe, leaving one out is not."""
     rows = list(rows or [])
-    if len(rows) <= SCENE_ROWS_MIN:
-        return rows
     to_src: dict[str, list[str]] = {}
     for src, ko in (terms or {}).items():
         k = str(ko or '').strip()
@@ -66,13 +64,27 @@ def scene_rows(rows, terms: dict | None, source_text: str, prev_korean: str = ''
     text = source_text or ''
     prev = prev_korean or ''
     present = set()
+    current = set()
     for name in _names(rows):
         srcs = to_src.get(name)
-        if not srcs or name in prev or name in text or any(s in text for s in srcs):
+        if name in text or any(s in text for s in (srcs or ())):
+            current.add(name)
+        if not srcs or name in prev or name in current:
             present.add(name)
+    if len(rows)<=SCENE_ROWS_MIN and len(current)<2:
+        return rows
     # v2.7.8.0: a row with a 호칭 goes whenever its speaker is in the passage: the listener is
     # often called only 嫂子 / 姐 there, and without the row the model wrote 새언니 for 형수.
-    kept = [r for r in rows if r['speaker'] in present and (r['listener'] in present or r.get('address'))]
+    def relevant(r):
+        if r['speaker'] not in present: return False
+        if r['listener'] in present: return True
+        if not r.get('address'): return False
+        note=str(r.get('note') or '')
+        if note.startswith('원문호칭:'):
+            call=note.split(' · ',1)[0].split(':',1)[1].strip()
+            return bool(call and call in text)
+        return True  # untagged manual address: preserve old fallback
+    kept=[r for r in rows if relevant(r)]
     return kept
 
 

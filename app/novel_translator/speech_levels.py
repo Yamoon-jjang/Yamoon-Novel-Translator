@@ -22,13 +22,13 @@ SPEECH_MODE_KEY = '__speech_mode__'
 # v2.7.7.0: the v2.7.6.2 'default' mode (a pair whose level kept changing over a few passages
 # stopped being corrected) is gone: a model's mistake repeated a few times looked exactly like
 # a change in the story and then spread. A saved 'default' reads as 'fixed'.
-SPEECH_MODES = ('fixed', 'model')
-SPEECH_MODE_LABELS = {'fixed': '말투표대로(권장)', 'model': '모델에 맡김'}
+SPEECH_MODES = ('model', 'fixed')
+SPEECH_MODE_LABELS = {'fixed': '말투표대로', 'model': '모델에 맡김(기본)'}
 
 
 def speech_mode(value) -> str:
     value = str(value or '').strip()
-    return value if value in SPEECH_MODES else 'fixed'
+    return value if value in SPEECH_MODES else ('fixed' if value == 'default' else 'model')
 
 
 MAX_ROWS = 30
@@ -856,63 +856,49 @@ def merge_rows(kept, new) -> tuple[list[dict], int]:
     return merged, sum(1 for r in merged if (r['speaker'], r['listener']) not in have)
 
 
-def render_instruction(rows, genders: dict | None = None, mode: str = 'fixed') -> str:
-    mode = speech_mode(mode)
-    rows = apply_genders(clean_rows(rows), genders)
-    # 문맥대로 rows (v2.7.7.0): only their 호칭 are sent, as in 모델에 맡김; without one, nothing.
-    open_rows = [r for r in rows if r['level'] == CONTEXT_LEVEL]
-    if open_rows and mode != 'model':
-        # v2.7.7.1: an open row with a note ("해요체 → 반말") is sent too: the model needs the change.
-        rows = [r for r in rows if r['level'] != CONTEXT_LEVEL or r.get('address') or r.get('note')]
-    if mode == 'model':
-        # 모델에 맡김: the speech level is the model's call scene by scene; the 호칭 stay fixed.
-        rows = [r for r in rows if r.get('address')]
-    if not rows:
+def render_instruction(rows, genders: dict | None = None, mode: str | None = None) -> str:
+    if mode is None and not rows:
         return ''
-    def _bare(r):
-        return mode == 'model' or r['level'] == CONTEXT_LEVEL
-    body = '\n'.join(f"- {r['speaker']} → {r['listener']}: " + ('' if _bare(r) else r['level'])
-                     + ((f"호칭 '{r['address']}'" if _bare(r) else f", 호칭 '{r['address']}'") if r.get('address') else '')
-                     + (f" ({r['note']})" if r['note'] else '') for r in rows)
-    body = body.replace(':  (', ': (')     # an open row with a note and no 호칭
-    if any(r.get('address') for r in rows):
-        body += ('\n(호칭 = what this speaker calls this listener in Korean. Whenever the speaker addresses or refers to the '
-                 'listener with a kinship or address word (姐/哥/弟/妹, 师兄/师姐, お姉さん, sis …), write exactly this 호칭, '
-                 'every time and in every chapter; never switch it (누나 ↔ 언니, 형 ↔ 오빠) from one passage to the next.)')
-    roles = {r['speaker'] for r in rows} | {r['listener'] for r in rows}
-    if NARRATOR in roles or roles & {ko for lang, pairs in ROLE_TERMS.items() if lang != 'ko' for ko, _ in pairs}:
-        body += (f'\n({NARRATOR} = the first-person narrator; 엄마, 아빠, 오빠·형 and the like are the family/address '
-                 'roles as the narrator\'s dialogue uses them)')
-    body += ('\n(Forms of address and kinship words — 哥/姐/弟/妹, 叔/伯/姨/姑/舅/嫂, birth order such as 二哥 · 老二, '
-             '老/小 + surname such as 老李 — have no fixed Korean rendering. Write what THIS speaker would actually call THIS '
-             'listener in Korean, from their genders, ages and relationship: 二姐 is 둘째 누나 from a younger brother and '
-             '둘째 언니 from a younger sister; 老李 is 이 씨 or 이 형 between colleagues and 여보 from his wife. These are '
-             'illustrations, not a list: handle every similar word the same way.)')
-    gender = narrator_gender(rows)
-    if gender == 'male':
-        body += (f'\n({NARRATOR} is a man: when {NARRATOR} speaks to or about an older woman of the family or one he calls '
-                 '姐/姐姐/〇〇姐 (姉/姉さん), write 누나 (〇〇 누나, 二姐 = 둘째 누나); an older man he calls 哥/哥哥/〇〇哥 (兄/兄さん) '
-                 'is 형 (〇〇 형, 二哥 = 둘째 형). '
-                 'The same holds for every similar address he uses; other characters keep their own address words.)')
-    elif gender == 'female':
-        body += (f'\n({NARRATOR} is a woman: when {NARRATOR} speaks to or about an older woman she calls '
-                 '姐/姐姐/〇〇姐 (姉/姉さん), write 언니 (〇〇 언니, 二姐 = 둘째 언니); an older man she calls 哥/哥哥/〇〇哥 (兄/兄さん) '
-                 'is 오빠 (〇〇 오빠, 二哥 = 둘째 오빠). '
-                 'The same holds for every similar address she uses; other characters keep their own address words.)')
+    mode = speech_mode(mode)
+    history=[str(r.get('_history','')) for r in (rows or []) if isinstance(r,dict) and r.get('_history')]
+    history=[h for h in history[:4] if len(h)<=150 and not any(c in h for c in ('\r','\n','[',']','<','>'))]
+    rows = clean_rows(rows)
+    rows = [r if str(r.get('note') or '').startswith('원문호칭:') else apply_genders([r],genders)[0] for r in rows]
     if mode == 'model':
-        return ('CHARACTER FORMS OF ADDRESS (confirmed for this book; the Korean speech level of each line — 반말 or 존댓말 — '
-                'is yours to judge from the characters\' relationship and the scene, and may change as the story does; '
-                'the 호칭 below stay exactly as written):\n' + body)
-    # v2.7.7.0: the request text is the one the earlier 기본 mode sent (no "even in quarrels"):
-    # a heated line keeps the level the scene gives it, and the checker leaves such lines alone.
-    firm = ''
-    if any(_bare(r) for r in rows):
-        body += ('\n(A line with no speech level after the colon: that pair\'s level is yours to judge from the scene; '
-                 'only its 호칭 is fixed.)')
-    return ('CHARACTER SPEECH LEVELS (confirmed for this book; in dialogue, when the speaker and the listener are one of these '
-            'pairs, use exactly this Korean speech level and keep it the same throughout the book; narration is not affected; '
-            'when the speaker or the listener is unclear, infer them from context first; these override the reader\'s style '
-            'preferences but never the fixed rules):' + firm + '\n' + body)
+        rows = [r for r in rows if r.get('address')]
+    policy = [
+        '1. Identify the actual speaker, addressee and situation in SOURCE; narration is not dialogue.',
+        ('2. Choose natural Korean speech from the scene and keep the same pair’s established register in PREVIOUS KOREAN CONTEXT.'
+         if mode == 'model' else
+         '2. For a listed pair, use its table level as the normal register. For unlisted or 문맥대로 pairs, use the scene and previous dialogue.'),
+        '   Keep that register across paragraphs and chapters while the relationship and situation remain the same. Anger, threats, commands, disguise or a real change may naturally change it. Never attach polite endings mechanically to insults.',
+        '3. Preserve the meaning and order of each source paragraph, including distinct spoken replies and actions. Natural phrasing is allowed; never copy previous text or headings, or append unrelated text.'
+    ]
+    if rows:
+        body=[]
+        for r in rows:
+            note=str(r.get('note') or '')
+            auto=note.startswith(('원문호칭:', '자동판정:', '판정 다름:'))
+            tagged=note.split(' · ',1)[0] if note.startswith('원문호칭:') else ''
+            parts=[]
+            if mode=='fixed' and r['level']!=CONTEXT_LEVEL: parts.append(r['level'])
+            if r.get('address'): parts.append('호칭 '+r['address']+(' ('+tagged+')' if tagged else ''))
+            # In model mode relationship guesses and fixed levels never enter the prompt.
+            if mode=='fixed' and note and not auto: parts.append(note)
+            if parts: body.append(f"- {r['speaker']} → {r['listener']}: "+', '.join(parts))
+        if body:
+            policy.append('PAIR GUIDANCE:\n'+'\n'.join(body))
+        if any(r.get('address') for r in rows):
+            policy.append('Use a listed 호칭 only for the actual speaker and addressee and matching source meaning (원문호칭 if specified). Keep it consistent; do not insert it, replace a different title or pronoun, or use it for self-reference. If the proposed call contradicts the actual relationship, translate the source naturally.')
+        roles={r['speaker'] for r in rows}|{r['listener'] for r in rows}
+        if NARRATOR in roles or roles & {ko for lang,pairs in ROLE_TERMS.items() if lang!='ko' for ko,_ in pairs}:
+            policy.append(f'{NARRATOR} is the first-person narrator; family roles identify people in that dialogue.')
+        gender=narrator_gender(rows)
+        if gender=='male': policy.append(f'{NARRATOR} is male: his older sister/brother calls are 누나/형; other speakers keep their own calls.')
+        elif gender=='female': policy.append(f'{NARRATOR} is female: her older sister/brother calls are 언니/오빠; other speakers keep their own calls.')
+    if history:
+        policy.append('Prior dialogue observations (not fixed rules): '+ '; '.join(history)+'. Use only for the same pair and source meaning; current scene and explicit table choices take priority. Do not copy past sentences.')
+    return 'DIALOGUE POLICY (ordered; source meaning takes priority):\n'+'\n'.join(policy)
 
 
 def vote_rows(results) -> tuple[list[dict], int]:
