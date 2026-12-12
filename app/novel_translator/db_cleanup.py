@@ -90,7 +90,7 @@ def keep_targets(notes: dict) -> tuple[set[str], list[str], str]:
     roots: list[str] = []
     folder = ''
     t = (notes or {}).get('translation') or {}
-    if t.get('kind') == 'single' and t.get('path'):
+    if t.get('kind') == 'single' and t.get('path') and not t.get('job_uid'):
         files.add(_norm(t['path']))
     elif t.get('kind') == 'folder':
         for p in list(t.get('selection') or []) + list(t.get('names') or []):
@@ -101,7 +101,7 @@ def keep_targets(notes: dict) -> tuple[set[str], list[str], str]:
             roots.append(_norm(t['root']))
         folder = Path(str(t.get('root') or '')).name
     r = (notes or {}).get('refinement') or {}
-    if r.get('origin'):
+    if r.get('origin') and not r.get('job_uid'):
         files.add(_norm(r['origin']))
     return files, roots, folder
 

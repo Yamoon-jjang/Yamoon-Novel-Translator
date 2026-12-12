@@ -60,3 +60,19 @@ def test_output_ownership_and_interrupted_write(tmp_path):
     db.remove_projects([a])
     assert out.read_bytes() == b'edited elsewhere'
     assert not db.output_can_replace(b,out)
+
+
+def test_cleanup_keeps_exact_refinement_generation(tmp_path):
+    from novel_translator.db_cleanup import make_plan
+    db = Database(tmp_path / TRANSLATION_DB_NAME)
+    path = str(tmp_path / 'book.txt')
+    digest = sha256(b'source').hexdigest()
+    old = db.create_project(path, 'zh', 'zh-ko', digest)
+    new = db.create_project(path, 'zh', 'zh-ko', digest)
+    for pid in (old, new):
+        db.upsert_chunk(pid, 0, 'source')
+        db.set_chunk_status(pid, 0, 'COMPLETED', translation='번역')
+    uid = db.project_by_id(old)['job_uid']
+    plan = make_plan(db.path, {'refinement': {'kind': 'refine', 'origin': path, 'job_uid': uid}})
+    assert [b.ids for b in plan.keep] == [[old]]
+    assert plan.drop_ids == [new]

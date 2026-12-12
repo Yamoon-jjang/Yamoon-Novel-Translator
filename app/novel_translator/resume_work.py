@@ -143,6 +143,26 @@ def inspect(entry: dict, translation: dict | None = None):
                 return 'ask', entry, {}
             return 'drop', entry, f"번역하던 파일이 없어졌습니다 ({Path(str(entry.get('path'))).name})"
         if kind == 'refine':
+            if entry.get('job_uid'):
+                from .job_recovery import bound_job, inspect_single
+                from .refinement_links import text_digest, find_reference
+                from .textio import read_txt
+                db, row = bound_job(DATA_DIR, entry)
+                if row is None:
+                    return 'drop', entry, '재정비에 연결된 번역 작업을 찾을 수 없습니다. 다른 작업을 자동 연결하지 않습니다.'
+                if _is_file(entry.get('path')):
+                    text,_ = read_txt(Path(entry['path']), 'ko')
+                    ref = find_reference(entry['path'], text, DATA_DIR) or {}
+                    if text_digest(text) != entry.get('result_sha') or ref.get('job_uid') != entry['job_uid']:
+                        return 'drop', entry, '재정비 대상 결과가 변경되었습니다. 기존 작업 기록은 보존됩니다.'
+                    return 'ask', entry, {}
+                # Recreate only the bound translation, never an unrelated generation.
+                latest = db.latest_project_for_source(row['source_sha256'], row['source_language'], row['profile_id'], source_path=row['source_path'])
+                if latest is None or latest['job_uid'] != row['job_uid']:
+                    return 'drop', entry, '다른 번역 작업 세대가 존재하여 자동 재생성을 중단합니다.'
+                converted = dict(entry, kind='single', path=row['source_path'], auto_refine=True,
+                                 percent=100, result_gone=Path(str(entry.get('path'))).name)
+                return inspect_single(DATA_DIR, converted)
             if _is_file(entry.get('path')):
                 return 'ask', entry, {}
             origin = entry.get('origin')

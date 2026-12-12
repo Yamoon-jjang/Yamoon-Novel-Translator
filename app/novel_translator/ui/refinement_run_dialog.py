@@ -751,8 +751,24 @@ class RefinementRunDialog(QDialog):
                     and getattr(host,'input_mode','')=='single' and getattr(host,'source_path',None) \
                     and not getattr(host,'_paste_active',False):
                 origin=str(host.source_path)
-            resume_work.mark('refinement',{'kind':'refine','path':str(self.source),'output':str(self.output),'origin':origin,
-                                           'profile':getattr(getattr(getattr(host,'pm',None),'active',None),'id',None)})
+            entry={'kind':'refine','path':str(self.source),'output':str(self.output),'origin':origin,
+                   'profile':getattr(getattr(getattr(host,'pm',None),'active',None),'id',None)}
+            try:
+                from ..refinement_links import find_reference, text_digest
+                from ..textio import read_txt
+                from ..storage import Database, TRANSLATION_DB_NAME
+                text,_=read_txt(self.source,'ko')
+                ref=find_reference(self.source,text) or {}
+                uid=str(ref.get('job_uid') or '')
+                if uid and (DATA_DIR/TRANSLATION_DB_NAME).is_file():
+                    row=Database(DATA_DIR/TRANSLATION_DB_NAME).project_by_uid(uid)
+                    if row is not None:
+                        entry.update(job_uid=uid, source_sha=row['source_sha256'],
+                                     profile=row['profile_id'], origin=row['source_path'],
+                                     result_sha=text_digest(text))
+            except Exception:
+                pass
+            resume_work.mark('refinement',entry)
         self.worker.start()
 
     def _ask_choice(self, title, text, choices, default):
