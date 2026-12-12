@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from novel_translator.providers.base import TranslationRequest, TranslationResponse, ProviderError, ErrorKind
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 import novel_translator.ui.worker as worker_mod
 from test_refusal_recovery import ScriptedProvider, make_worker, rows, _source, TAG_BLOCK
 
@@ -472,7 +472,7 @@ def test_status_names_the_engine_actually_used(tmp_path):
     w.run()
     asking=[s for s in states if '요청 중' in s]
     assert asking and all(s.startswith('로컬 LLM · local-model') for s in asking), asking
-    db=Database(tmp_path/'data'/'translations.db')
+    db=Database(tmp_path/'data'/TRANSLATION_DB_NAME)
     with db.connect() as con:
         provs={r[0] for r in con.execute('SELECT provider FROM chunks')}
     assert provs=={'local'} and not gem.requests and not oai.requests

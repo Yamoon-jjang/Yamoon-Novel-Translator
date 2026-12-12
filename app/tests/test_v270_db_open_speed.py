@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import novel_translator.storage as st
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 
 
 def _fill(path: Path, projects=3, chunks=40):
@@ -165,7 +165,7 @@ from test_alpha17 import _window, _wait, qt_app, sandbox  # noqa: E402,F401 (fix
 def test_window_repairs_a_noticed_damage_only_when_idle(qt_app, sandbox, monkeypatch):
     root, _ = sandbox
     data = root / 'data'; data.mkdir(exist_ok=True)
-    path = data / 'translations.db'
+    path = data / TRANSLATION_DB_NAME
     _fill(path, projects=2, chunks=300)
     _damage(path)
     w = _window(monkeypatch)
@@ -177,7 +177,7 @@ def test_window_repairs_a_noticed_damage_only_when_idle(qt_app, sandbox, monkeyp
         w._job_active = False
         w._db_damage_tick()
         assert not st.damage_noticed(path)
-        assert list(data.glob('translations.db.corrupt_*.bak'))
+        assert list(data.glob(TRANSLATION_DB_NAME + '.corrupt_*.bak'))
         assert st.check_integrity(path) == (True, 'ok')
         assert '번역 기록 DB 복구' in w.error_view.toPlainText()
     finally:
@@ -190,7 +190,7 @@ def test_noticed_damage_is_repaired_before_the_next_worker(qt_app, sandbox, monk
     monkeypatch.setattr(ui.MainWindow, '_repair_translation_db', lambda self: order.append('repair'))
     monkeypatch.setattr(ui.MainWindow, '_make_worker', lambda self, *a: (order.append('worker'), (_ for _ in ()).throw(RuntimeError('stop')))[1])
     w = _window(monkeypatch)
-    path = root / 'data' / 'translations.db'
+    path = root / 'data' / TRANSLATION_DB_NAME
     try:
         st.note_damage(path, 'database disk image is malformed')
         with pytest.raises(RuntimeError):
@@ -203,7 +203,7 @@ def test_noticed_damage_is_repaired_before_the_next_worker(qt_app, sandbox, monk
 def test_background_check_about_once_a_week(qt_app, sandbox, monkeypatch):
     root, cfg = sandbox
     data = root / 'data'; data.mkdir(exist_ok=True)
-    path = data / 'translations.db'
+    path = data / TRANSLATION_DB_NAME
     _fill(path)
     w = _window(monkeypatch)
     try:
@@ -227,7 +227,7 @@ def test_background_check_about_once_a_week(qt_app, sandbox, monkeypatch):
 def test_background_check_notes_damage(qt_app, sandbox, monkeypatch):
     root, cfg = sandbox
     data = root / 'data'; data.mkdir(exist_ok=True)
-    path = data / 'translations.db'
+    path = data / TRANSLATION_DB_NAME
     _fill(path, projects=2, chunks=300)
     _damage(path)
     w = _window(monkeypatch)
@@ -248,7 +248,7 @@ def test_background_check_notes_damage(qt_app, sandbox, monkeypatch):
 def test_environment_check_reports_the_db(qt_app, sandbox, monkeypatch):
     root, _ = sandbox
     data = root / 'data'; data.mkdir(exist_ok=True)
-    _fill(data / 'translations.db')
+    _fill(data / TRANSLATION_DB_NAME)
     w = _window(monkeypatch)
     try:
         ok, text = w._db_check_report()
@@ -267,7 +267,7 @@ def test_weekly_check_and_repair_wait_while_a_refinement_runs(qt_app, sandbox, m
     the repair must not start in the middle of one either."""
     root, cfg = sandbox
     data = root / 'data'; data.mkdir(exist_ok=True)
-    path = data / 'translations.db'
+    path = data / TRANSLATION_DB_NAME
     _fill(path)
     w = _window(monkeypatch)
     try:

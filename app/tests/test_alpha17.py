@@ -2,6 +2,8 @@
 retries, paste output folder, extraction engine order, Ollama context guard, second
 check of scope-excluded paragraphs, automatic glossary extraction before translation."""
 from __future__ import annotations
+
+from novel_translator.storage import TRANSLATION_DB_NAME
 import json, shutil, time
 from pathlib import Path
 from unittest.mock import patch
@@ -341,7 +343,7 @@ def test_auto_extraction_is_skipped_when_resuming_a_translated_file(qt_app,sandb
     monkeypatch.setattr(ui,'TermExtractThread',FakeThread)
     book=tmp_path/'book.txt'; raw='林雨说。林雨笑了。林雨走了。林雨来了。林雨看着。林雨想着。林雨听着。'.encode('utf-8'); book.write_bytes(raw)
     import hashlib
-    from novel_translator.storage import Database, TRANSLATION_DB_NAME
+    from novel_translator.storage import Database
     db=Database(root/'data'/TRANSLATION_DB_NAME); pid=db.get_or_create_project(str(book),'zh','zh-ko',hashlib.sha256(raw).hexdigest(),'fp')
     db.upsert_chunk(pid,0,'x')
     db.set_chunk_status(pid,0,'PARTIAL',translation='<P000001>\n번역')

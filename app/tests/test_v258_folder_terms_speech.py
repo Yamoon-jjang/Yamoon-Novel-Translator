@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 import novel_translator.ui.main_window as ui
 import novel_translator.ui.worker as worker_mod
 from novel_translator.providers.base import TranslationResponse, TranslationCancelled
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 from test_alpha17 import _window, _wait, qt_app, sandbox  # noqa: F401 (pytest fixtures)
 
 _BLOCK = re.compile(r'(?ms)^<P(\d{6})>\s*\n(.*?)(?=^<P\d{6}>\s*\n|\Z)')
@@ -234,7 +234,7 @@ def _run(qt_app, w, *, stop_when=None, force=False, timeout=60):
 
 def _saved_chunks(world, name: str) -> int:
     """Chunks with a saved translation for the file of this name (any job)."""
-    path = world.root / 'data' / 'translations.db'
+    path = world.root / 'data' / TRANSLATION_DB_NAME
     if not path.exists():
         return 0
     with Database(path).connect() as con:
@@ -246,7 +246,7 @@ def _saved_chunks(world, name: str) -> int:
 
 def _jobs(world, path: Path):
     """Glossaries of every job of this exact file content in the translation record."""
-    db = Database(world.root / 'data' / 'translations.db')
+    db = Database(world.root / 'data' / TRANSLATION_DB_NAME)
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     with db.connect() as con:
         ids = [r['id'] for r in con.execute('SELECT id FROM projects WHERE source_sha256=? ORDER BY id', (sha,)).fetchall()]
@@ -255,7 +255,7 @@ def _jobs(world, path: Path):
 
 def _saved_text(world) -> str:
     """Every chunk with a saved translation in the record (all jobs), as one text."""
-    path = world.root / 'data' / 'translations.db'
+    path = world.root / 'data' / TRANSLATION_DB_NAME
     if not path.exists():
         return ''
     with Database(path).connect() as con:
@@ -691,7 +691,7 @@ def test_restart_from_the_beginning_does_not_extract_again_for_the_same_text(qt_
             w.close()
         import shutil
         shutil.rmtree(books / '한국어_번역', ignore_errors=True)
-        (world.root / 'data' / 'translations.db').unlink()
+        (world.root / 'data' / TRANSLATION_DB_NAME).unlink()
 
 
 def test_closing_the_window_during_a_folder_files_analysis_closes(qt_app, world, monkeypatch):
@@ -735,7 +735,7 @@ POOL = ['林雨', '苏晴', '王强', '李明', '赵敏', '陈屿', '周芸', '�
 
 
 def _best_terms(world, data: bytes):
-    path = world.root / 'data' / 'translations.db'
+    path = world.root / 'data' / TRANSLATION_DB_NAME
     if not path.exists():
         return None
     db = Database(path)
@@ -882,7 +882,7 @@ def test_japanese_and_english_folders_follow_the_same_rules(qt_app, world, monke
         assert _run(qt_app, w, stop_when=lambda: _saved_chunks(world, '2.txt') >= 1) == 'stopped'
 
         def jobs(n):
-            db = Database(world.root / 'data' / 'translations.db')
+            db = Database(world.root / 'data' / TRANSLATION_DB_NAME)
             row = db.best_project_for_source(hashlib.sha256((books / n).read_bytes()).hexdigest(), lang, profile)
             return db.project_terms(int(row['id']))
         t2 = jobs('2.txt')
