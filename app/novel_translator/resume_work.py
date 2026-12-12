@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import DATA_DIR, load_json, save_json
 
-FILE_NAME = 'unfinished_work.json'
+FILE_NAME = 'unfinished_work_v2791.json'
 SLOTS = ('translation', 'refinement')
 
 

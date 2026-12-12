@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, json, re, time
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
-from ..storage import Database
+from ..storage import Database, TRANSLATION_DB_NAME
 from ..config import DATA_DIR, CONFIG_DIR, load_json
 from ..providers.gemini import GeminiProvider
 from ..providers.openai import OpenAIProvider
@@ -1760,7 +1760,7 @@ class TranslationWorker(QThread):
         rows=db.all_chunks(project_id)
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info())
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id)
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started
         unstarted=sum(1 for r in failed if not_started(r))
@@ -1960,7 +1960,7 @@ class TranslationWorker(QThread):
     def run(self):
         try:
             self.api_state.emit('번역 준비 중 · 저장된 번역 확인')
-            db = Database(DATA_DIR/'translations.db', recover_inflight=True)   # nothing is in flight at a start
+            db = Database(DATA_DIR/TRANSLATION_DB_NAME, recover_inflight=True)   # nothing is in flight at a start
             sha = hashlib.sha256(self.source_bytes).hexdigest()
             fingerprint = self._fingerprint()
             settings_key = self._settings_key()

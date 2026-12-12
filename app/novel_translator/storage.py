@@ -2,6 +2,7 @@ from __future__ import annotations
 import hashlib
 import os
 import zlib
+import uuid
 import re
 import sqlite3
 from pathlib import Path
@@ -71,7 +72,7 @@ def check_integrity(path: Path, interrupt_holder: list | None = None) -> tuple[b
     return False, '\n'.join(rows)
 
 
-_SALVAGE_TABLES = ('projects', 'terms', 'chunks', 'source_snapshots')
+_SALVAGE_TABLES = ('projects', 'terms', 'chunks', 'source_snapshots', 'job_outputs')
 
 
 def _salvage_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) -> tuple[int, int]:
@@ -182,7 +183,9 @@ def recover_database(path: Path) -> dict:
     return result
 
 # Bumped when a one-time data upgrade is added to Database.__init__.
-DATA_VERSION = 2
+DATA_VERSION = 3
+TRANSLATION_DB_NAME = 'translations_v2791.db'
+LEGACY_DB_NAME = 'translations.db'
 
 SCHEMA = '''
 PRAGMA journal_mode=WAL;
@@ -191,6 +194,7 @@ CREATE TABLE IF NOT EXISTS projects (
  id INTEGER PRIMARY KEY,
  source_path TEXT NOT NULL,
  source_key TEXT NOT NULL DEFAULT '',
+ job_uid TEXT NOT NULL DEFAULT '',
  source_language TEXT NOT NULL,
  profile_id TEXT NOT NULL,
  source_sha256 TEXT NOT NULL,
@@ -228,6 +232,14 @@ CREATE TABLE IF NOT EXISTS source_snapshots (
  source_sha256 TEXT NOT NULL UNIQUE,
  byte_size INTEGER NOT NULL,
  compressed BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_outputs (
+ id INTEGER PRIMARY KEY,
+ project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ path_key TEXT NOT NULL UNIQUE,
+ path TEXT NOT NULL,
+ committed_sha TEXT NOT NULL DEFAULT '',
+ pending_sha TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
  id INTEGER PRIMARY KEY,
@@ -279,6 +291,8 @@ class Database:
                 con.execute("ALTER TABLE projects ADD COLUMN identity_json TEXT NOT NULL DEFAULT ''")
             if 'source_key' not in pcols:
                 con.execute("ALTER TABLE projects ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
+            if 'job_uid' not in pcols:
+                con.execute("ALTER TABLE projects ADD COLUMN job_uid TEXT NOT NULL DEFAULT ''")
             ccols = {r['name'] for r in con.execute('PRAGMA table_info(chunks)').fetchall()}
             migrations = {
                 'provider': "ALTER TABLE chunks ADD COLUMN provider TEXT",
@@ -307,10 +321,14 @@ class Database:
                 empty_keys = con.execute("SELECT id,source_path FROM projects WHERE source_key=''").fetchall()
                 con.executemany("UPDATE projects SET source_key=? WHERE id=?",
                                 [(_source_key(r['source_path']), r['id']) for r in empty_keys])
+                missing_uids = con.execute("SELECT id FROM projects WHERE job_uid=''").fetchall()
+                con.executemany("UPDATE projects SET job_uid=? WHERE id=?", [(uuid.uuid4().hex, r['id']) for r in missing_uids])
                 con.execute(f'PRAGMA user_version={DATA_VERSION}')
             con.execute('CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(source_sha, status)')
             con.execute('CREATE INDEX IF NOT EXISTS idx_projects_resume ON projects(source_sha256, profile_id, job_fingerprint)')
             con.execute('CREATE INDEX IF NOT EXISTS idx_projects_path_revision ON projects(source_key, source_sha256, source_language, profile_id, id DESC)')
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_uid ON projects(job_uid) WHERE job_uid<>''")
+            con.execute('CREATE INDEX IF NOT EXISTS idx_job_outputs_project ON job_outputs(project_id)')
             # Tiny partial index: only in-flight chunks are in it, so the crash recovery below
             # never scans the whole table.
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_inflight ON chunks(status) WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
@@ -343,9 +361,74 @@ class Database:
 
     def create_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = '') -> int:
         with self.connect() as con:
-            cur = con.execute('INSERT INTO projects(source_path,source_key,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?,?)',
-                              (source_path, _source_key(source_path), source_language, profile_id, source_sha256, job_fingerprint))
+            cur = con.execute('INSERT INTO projects(source_path,source_key,job_uid,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?,?,?)',
+                              (source_path, _source_key(source_path), uuid.uuid4().hex, source_language, profile_id, source_sha256, job_fingerprint))
             return int(cur.lastrowid)
+
+    def project_by_id(self, project_id: int):
+        with self.connect() as con:
+            return con.execute('SELECT * FROM projects WHERE id=?', (project_id,)).fetchone()
+
+    def project_by_uid(self, job_uid: str):
+        if not job_uid:
+            return None
+        with self.connect() as con:
+            return con.execute('SELECT * FROM projects WHERE job_uid=?', (job_uid,)).fetchone()
+
+    @staticmethod
+    def file_digest(path: Path) -> str:
+        h = hashlib.sha256()
+        with Path(path).open('rb') as f:
+            for block in iter(lambda: f.read(1024 * 1024), b''):
+                h.update(block)
+        return h.hexdigest()
+
+    @staticmethod
+    def _output_key(path) -> str:
+        return os.path.normcase(str(Path(path).resolve()))
+
+    def output_can_replace(self, project_id: int, path: Path, *, require_owned: bool = False) -> bool:
+        """An unknown, externally modified, or other job's output must never be retired."""
+        key = self._output_key(path)
+        with self.connect() as con:
+            row = con.execute('SELECT * FROM job_outputs WHERE path_key=?', (key,)).fetchone()
+        if row is not None and row['project_id'] != project_id:
+            return False
+        if require_owned and row is None:
+            return False
+        try:
+            if not Path(path).exists():
+                return not require_owned
+            if row is None or not Path(path).is_file():
+                return False
+            return self.file_digest(path) in {row['committed_sha'], row['pending_sha']} - {''}
+        except OSError:
+            return False
+
+    def reserve_output(self, project_id: int, path: Path, digest: str) -> None:
+        """Persist intent before file replacement; either old or new bytes can be recognized
+        after interruption between the filesystem replace and the final DB commit."""
+        if not self.output_can_replace(project_id, path):
+            raise FileExistsError(f'output is not owned by this job: {path}')
+        key = self._output_key(path)
+        with self.connect() as con:
+            row = con.execute('SELECT project_id FROM job_outputs WHERE path_key=?', (key,)).fetchone()
+            if row is None:
+                con.execute('INSERT INTO job_outputs(project_id,path_key,path,pending_sha) VALUES(?,?,?,?)',
+                            (project_id, key, str(path), digest))
+            elif row['project_id'] != project_id:
+                raise FileExistsError(f'output is owned by another job: {path}')
+            else:
+                con.execute('UPDATE job_outputs SET pending_sha=? WHERE path_key=?', (digest, key))
+
+    def commit_output(self, project_id: int, path: Path, digest: str) -> None:
+        if self.file_digest(path) != digest:
+            raise ValueError('output bytes do not match saved write intent')
+        with self.connect() as con:
+            result = con.execute("UPDATE job_outputs SET committed_sha=?,pending_sha='' WHERE project_id=? AND path_key=? AND pending_sha=?",
+                                 (digest, project_id, self._output_key(path), digest))
+            if result.rowcount != 1:
+                raise ValueError('output write intent is missing')
 
     def upsert_chunk(self, project_id: int, chunk_index: int, source_text: str) -> None:
         with self.connect() as con:
@@ -485,7 +568,7 @@ class Database:
         args = [source_sha256, profile_id]
         where = ''
         if source_path is not None:
-            where = ' AND p.source_key=?'
+            where = ' AND p.id=(SELECT newest.id FROM projects newest WHERE newest.source_sha256=p.source_sha256 AND newest.profile_id=p.profile_id AND newest.source_key=? ORDER BY newest.id DESC LIMIT 1)'
             args.append(_source_key(source_path))
         with self.connect() as con:
             row = con.execute("SELECT 1 FROM projects p JOIN chunks c ON c.project_id=p.id WHERE p.source_sha256=? AND p.profile_id=?"+where+" AND c.status IN ('COMPLETED','PARTIAL') AND c.translation IS NOT NULL LIMIT 1", args).fetchone()
