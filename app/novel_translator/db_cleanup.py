@@ -120,8 +120,8 @@ def make_plan(db_path: Path, notes: dict, open_path=None) -> Plan:
         return plan
     files, roots, folder = keep_targets(notes)
     open_key = _norm(open_path) if open_path else ''
-    protected_uids={str(n.get('job_uid') or n.get('current_job_uid') or '')
-                    for n in (notes or {}).values() if isinstance(n,dict)}
+    from .resume_work import protected_job_uids
+    protected_uids=protected_job_uids(notes)
     for job in Database(Path(db_path)).job_overview():
         key = _norm(job['path']) if job['path'] else f"#{job['id']}"
         # Keep separate job generations even when the displayed file name is equal.

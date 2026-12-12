@@ -76,3 +76,18 @@ def test_cleanup_keeps_exact_refinement_generation(tmp_path):
     plan = make_plan(db.path, {'refinement': {'kind': 'refine', 'origin': path, 'job_uid': uid}})
     assert [b.ids for b in plan.keep] == [[old]]
     assert plan.drop_ids == [new]
+
+
+def test_folder_bindings_preserve_exact_paths_and_revisions(tmp_path, monkeypatch):
+    from novel_translator import resume_work
+    monkeypatch.setattr(resume_work, 'DATA_DIR', tmp_path)
+    a, b = tmp_path/'a.txt', tmp_path/'b.txt'
+    resume_work.mark('translation', {'kind':'folder','root':str(tmp_path)})
+    resume_work.bind_folder_job(tmp_path, a, 'sha-a', 'job-a')
+    resume_work.bind_folder_job(tmp_path, b, 'sha-b', 'job-b')
+    note = resume_work.get('translation')
+    assert resume_work.folder_binding(note, a, 'sha-a') == 'job-a'
+    assert resume_work.folder_binding(note, b, 'sha-b') == 'job-b'
+    assert resume_work.folder_binding(note, a, 'changed') == ''
+    assert resume_work.folder_binding(note, tmp_path/'copy.txt', 'sha-a') == ''
+    assert resume_work.protected_job_uids({'translation':note, 'refinement':{'job_uid':'job-c'}}) == {'job-a','job-b','job-c'}

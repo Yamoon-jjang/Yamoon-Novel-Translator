@@ -1974,6 +1974,8 @@ class MainWindow(QMainWindow):
                         db=Database(DATA_DIR/TRANSLATION_DB_NAME)
                         row=db.latest_project_for_source(entry['source_sha'], self.pm.active.source_language, self.pm.active.id, source_path=self.source_path)
                         if row is not None: entry['job_uid']=row['job_uid']
+            elif entry['kind']=='folder' and same and not self._force_restart and old.get('profile')==entry.get('profile'):
+                entry['jobs']=dict(old.get('jobs') or {})
             self._resume_percent=None                       # the next progress of this job is written
             resume_work.mark('translation',entry)
         except Exception:
@@ -5987,6 +5989,10 @@ class MainWindow(QMainWindow):
             note=resume_work.get('translation') or {}
             if note.get('source_sha')==hashlib.sha256(raw).hexdigest() and resume_work._same(note.get('path'),str(p)):
                 self.worker.expected_job_uid=str(note.get('job_uid') or '')
+        elif self.input_mode=='folder' and not self._force_restart:
+            note=resume_work.get('translation') or {}
+            if resume_work._same(note.get('root'),str(self.batch_root)):
+                self.worker.expected_job_uid=resume_work.folder_binding(note,p,hashlib.sha256(raw).hexdigest())
         if hasattr(self.worker,'job_bound'):
             self.worker.job_bound.connect(self._on_job_bound)
         if self.input_mode=='folder' and getattr(self,'_batch_job_terms',None) is not None and not self._force_restart:
@@ -6010,8 +6016,7 @@ class MainWindow(QMainWindow):
             resume_work.update('translation',{'kind':'single','path':path,'source_sha':sha},
                                job_uid=uid,fresh_start=False)
         elif self.input_mode=='folder' and self.batch_root:
-            resume_work.update('translation',{'kind':'folder','root':str(self.batch_root)},
-                               current=path,current_job_uid=uid,current_source_sha=sha)
+            resume_work.bind_folder_job(self.batch_root,path,sha,uid)
 
     def on_worker_issue(self,message):
         label=(self.source_path.name+' · ') if self.source_path else ''
@@ -6727,8 +6732,8 @@ class MainWindow(QMainWindow):
         try:
             before=path.stat().st_size
             db=Database(path)
-            notes=[resume_work.get(slot) or {} for slot in resume_work.SLOTS]
-            protected=[n.get('job_uid') or n.get('current_job_uid') for n in notes]
+            notes={slot:resume_work.get(slot) or {} for slot in resume_work.SLOTS}
+            protected=resume_work.protected_job_uids(notes)
             jobs,chunks=db.remove_old_projects(days,protect_unfinished=True,protected_uids=protected)
             shrunk=db.compact() if jobs else False
             if jobs:

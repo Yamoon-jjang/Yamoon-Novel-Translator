@@ -75,6 +75,41 @@ def update(slot: str, match: dict, **fields) -> None:
     _write(data)
 
 
+def folder_binding(entry: dict, path, source_sha: str) -> str:
+    """An exact path and revision only; never adopt a copied or replaced file's binding."""
+    if entry.get('kind') != 'folder':
+        return ''
+    row = (entry.get('jobs') or {}).get(_norm(path)) or {}
+    if not isinstance(row, dict) or row.get('source_sha') != source_sha:
+        return ''
+    return str(row.get('job_uid') or '')
+
+
+def bind_folder_job(root, path, source_sha: str, uid: str) -> None:
+    data = _read()
+    entry = data.get('translation') or {}
+    if entry.get('kind') != 'folder' or not _same(entry.get('root'), str(root)):
+        return
+    jobs = dict(entry.get('jobs') or {})
+    jobs[_norm(path)] = {'job_uid': str(uid), 'source_sha': str(source_sha)}
+    entry.update(jobs=jobs, current=str(path), current_job_uid=uid, current_source_sha=source_sha)
+    _write(data)
+
+
+def protected_job_uids(notes: dict) -> set[str]:
+    ids = set()
+    for entry in (notes or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key in ('job_uid', 'current_job_uid'):
+            if entry.get(key):
+                ids.add(str(entry[key]))
+        for row in (entry.get('jobs') or {}).values():
+            if isinstance(row, dict) and row.get('job_uid'):
+                ids.add(str(row['job_uid']))
+    return ids
+
+
 def clear(slot: str, match: dict | None = None) -> None:
     """The job ended (or the user chose not to open it): the slot is emptied, but only
     when it still holds that job."""
