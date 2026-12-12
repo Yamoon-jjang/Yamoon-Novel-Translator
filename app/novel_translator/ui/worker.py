@@ -1972,6 +1972,21 @@ class TranslationWorker(QThread):
                     raise ValueError('이어 번역 작업 ID가 현재 원문과 일치하지 않습니다.')
             if not self.restart_existing:
                 self._carry_renamed_terms(db, sha, fingerprint, settings_key)
+            # Rechunking with identical translation settings is a continuation of the
+            # latest job on this exact path and source revision, not another generation.
+            # Never search an older generation or another path for reusable paragraphs.
+            if not self.restart_existing and not expected_uid:
+                candidate = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
+                if candidate is not None and candidate['settings_key'] == settings_key:
+                    try:
+                        previous = json.loads(candidate['identity_json'] or '{}')
+                        current = self.identity_parts()
+                        changed = {k for k in set(previous) | set(current) if previous.get(k) != current.get(k)}
+                    except (ValueError, TypeError, AttributeError):
+                        changed = {'unknown'}
+                    if changed and changed <= {'chunks', 'chunk'}:
+                        row = candidate
+                        expected_uid = str(candidate['job_uid'])
             if not self.restart_existing and expected_uid:
                 pid = int(row['id'])
                 db.rekey_project(pid, fingerprint, settings_key)
