@@ -40,6 +40,7 @@ class TranslationWorker(QThread):
     issue = Signal(str)                  # live user-facing error/recovery event
     api_state = Signal(str)              # compact provider/request state
     chunk_translated = Signal(int, int, str)   # chunk position, total, readable Korean (live view)
+    job_bound = Signal(str, str, str)  # durable UID, exact source digest, source path
 
     def __init__(self, source_path: Path, source_bytes: bytes, profile, chunks, model: str,
                  api_keys, terms: dict[str, str], mode_id: str = 'balanced', output_dir: Path | None = None,
@@ -1964,11 +1965,23 @@ class TranslationWorker(QThread):
             sha = hashlib.sha256(self.source_bytes).hexdigest()
             fingerprint = self._fingerprint()
             settings_key = self._settings_key()
+            expected_uid = str(getattr(self,'expected_job_uid','') or '')
+            if not self.restart_existing and expected_uid:
+                row = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
+                if row is None or row['job_uid'] != expected_uid:
+                    raise ValueError('이어 번역 작업 ID가 현재 원문과 일치하지 않습니다.')
             if not self.restart_existing:
                 self._carry_renamed_terms(db, sha, fingerprint, settings_key)
-            pid = db.get_or_create_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint, settings_key, fresh=self.restart_existing)
+            if not self.restart_existing and expected_uid:
+                pid = int(row['id'])
+                db.rekey_project(pid, fingerprint, settings_key)
+                db.touch_project(pid, settings_key)
+            else:
+                pid = db.get_or_create_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint, settings_key, fresh=self.restart_existing)
             self.project_id = pid
             db.store_source_snapshot(pid, self.source_bytes)
+            self.job_uid = str(db.project_by_id(pid)['job_uid'])
+            self.job_bound.emit(self.job_uid, sha, str(self.source_path))
             db.replace_terms(pid, self.terms)
             try:
                 db.set_identity(pid, json.dumps(self.identity_parts(), sort_keys=True))

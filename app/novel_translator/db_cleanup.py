@@ -120,18 +120,15 @@ def make_plan(db_path: Path, notes: dict, open_path=None) -> Plan:
         return plan
     files, roots, folder = keep_targets(notes)
     open_key = _norm(open_path) if open_path else ''
-    books: dict[str, Book] = {}
-    latest: dict[str, int] = {}
+    protected_uids={str(n.get('job_uid') or n.get('current_job_uid') or '')
+                    for n in (notes or {}).values() if isinstance(n,dict)}
     for job in Database(Path(db_path)).job_overview():
         key = _norm(job['path']) if job['path'] else f"#{job['id']}"
-        book = books.setdefault(key, Book(key=key, path=job['path']))
-        book.ids.append(job['id'])
-        if job['id'] >= latest.get(key, -1):
-            latest[key] = job['id']
-            book.total, book.done = job['total'], job['done']
-            book.finished = job['total'] > 0 and job['done'] >= job['total']
-    for key, book in books.items():
-        if key in files or _under(key, roots) or (key == open_key and not book.finished):
+        # Keep separate job generations even when the displayed file name is equal.
+        book=Book(key=f"{key}#{job['id']}",path=job['path'],ids=[job['id']],
+                  total=job['total'],done=job['done'],
+                  finished=job['total']>0 and job['done']>=job['total'])
+        if (job.get('uid') and job['uid'] in protected_uids) or key in files or _under(key, roots) or (key == open_key and not book.finished):
             plan.keep.append(book)
         else:
             plan.drop.append(book)

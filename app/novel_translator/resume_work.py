@@ -135,6 +135,10 @@ def inspect(entry: dict, translation: dict | None = None):
     kind = entry.get('kind')
     try:
         if kind == 'single':
+            from .job_recovery import inspect_single
+            checked = inspect_single(DATA_DIR, entry)
+            if checked is not None:
+                return checked
             if _is_file(entry.get('path')):
                 return 'ask', entry, {}
             return 'drop', entry, f"번역하던 파일이 없어졌습니다 ({Path(str(entry.get('path'))).name})"
@@ -207,6 +211,12 @@ def question_text(entry: dict, info: dict | None = None) -> str:
     kind = entry.get('kind')
     when = f" (마지막 기록 {entry['saved_at']})" if entry.get('saved_at') else ''
     refine = '켬' if entry.get('auto_refine') else '끔'
+    if kind == 'single' and info.get('recover_source'):
+        reason='내용이 변경되었습니다' if info.get('source_changed') else '파일이 없어졌습니다'
+        name=Path(str(entry.get('path'))).name
+        return (f'이전 원본 {name}의 {reason}.\n\n'
+                'DB에 보존한 번역 대상 원문으로 복구할 수 있습니다.\n'
+                '현재 원본은 덮어쓰지 않습니다. [열기] 후 복구 여부를 확인합니다.')
     if kind == 'single' and entry.get('result_gone'):
         name = Path(str(entry.get('path'))).name
         return (f"이전에 번역 뒤 재정비하던 결과 TXT({entry['result_gone']})가 없어졌습니다.\n\n원문: {name}\n\n"

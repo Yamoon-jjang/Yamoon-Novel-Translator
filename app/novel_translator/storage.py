@@ -183,7 +183,7 @@ def recover_database(path: Path) -> dict:
     return result
 
 # Bumped when a one-time data upgrade is added to Database.__init__.
-DATA_VERSION = 3
+DATA_VERSION = 4
 TRANSLATION_DB_NAME = 'translations_v2791.db'
 LEGACY_DB_NAME = 'translations.db'
 
@@ -193,6 +193,7 @@ PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS projects (
  id INTEGER PRIMARY KEY,
  source_path TEXT NOT NULL,
+ original_source_path TEXT NOT NULL DEFAULT '',
  source_key TEXT NOT NULL DEFAULT '',
  job_uid TEXT NOT NULL DEFAULT '',
  source_language TEXT NOT NULL,
@@ -293,6 +294,8 @@ class Database:
                 con.execute("ALTER TABLE projects ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
             if 'job_uid' not in pcols:
                 con.execute("ALTER TABLE projects ADD COLUMN job_uid TEXT NOT NULL DEFAULT ''")
+            if 'original_source_path' not in pcols:
+                con.execute("ALTER TABLE projects ADD COLUMN original_source_path TEXT NOT NULL DEFAULT ''")
             ccols = {r['name'] for r in con.execute('PRAGMA table_info(chunks)').fetchall()}
             migrations = {
                 'provider': "ALTER TABLE chunks ADD COLUMN provider TEXT",
@@ -323,6 +326,7 @@ class Database:
                                 [(_source_key(r['source_path']), r['id']) for r in empty_keys])
                 missing_uids = con.execute("SELECT id FROM projects WHERE job_uid=''").fetchall()
                 con.executemany("UPDATE projects SET job_uid=? WHERE id=?", [(uuid.uuid4().hex, r['id']) for r in missing_uids])
+                con.execute("UPDATE projects SET original_source_path=source_path WHERE original_source_path=''")
                 con.execute(f'PRAGMA user_version={DATA_VERSION}')
             con.execute('CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(source_sha, status)')
             con.execute('CREATE INDEX IF NOT EXISTS idx_projects_resume ON projects(source_sha256, profile_id, job_fingerprint)')
@@ -361,8 +365,8 @@ class Database:
 
     def create_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = '') -> int:
         with self.connect() as con:
-            cur = con.execute('INSERT INTO projects(source_path,source_key,job_uid,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?,?,?)',
-                              (source_path, _source_key(source_path), uuid.uuid4().hex, source_language, profile_id, source_sha256, job_fingerprint))
+            cur = con.execute('INSERT INTO projects(source_path,original_source_path,source_key,job_uid,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?,?,?,?)',
+                              (source_path, source_path, _source_key(source_path), uuid.uuid4().hex, source_language, profile_id, source_sha256, job_fingerprint))
             return int(cur.lastrowid)
 
     def project_by_id(self, project_id: int):
@@ -374,6 +378,23 @@ class Database:
             return None
         with self.connect() as con:
             return con.execute('SELECT * FROM projects WHERE job_uid=?', (job_uid,)).fetchone()
+
+    def source_snapshot_available(self, project_id: int) -> bool:
+        with self.connect() as con:
+            return bool(con.execute('SELECT 1 FROM projects p JOIN source_snapshots s ON s.source_sha256=p.source_sha256 WHERE p.id=?', (project_id,)).fetchone())
+
+    def relocate_project(self, job_uid: str, target: Path) -> None:
+        """Explicit recovery/relink only; a lookup must never change the path."""
+        digest = self.file_digest(target)
+        key = _source_key(target)
+        with self.connect() as con:
+            row = con.execute('SELECT * FROM projects WHERE job_uid=?', (job_uid,)).fetchone()
+            if row is None or digest != row['source_sha256']:
+                raise ValueError('recovered file does not match the selected job')
+            if con.execute('SELECT 1 FROM projects WHERE source_key=? AND id<>?', (key, row['id'])).fetchone():
+                raise ValueError('recovered path already belongs to a different job')
+            con.execute('UPDATE projects SET source_path=?,source_key=?,updated_at=CURRENT_TIMESTAMP WHERE id=?',
+                        (str(target), key, row['id']))
 
     @staticmethod
     def file_digest(path: Path) -> str:
@@ -644,7 +665,7 @@ class Database:
         con.execute('DELETE FROM source_snapshots WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.source_sha256=source_snapshots.source_sha256)')
 
     # ------------------------------------------------------------ clean-up (v2.5.6)
-    def remove_old_projects(self, keep_days: int) -> tuple[int, int]:
+    def remove_old_projects(self, keep_days: int, *, protect_unfinished: bool = False, protected_uids=()) -> tuple[int, int]:
         """Delete the jobs nobody has worked on for `keep_days` days (no chunk translated,
         retried or resumed, and the job not started again since). Returns (jobs, chunks)
         removed. A job in use is never this old; keep_days <= 0 keeps everything."""
@@ -657,6 +678,13 @@ class Database:
                    GROUP BY p.id
                    HAVING MAX(p.updated_at, COALESCE(MAX(c.updated_at), p.updated_at)) < datetime('now', ?)""",
                 (cutoff,)).fetchall()]
+            protected = set(protected_uids or ())
+            if protected or protect_unfinished:
+                kept = set()
+                for r in con.execute("SELECT p.id,p.job_uid,COUNT(c.id) total,SUM(CASE WHEN c.status='COMPLETED' THEN 1 ELSE 0 END) done FROM projects p LEFT JOIN chunks c ON c.project_id=p.id GROUP BY p.id"):
+                    if r['job_uid'] in protected or (protect_unfinished and (not r['total'] or r['done'] != r['total'])):
+                        kept.add(int(r['id']))
+                old = [i for i in old if i not in kept]
             chunks = 0
             for i in range(0, len(old), 500):
                 part = old[i:i + 500]; marks = ','.join('?' * len(part))
@@ -676,13 +704,14 @@ class Database:
         [번역 기록 정리] window (v2.7.51). One cheap grouped query; nothing is read twice."""
         with self.connect() as con:
             rows = con.execute(
-                """SELECT p.id, p.source_path,
+                """SELECT p.id, p.source_path, p.job_uid, p.source_sha256,
                           COUNT(c.id) AS total,
                           SUM(CASE WHEN c.status='COMPLETED' THEN 1 ELSE 0 END) AS done,
                           MAX(p.updated_at, COALESCE(MAX(c.updated_at), p.updated_at)) AS last
                    FROM projects p LEFT JOIN chunks c ON c.project_id=p.id
                    GROUP BY p.id ORDER BY p.id""").fetchall()
-        return [{'id': int(r['id']), 'path': str(r['source_path'] or ''), 'total': int(r['total'] or 0),
+        return [{'id': int(r['id']), 'uid': str(r['job_uid'] or ''), 'source_sha': str(r['source_sha256'] or ''),
+                 'path': str(r['source_path'] or ''), 'total': int(r['total'] or 0),
                  'done': int(r['done'] or 0), 'last': str(r['last'] or '')} for r in rows]
 
     def shift_redone(self, project_id: int) -> set[int]:
