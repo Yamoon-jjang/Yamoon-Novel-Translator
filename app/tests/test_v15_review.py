@@ -1,5 +1,6 @@
 """Regression tests for the v1.5 full review (pipeline, providers, GUI)."""
 from __future__ import annotations
+from novel_translator.storage import TRANSLATION_DB_NAME
 import json, re
 from pathlib import Path
 
@@ -656,7 +657,7 @@ def test_scattered_leftover_sentences_go_in_one_request(tmp_path):
     text='\n\n'.join(['　前の段落です。', big, '　後の段落です。'])
     w,_,_=make_worker(tmp_path,text,ScriptedProvider(lambda p,s,b:'번역문장 '*max(1,len(b)//5)),chunk_limits=(4000,1,8000)); w.run()
     body='　'+''.join(f'번역{i}입니다. BAD{i}の文です。' for i in range(20))
-    con=sqlite3.connect(tmp_path/'data'/'translations.db')
+    con=sqlite3.connect(tmp_path/'data'/TRANSLATION_DB_NAME)
     con.execute("UPDATE chunks SET status='PARTIAL', translation=?, kept_pids='2', error_type='REFUSAL'",
                 (f'<P000001>\n번역문장\n\n<P000002>\n{body}\n\n<P000003>\n번역문장',)); con.commit(); con.close()
     p=ScriptedProvider(lambda p,s,b: '고친문장')

@@ -1,6 +1,7 @@
 """v2.5.6: 번역 DB 정리 — 90일 넘게 손대지 않은 작업만 지우고, 최근 작업·이어 번역은 그대로."""
 import sqlite3
 from novel_translator.storage import Database
+from novel_translator.storage import TRANSLATION_DB_NAME
 
 
 def _project(db, name, days_ago, chunks=3):
@@ -69,7 +70,7 @@ def test_closing_the_window_cleans_and_logs(qt_app, sandbox, monkeypatch):
     from novel_translator.ui import main_window as ui
     from test_alpha17 import _window
     root, _ = sandbox
-    db = Database(ui.DATA_DIR / 'translations.db'); _project(db, 'old', 200); _project(db, 'new', 1)
+    db = Database(ui.DATA_DIR / TRANSLATION_DB_NAME); _project(db, 'old', 200); _project(db, 'new', 1)
     w = _window(monkeypatch)
     w.close()
     assert _ids(db) == {'new'}
