@@ -249,18 +249,26 @@ def _jobs(world, path: Path):
     db = Database(world.root / 'data' / TRANSLATION_DB_NAME)
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     with db.connect() as con:
-        ids = [r['id'] for r in con.execute('SELECT id FROM projects WHERE source_sha256=? ORDER BY id', (sha,)).fetchall()]
+        ids = [r['id'] for r in con.execute('SELECT id FROM projects WHERE source_sha256=? AND source_path=? ORDER BY id', (sha,str(path))).fetchall()]
     return [db.project_terms(i) for i in ids]
 
 
-def _saved_text(world) -> str:
-    """Every chunk with a saved translation in the record (all jobs), as one text."""
+def _saved_text(world) -> dict:
+    """Saved paragraphs of the latest generation of each exact file revision."""
     path = world.root / 'data' / TRANSLATION_DB_NAME
     if not path.exists():
-        return ''
+        return {}
+    result = {}
     with Database(path).connect() as con:
-        rows = con.execute("SELECT source_text FROM chunks WHERE status IN ('COMPLETED','PARTIAL') AND translation IS NOT NULL").fetchall()
-    return '\n'.join(r['source_text'] or '' for r in rows)
+        rows = con.execute("""SELECT p.source_path,c.source_text FROM chunks c JOIN projects p ON p.id=c.project_id
+            WHERE c.status IN ('COMPLETED','PARTIAL') AND c.translation IS NOT NULL
+            AND p.id=(SELECT MAX(q.id) FROM projects q WHERE q.source_path=p.source_path AND q.source_sha256=p.source_sha256 AND q.profile_id=p.profile_id)""").fetchall()
+    for row in rows:
+        source = Path(row['source_path'])
+        if not source.is_file():
+            continue
+        result.setdefault(source.name, []).append(row['source_text'] or '')
+    return {name:'\n'.join(parts) for name,parts in result.items()}
 
 
 def _no_double_translation(world, forced_runs=()):
@@ -271,9 +279,9 @@ def _no_double_translation(world, forced_runs=()):
     for f, body, run in world.translated:
         if run in forced_runs:
             continue      # [처음부터 다시]: every file again, copies of one text included
-        assert (body, run) not in seen, f'requested twice in run {run}: {body}'
-        seen[(body, run)] = f
-        assert body not in world.saved_before.get(run, ''), f'already saved, requested again in run {run}: {f} {body}'
+        assert (f, body, run) not in seen, f'requested twice in same file in run {run}: {f} {body}'
+        seen[(f, body, run)] = f
+        assert body not in world.saved_before.get(run, {}).get(f, ''), f'already saved in same file, requested again in run {run}: {f} {body}'
 
 
 def _log(w):
@@ -571,9 +579,9 @@ def test_replaced_renamed_copied_added_and_removed_files_between_runs(qt_app, wo
         w._scan_batch_files()
         assert _run(qt_app, w) == 'done'
         new_terms = [f for f, _ in world.term_calls[n_terms:]]
-        assert sorted(new_terms) == ['2.txt', '4.txt'], new_terms
+        assert sorted(new_terms) == ['1_renamed.txt', '2.txt', '3_copy.txt', '4.txt'], new_terms
         new_files = {f for f, _b, _r in world.translated[n_trans:]}
-        assert new_files == {'2.txt', '4.txt'}, 'renamed and copied files were not translated again'
+        assert new_files == {'1_renamed.txt', '2.txt', '3_copy.txt', '4.txt'}, 'unbound moved or copied files must start independent jobs'
         assert _jobs(world, books / '2.txt')[-1] == {'马丁': '마딩', '韩冬': '한둥'}
         assert (books / '한국어_번역' / '1_renamed.ko.txt').exists() and (books / '한국어_번역' / '3_copy.ko.txt').exists()
         _no_double_translation(world); assert not world.asked
@@ -734,12 +742,12 @@ ALT = {'林雨': '임우', '苏晴': '소청', '王强': '왕강', '李明': '�
 POOL = ['林雨', '苏晴', '王强', '李明', '赵敏', '陈屿', '周芸', '韩冬']
 
 
-def _best_terms(world, data: bytes):
+def _best_terms(world, data: bytes, source_path=None):
     path = world.root / 'data' / TRANSLATION_DB_NAME
     if not path.exists():
         return None
     db = Database(path)
-    row = db.best_project_for_source(hashlib.sha256(data).hexdigest(), 'zh', 'zh-ko')
+    row = db.best_project_for_source(hashlib.sha256(data).hexdigest(), 'zh', 'zh-ko', source_path=source_path)
     return None if row is None else db.project_terms(int(row['id']))
 
 
@@ -792,7 +800,7 @@ def test_random_mix_of_runs_stops_and_folder_changes(qt_app, world, monkeypatch,
                     world.render[k] = ALT[k] if world.render[k] == KO[k] else KO[k]
             w._scan_batch_files(); w._update_ready_state()
             force = rnd.random() < 0.12
-            before = {f.name: (f.read_bytes(), _best_terms(world, f.read_bytes())) for f in sorted(books.glob('*.txt'))}
+            before = {f.name: (f.read_bytes(), _best_terms(world, f.read_bytes(), f)) for f in sorted(books.glob('*.txt'))}
             if relation == 'continuous':
                 shared_shas.update(hashlib.sha256(d).hexdigest() for d, _t in before.values())
             folder_before = dict(w._terms())
@@ -820,7 +828,7 @@ def test_random_mix_of_runs_stops_and_folder_changes(qt_app, world, monkeypatch,
             for name, (data, terms) in before.items():
                 if terms is None or force:
                     continue
-                assert _best_terms(world, data) == terms, (seed, round_no, name, 'a started file changed its glossary')
+                assert _best_terms(world, data, books / name) == terms, (seed, round_no, name, 'a started file changed its glossary')
             if relation == 'continuous' and not force:
                 after = w._terms()
                 assert all(after.get(k) == v for k, v in folder_before.items()), (seed, round_no, 'a shared entry changed')
@@ -840,7 +848,7 @@ def test_random_mix_of_runs_stops_and_folder_changes(qt_app, world, monkeypatch,
             for f in sorted(books.glob('*.txt')):
                 if hashlib.sha256(f.read_bytes()).hexdigest() in shared_shas:
                     continue
-                terms = _best_terms(world, f.read_bytes()) or {}
+                terms = _best_terms(world, f.read_bytes(), f) or {}
                 text = f.read_text(encoding='utf-8')
                 foreign = [k for k in terms if k not in text]
                 assert not foreign, (seed, f.name, foreign)

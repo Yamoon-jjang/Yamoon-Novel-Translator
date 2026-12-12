@@ -69,12 +69,14 @@ class SimulationTests(unittest.TestCase):
             b=db.get_or_create_project('a.txt','ja','ja-ko','sha','fp-b')
             self.assertNotEqual(a,b)
 
-    def test_source_move_still_resumes_same_job(self):
+    def test_source_move_requires_explicit_binding(self):
         with tempfile.TemporaryDirectory() as td:
             db=Database(Path(td)/'x.db')
             a=db.get_or_create_project('old/a.txt','ja','ja-ko','sha','fp')
             b=db.get_or_create_project('new/a.txt','ja','ja-ko','sha','fp')
-            self.assertEqual(a,b)
+            self.assertNotEqual(a,b)
+            self.assertEqual(db.get_or_create_project('old/a.txt','ja','ja-ko','sha','fp'),a)
+            self.assertEqual(db.get_or_create_project('new/a.txt','ja','ja-ko','sha','fp'),b)
 
     def test_retry_split_preserves_paragraph_boundaries(self):
         ps=split_paragraphs('첫 문장。둘째 문장。셋째 문장。')
