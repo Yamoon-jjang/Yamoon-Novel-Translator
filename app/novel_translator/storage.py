@@ -1,5 +1,7 @@
 from __future__ import annotations
 import hashlib
+import os
+import zlib
 import re
 import sqlite3
 from pathlib import Path
@@ -69,7 +71,7 @@ def check_integrity(path: Path, interrupt_holder: list | None = None) -> tuple[b
     return False, '\n'.join(rows)
 
 
-_SALVAGE_TABLES = ('projects', 'terms', 'chunks')
+_SALVAGE_TABLES = ('projects', 'terms', 'chunks', 'source_snapshots')
 
 
 def _salvage_table(src: sqlite3.Connection, dst: sqlite3.Connection, table: str) -> tuple[int, int]:
@@ -180,7 +182,7 @@ def recover_database(path: Path) -> dict:
     return result
 
 # Bumped when a one-time data upgrade is added to Database.__init__.
-DATA_VERSION = 1
+DATA_VERSION = 2
 
 SCHEMA = '''
 PRAGMA journal_mode=WAL;
@@ -188,6 +190,7 @@ PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS projects (
  id INTEGER PRIMARY KEY,
  source_path TEXT NOT NULL,
+ source_key TEXT NOT NULL DEFAULT '',
  source_language TEXT NOT NULL,
  profile_id TEXT NOT NULL,
  source_sha256 TEXT NOT NULL,
@@ -220,6 +223,12 @@ CREATE TABLE IF NOT EXISTS terms (
  status TEXT NOT NULL DEFAULT 'CONFIRMED',
  UNIQUE(project_id, source_term)
 );
+CREATE TABLE IF NOT EXISTS source_snapshots (
+ id INTEGER PRIMARY KEY,
+ source_sha256 TEXT NOT NULL UNIQUE,
+ byte_size INTEGER NOT NULL,
+ compressed BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
  id INTEGER PRIMARY KEY,
  project_id INTEGER,
@@ -230,6 +239,12 @@ CREATE TABLE IF NOT EXISTS events (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 '''
+
+def _source_key(path) -> str:
+    # Windows case/relative aliases must resolve consistently, without requiring a file
+    # to exist and without changing the original path recorded on the project.
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
 
 def _sha(text: str) -> str:
     return hashlib.sha256((text or '').encode('utf-8','surrogatepass')).hexdigest()
@@ -262,6 +277,8 @@ class Database:
                 # What the job identity was made of (hashes per setting), so a later run can
                 # say which setting changed. Older projects have none.
                 con.execute("ALTER TABLE projects ADD COLUMN identity_json TEXT NOT NULL DEFAULT ''")
+            if 'source_key' not in pcols:
+                con.execute("ALTER TABLE projects ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
             ccols = {r['name'] for r in con.execute('PRAGMA table_info(chunks)').fetchall()}
             migrations = {
                 'provider': "ALTER TABLE chunks ADD COLUMN provider TEXT",
@@ -287,9 +304,13 @@ class Database:
                 missing=con.execute("SELECT id,source_text FROM chunks WHERE source_sha IS NULL").fetchall()
                 if missing:
                     con.executemany("UPDATE chunks SET source_sha=? WHERE id=?",[(_sha(r['source_text']),r['id']) for r in missing])
+                empty_keys = con.execute("SELECT id,source_path FROM projects WHERE source_key=''").fetchall()
+                con.executemany("UPDATE projects SET source_key=? WHERE id=?",
+                                [(_source_key(r['source_path']), r['id']) for r in empty_keys])
                 con.execute(f'PRAGMA user_version={DATA_VERSION}')
             con.execute('CREATE INDEX IF NOT EXISTS idx_chunks_memory ON chunks(source_sha, status)')
             con.execute('CREATE INDEX IF NOT EXISTS idx_projects_resume ON projects(source_sha256, profile_id, job_fingerprint)')
+            con.execute('CREATE INDEX IF NOT EXISTS idx_projects_path_revision ON projects(source_key, source_sha256, source_language, profile_id, id DESC)')
             # Tiny partial index: only in-flight chunks are in it, so the crash recovery below
             # never scans the whole table.
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_inflight ON chunks(status) WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
@@ -322,8 +343,8 @@ class Database:
 
     def create_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = '') -> int:
         with self.connect() as con:
-            cur = con.execute('INSERT INTO projects(source_path,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?)',
-                              (source_path, source_language, profile_id, source_sha256, job_fingerprint))
+            cur = con.execute('INSERT INTO projects(source_path,source_key,source_language,profile_id,source_sha256,job_fingerprint) VALUES(?,?,?,?,?,?)',
+                              (source_path, _source_key(source_path), source_language, profile_id, source_sha256, job_fingerprint))
             return int(cur.lastrowid)
 
     def upsert_chunk(self, project_id: int, chunk_index: int, source_text: str) -> None:
@@ -459,44 +480,85 @@ class Database:
         with self.connect() as con:
             return con.execute("SELECT chunk_index,translation,kept_pids,error_message FROM chunks WHERE project_id=? AND status='PARTIAL' AND translation IS NOT NULL ORDER BY chunk_index", (project_id,)).fetchall()
 
-    def has_progress_for_source(self, source_sha256: str, profile_id: str) -> bool:
-        """True when any job on this exact source text already has translated chunks."""
+    def has_progress_for_source(self, source_sha256: str, profile_id: str, *, source_path=None) -> bool:
+        """Production callers supply a path; unscoped lookup is legacy/diagnostic only."""
+        args = [source_sha256, profile_id]
+        where = ''
+        if source_path is not None:
+            where = ' AND p.source_key=?'
+            args.append(_source_key(source_path))
         with self.connect() as con:
-            row=con.execute("SELECT 1 FROM projects p JOIN chunks c ON c.project_id=p.id WHERE p.source_sha256=? AND p.profile_id=? AND c.status IN ('COMPLETED','PARTIAL') LIMIT 1",
-                            (source_sha256, profile_id)).fetchone()
+            row = con.execute("SELECT 1 FROM projects p JOIN chunks c ON c.project_id=p.id WHERE p.source_sha256=? AND p.profile_id=?"+where+" AND c.status IN ('COMPLETED','PARTIAL') AND c.translation IS NOT NULL LIMIT 1", args).fetchone()
             return bool(row)
 
-    def translated_rows_for_source(self, source_sha256: str, profile_id: str, settings_key: str):
-        """Translated chunks of every job on this exact source with the same translation
-        settings (glossary, memo, options, prompt), newest job last."""
+    def translated_rows_for_source(self, source_sha256: str, profile_id: str, settings_key: str, *, project_id=None):
+        """For implicit resume the project_id is mandatory at the call site."""
+        args = [source_sha256, profile_id, settings_key]
+        scope = ''
+        if project_id is not None:
+            scope = ' AND p.id=?'
+            args.append(project_id)
         with self.connect() as con:
             return con.execute("""SELECT c.source_text,c.translation,c.status,c.kept_pids,c.error_message FROM chunks c JOIN projects p ON p.id=c.project_id
-                                   WHERE p.source_sha256=? AND p.profile_id=? AND p.settings_key=? AND c.status IN ('COMPLETED','PARTIAL')
-                                   AND c.translation IS NOT NULL ORDER BY p.id, c.chunk_index""",
-                               (source_sha256, profile_id, settings_key)).fetchall()
+                                   WHERE p.source_sha256=? AND p.profile_id=? AND p.settings_key=?"""+scope+""" AND c.status IN ('COMPLETED','PARTIAL')
+                                   AND c.translation IS NOT NULL ORDER BY p.id, c.chunk_index""", args).fetchall()
+
+    def translated_rows_for_project(self, project_id: int):
+        """Rechunking memory is captured before upsert/prune, from this job alone."""
+        with self.connect() as con:
+            return con.execute("""SELECT source_text,translation,status,kept_pids,error_message FROM chunks
+                                   WHERE project_id=? AND status IN ('COMPLETED','PARTIAL') AND translation IS NOT NULL
+                                   ORDER BY chunk_index""", (project_id,)).fetchall()
 
     def all_chunks(self, project_id: int):
         with self.connect() as con:
             return con.execute('SELECT * FROM chunks WHERE project_id=? ORDER BY chunk_index', (project_id,)).fetchall()
 
     def find_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = ''):
-        with self.connect() as con:
-            row = con.execute('''SELECT * FROM projects WHERE source_sha256=? AND source_language=? AND profile_id=? AND job_fingerprint=? ORDER BY id DESC LIMIT 1''',
-                              (source_sha256, source_language, profile_id, job_fingerprint)).fetchone()
-            if row and row['source_path'] != source_path:
-                con.execute('UPDATE projects SET source_path=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', (source_path, row['id']))
-            return row
+        """Only the latest job of this path/revision may be implicitly resumed.
+        Looking up a job never changes its source path or chooses an older generation.
+        """
+        row = self.latest_project_for_source(source_sha256, source_language, profile_id, source_path=source_path)
+        return row if row is not None and row['job_fingerprint'] == job_fingerprint else None
 
-    def get_or_create_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = '', settings_key: str = '') -> int:
-        row = self.find_project(source_path, source_language, profile_id, source_sha256, job_fingerprint)
+    def get_or_create_project(self, source_path: str, source_language: str, profile_id: str, source_sha256: str, job_fingerprint: str = '', settings_key: str = '', *, fresh: bool = False) -> int:
+        row = None if fresh else self.find_project(source_path, source_language, profile_id, source_sha256, job_fingerprint)
         pid = int(row['id']) if row else self.create_project(source_path, source_language, profile_id, source_sha256, job_fingerprint)
-        with self.connect() as con:
-            # The job is being worked on again: it counts as recent for the clean-up below.
-            if settings_key:
-                con.execute('UPDATE projects SET settings_key=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', (settings_key, pid))
-            else:
-                con.execute('UPDATE projects SET updated_at=CURRENT_TIMESTAMP WHERE id=?', (pid,))
+        self.touch_project(pid, settings_key)
         return pid
+
+    def touch_project(self, project_id: int, settings_key: str = '') -> None:
+        with self.connect() as con:
+            if settings_key:
+                con.execute('UPDATE projects SET settings_key=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', (settings_key, project_id))
+            else:
+                con.execute('UPDATE projects SET updated_at=CURRENT_TIMESTAMP WHERE id=?', (project_id,))
+
+    def store_source_snapshot(self, project_id: int, raw: bytes) -> None:
+        """Store exact raw bytes once per content hash, not once per translation."""
+        digest = hashlib.sha256(raw).hexdigest()
+        with self.connect() as con:
+            owner = con.execute('SELECT source_sha256 FROM projects WHERE id=?', (project_id,)).fetchone()
+            if owner is None or owner['source_sha256'] != digest:
+                raise ValueError('source snapshot does not match the job')
+            if con.execute('SELECT 1 FROM source_snapshots WHERE source_sha256=?', (digest,)).fetchone():
+                return
+            con.execute('INSERT INTO source_snapshots(source_sha256,byte_size,compressed) VALUES(?,?,?)',
+                        (digest, len(raw), zlib.compress(raw, 6)))
+
+    def read_source_snapshot(self, project_id: int) -> bytes | None:
+        with self.connect() as con:
+            row = con.execute('SELECT s.* FROM source_snapshots s JOIN projects p ON p.source_sha256=s.source_sha256 WHERE p.id=?', (project_id,)).fetchone()
+        if row is None:
+            return None
+        raw = zlib.decompress(row['compressed'])
+        if len(raw) != row['byte_size'] or hashlib.sha256(raw).hexdigest() != row['source_sha256']:
+            raise ValueError('stored source snapshot failed integrity check')
+        return raw
+
+    @staticmethod
+    def _prune_source_snapshots(con) -> None:
+        con.execute('DELETE FROM source_snapshots WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.source_sha256=source_snapshots.source_sha256)')
 
     # ------------------------------------------------------------ clean-up (v2.5.6)
     def remove_old_projects(self, keep_days: int) -> tuple[int, int]:
@@ -523,6 +585,7 @@ class Database:
             chunks += con.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)').rowcount or 0
             con.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
             con.execute("DELETE FROM events WHERE created_at < datetime('now', ?)", (cutoff,))
+            self._prune_source_snapshots(con)
         return len(old), chunks
 
     def job_overview(self) -> list[dict]:
@@ -577,6 +640,7 @@ class Database:
                 con.execute(f'DELETE FROM projects WHERE id IN ({marks})', part)
             chunks += con.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)').rowcount or 0
             con.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
+            self._prune_source_snapshots(con)
         return chunks
 
     def compact(self, max_bytes: int = 1_000_000_000, min_free_share: float = 0.25, force: bool = False) -> bool:
@@ -611,14 +675,23 @@ class Database:
             con.executemany('INSERT INTO terms(project_id,source_term,target_term,status) VALUES(?,?,?,?)',
                             [(project_id, a, b, 'CONFIRMED') for a, b in terms.items()])
 
-    def latest_project_for_source(self, source_sha256: str, source_language: str, profile_id: str):
+    def latest_project_for_source(self, source_sha256: str, source_language: str, profile_id: str, *, source_path=None):
+        args = [source_sha256, source_language, profile_id]
+        scope = ''
+        if source_path is not None:
+            scope = ' AND source_key=?'
+            args.append(_source_key(source_path))
         with self.connect() as con:
-            return con.execute('SELECT * FROM projects WHERE source_sha256=? AND source_language=? AND profile_id=? ORDER BY id DESC LIMIT 1',
-                               (source_sha256, source_language, profile_id)).fetchone()
+            return con.execute('SELECT * FROM projects WHERE source_sha256=? AND source_language=? AND profile_id=?'+scope+' ORDER BY id DESC LIMIT 1', args).fetchone()
 
-    def best_project_for_source(self, source_sha256: str, source_language: str, profile_id: str, exclude_project: int | None = None):
-        """The job on this exact source with the most saved translation (newest on a tie),
-        with its count as 'done'; None when no job has any."""
+    def best_project_for_source(self, source_sha256: str, source_language: str, profile_id: str, exclude_project: int | None = None, *, source_path=None):
+        """Legacy diagnostic best-progress lookup; production path scope selects latest generation."""
+        if source_path is not None:
+            row = self.latest_project_for_source(source_sha256, source_language, profile_id, source_path=source_path)
+            if row is None or row['id'] == exclude_project:
+                return None
+            done, _ = self.progress_counts(int(row['id']))
+            return dict(row, done=done) if done else None
         with self.connect() as con:
             return con.execute("""SELECT p.*, SUM(CASE WHEN c.status IN ('COMPLETED','PARTIAL') AND c.translation IS NOT NULL THEN 1 ELSE 0 END) AS done
                                    FROM projects p JOIN chunks c ON c.project_id=p.id
@@ -651,10 +724,14 @@ class Database:
         with self.connect() as con:
             con.execute('UPDATE projects SET job_fingerprint=?, settings_key=? WHERE id=?', (job_fingerprint, settings_key, project_id))
 
-    def latest_terms_for_source(self, source_sha256: str, profile_id: str) -> dict[str, str]:
+    def latest_terms_for_source(self, source_sha256: str, profile_id: str, *, source_path=None) -> dict[str, str]:
+        args = [source_sha256, profile_id]
+        scope = ''
+        if source_path is not None:
+            scope = ' AND source_key=?'
+            args.append(_source_key(source_path))
         with self.connect() as con:
-            row = con.execute('SELECT id FROM projects WHERE source_sha256=? AND profile_id=? ORDER BY id DESC LIMIT 1',
-                              (source_sha256, profile_id)).fetchone()
+            row = con.execute('SELECT id FROM projects WHERE source_sha256=? AND profile_id=?'+scope+' ORDER BY id DESC LIMIT 1', args).fetchone()
             if not row:
                 return {}
             rows = con.execute('SELECT source_term,target_term FROM terms WHERE project_id=? ORDER BY id', (row['id'],)).fetchall()

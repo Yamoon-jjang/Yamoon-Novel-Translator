@@ -1158,7 +1158,7 @@ class MainWindow(QMainWindow):
         self._db_guard_timer=QTimer(self); self._db_guard_timer.setInterval(3000); self._db_guard_timer.timeout.connect(self._db_damage_tick); self._db_guard_timer.start()
         self._db_check_thread=None
         self._term_cache={}
-        self._build_ui(); self._apply_interactive_cursors(); self._apply_profile(self.pm.active.id); self._update_ready_state()
+        self._build_ui(); self._apply_interactive_cursors(); self._apply_profile(self.pm.active.id); self._update_output_label(); self._update_ready_state()
         if self.secret_store.last_error:
             backup=f'\n보존 사본: {self.secret_store.recovered_corrupt_path}' if self.secret_store.recovered_corrupt_path else ''
             QMessageBox.warning(self,'API 키 저장소 읽기 실패','기존 API 키 저장소를 읽지 못했습니다. 파일은 삭제하지 않았습니다.\nAPI 설정에서 키를 다시 확인해 주세요.'+backup)
@@ -1732,7 +1732,7 @@ class MainWindow(QMainWindow):
         self.term_table.setRowCount(0); terms=dict(p.default_terms); terms.update(self._term_cache.get(profile_id,{}))
         if self.input_mode=='single' and self.source_bytes:
             try:
-                sha=hashlib.sha256(self.source_bytes).hexdigest(); saved=Database(DATA_DIR/'translations.db').latest_terms_for_source(sha,profile_id)
+                sha=hashlib.sha256(self.source_bytes).hexdigest(); saved=Database(DATA_DIR/'translations.db').latest_terms_for_source(sha,profile_id,source_path=self.source_path)
                 if saved: terms.update(saved)
             except Exception: pass
         for a,b in terms.items():
@@ -3876,7 +3876,7 @@ class MainWindow(QMainWindow):
         if self.input_mode!='single' or not self.source_bytes: return False
         try:
             sha=hashlib.sha256(self.source_bytes).hexdigest()
-            return Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id)
+            return Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id,source_path=self.source_path)
         except Exception:
             return False
 
@@ -4110,7 +4110,7 @@ class MainWindow(QMainWindow):
         if not self._force_restart:
             try:
                 sha=hashlib.sha256(self.source_bytes).hexdigest() if self.source_bytes else ''
-                resume=bool(sha) and Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id)
+                resume=bool(sha) and Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id,source_path=self.source_path)
             except Exception:
                 resume=False
             if resume:
@@ -5144,7 +5144,7 @@ class MainWindow(QMainWindow):
         if not raw:
             return True
         try:
-            return Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id)
+            return Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id,source_path=self.source_path)
         except Exception:
             return True   # when the record cannot be read, the warning is shown as before
 
@@ -5646,7 +5646,7 @@ class MainWindow(QMainWindow):
                 terms={str(a):str(b) for a,b in state['terms'].items() if str(a).strip() and str(b).strip()}
             else:
                 terms=dict(getattr(self.pm.active,'default_terms',{}) or {})
-                try: terms.update(Database(DATA_DIR/'translations.db').latest_terms_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id))
+                try: terms.update(Database(DATA_DIR/'translations.db').latest_terms_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id,source_path=p))
                 except Exception: pass
             terms.update(base['terms'])                   # entries put in the folder by the user apply to every file
             locks={**saved_locks,**base['locks']}
@@ -5674,7 +5674,7 @@ class MainWindow(QMainWindow):
         if not self._force_restart:
             try:
                 db=Database(DATA_DIR/'translations.db')
-                row=db.best_project_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.source_language,self.pm.active.id)
+                row=db.best_project_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.source_language,self.pm.active.id,source_path=p)
                 if row is not None:
                     prior=db.project_terms(int(row['id'])); done,total=db.progress_counts(int(row['id']))
             except Exception:
@@ -5901,6 +5901,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self,'이전 번역 이어 쓰기 실패',f'이전 번역을 이어 쓰도록 바꾸지 못했습니다. 번역은 시작하지 않았습니다.\n{type(e).__name__}: {e}')
                 return False
         else:
+            self._force_restart=True
             self._identity_note=f'설정이 바뀌어 처음부터 다시 번역합니다 (선택함 · 이전 번역 {info["done"]:,}청크는 번역 기록에 남아 있음)'
         return True
 
