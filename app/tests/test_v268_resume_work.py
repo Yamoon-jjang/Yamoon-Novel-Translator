@@ -108,11 +108,13 @@ def _idle(qt_app, w):
 
 
 # ---------------------------------------------------------------- one file
-def test_a_stopped_file_is_asked_about_and_reopens_with_its_settings(qt_app, env, monkeypatch):
+@pytest.mark.parametrize('codec', ['utf-8', 'utf-8-sig', 'utf-16', 'gb18030'])
+def test_a_stopped_file_is_asked_about_and_reopens_with_its_settings(qt_app, env, monkeypatch, codec):
     root, cfg, rec = env
     started = []
     monkeypatch.setattr(ui, 'TranslationWorker', _stopping_worker(started))
     book = _single_file(root)
+    book.write_bytes(book.read_text(encoding='utf-8-sig').encode(codec))
     w = _local_window(monkeypatch, rec)
     try:
         w._open_txt_path(str(book)); w.auto_refine.setChecked(True); w.start_translation()
@@ -120,6 +122,8 @@ def test_a_stopped_file_is_asked_about_and_reopens_with_its_settings(qt_app, env
         note = resume_work.get('translation')
         assert note['kind'] == 'single' and Path(note['path']) == book and note['auto_refine'] is True
         assert note['percent'] == 30 and note['profile'] == w.pm.active.id
+        from hashlib import sha256
+        assert note['source_sha'] == sha256(book.read_bytes()).hexdigest()
     finally:
         w.close()
     # next start: the option was turned off meanwhile; opening brings the run's choice back

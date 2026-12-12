@@ -186,7 +186,7 @@ def recover_database(path: Path) -> dict:
 
 # Bumped when a one-time data upgrade is added to Database.__init__.
 DATA_VERSION = 4
-TRANSLATION_DB_NAME = 'translations_v2791.db'
+TRANSLATION_DB_NAME = 'translations_v2.db'  # data generation, independent of app version
 LEGACY_DB_NAME = 'translations.db'
 
 SCHEMA = '''

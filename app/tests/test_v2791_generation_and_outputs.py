@@ -91,3 +91,23 @@ def test_folder_bindings_preserve_exact_paths_and_revisions(tmp_path, monkeypatc
     assert resume_work.folder_binding(note, a, 'changed') == ''
     assert resume_work.folder_binding(note, tmp_path/'copy.txt', 'sha-a') == ''
     assert resume_work.protected_job_uids({'translation':note, 'refinement':{'job_uid':'job-c'}}) == {'job-a','job-b','job-c'}
+
+
+def test_preview_generation_rename_preserves_records(tmp_path):
+    from novel_translator.resume_work import FILE_NAME
+    preview = tmp_path / 'translations_v2791.db'
+    db = Database(preview)
+    raw = b'original'
+    digest = sha256(raw).hexdigest()
+    pid = db.create_project('book.txt', 'zh', 'zh-ko', digest)
+    db.store_source_snapshot(pid, raw)
+    uid = db.project_by_id(pid)['job_uid']
+    old_note = tmp_path / 'unfinished_work_v2791.json'
+    old_note.write_text('{}', encoding='utf-8')
+    assert prepare_database(tmp_path, lambda: pytest.fail('preview is not legacy'))
+    assert not preview.exists() and not old_note.exists()
+    assert (tmp_path / FILE_NAME).read_text(encoding='utf-8') == '{}'
+    migrated = Database(tmp_path / TRANSLATION_DB_NAME)
+    assert migrated.project_by_uid(uid)['id'] == pid
+    assert migrated.read_source_snapshot(pid) == raw
+    assert prepare_database(tmp_path, lambda: pytest.fail('must not ask twice'))

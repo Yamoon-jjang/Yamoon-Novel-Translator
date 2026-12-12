@@ -1946,7 +1946,7 @@ class MainWindow(QMainWindow):
         profile=self.pm.active.id
         if self.input_mode=='single':
             if getattr(self,'_paste_active',False) or not self.source_path: return None
-            return {'kind':'single','path':str(self.source_path),'profile':profile,'source_sha':self._source_sha(),'auto_refine':refine,'percent':-1}
+            return {'kind':'single','path':str(self.source_path),'profile':profile,'source_sha':hashlib.sha256(self.source_bytes).hexdigest(),'auto_refine':refine,'percent':-1}
         if self.input_mode=='folder' and self.batch_root:
             return {'kind':'folder','root':str(self.batch_root),'profile':profile,'auto_refine':refine,
                     'selection':[str(p) for p in self.batch_selection] if self.batch_selection else None,
@@ -2074,7 +2074,7 @@ class MainWindow(QMainWindow):
             self._open_txt_path(str(entry['path']))
             if self.input_mode!='single' or not self.source_path or not resume_work._same(str(self.source_path),str(entry['path'])):
                 return
-            if entry.get('source_sha') and self._source_sha()!=entry['source_sha']:
+            if entry.get('source_sha') and hashlib.sha256(self.source_bytes).hexdigest()!=entry['source_sha']:
                 QMessageBox.warning(self,'이전 원문 변경','열린 원문과 이전 작업의 원문이 다릅니다. 이전 작업을 자동으로 이어 쓰지 않습니다. 기존 기록은 보존됩니다.')
                 self.status.setText('이전 작업의 원문이 변경됨 · 새 작업으로 열림')
                 return

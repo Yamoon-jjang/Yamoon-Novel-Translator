@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import DATA_DIR, load_json, save_json
 
-FILE_NAME = 'unfinished_work_v2791.json'
+FILE_NAME = 'unfinished_work_v2.json'  # data generation, independent of app version
 SLOTS = ('translation', 'refinement')
 
 
@@ -255,7 +255,7 @@ def inspect(entry: dict, translation: dict | None = None):
                     'current_gone': bool(cur) and _norm(cur) not in now_keys}
             return 'ask', entry, info
     except Exception:
-        pass
+        return 'defer', entry, '이전 작업 검사 실패 · 기록을 보존합니다. 다음 실행에서 다시 확인합니다.'
     return 'drop', entry, ''
 
 
@@ -279,7 +279,7 @@ def review() -> tuple[list[tuple[str, dict, dict]], list[str]]:
         verdict, shown, info = inspect(entry, data.get('translation'))
         if verdict == 'ask':
             asks.append((slot, shown, info))
-        else:
+        elif verdict == 'drop':
             clear(slot)
             if info:
                 dropped.append(str(info))
