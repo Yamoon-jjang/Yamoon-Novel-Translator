@@ -534,7 +534,15 @@ def test_pdf_without_cache_folder_writes_nothing(tmp_path, qt_app):
 
 
 @pytest.mark.parametrize('method', ['manual', 'bound', 'folder'])
-def test_v2792_profile_upgrade_preserves_completed_chunks(tmp_path, qt_app, method):
+def test_v2792_profile_upgrade_preserves_completed_chunks(tmp_path, qt_app, method, monkeypatch):
+    # Earlier legacy tests assign worker.load_json directly to synthetic app settings.
+    # Exercise the actual shipped upgrade manifest and settings, not that leaked stub.
+    from novel_translator import config as real_config, translation_settings as real_settings
+    monkeypatch.setattr(wm, 'load_json', real_config.load_json)
+    monkeypatch.setattr(wm, 'CONFIG_DIR', real_config.CONFIG_DIR)
+    monkeypatch.setattr(wm, 'canonical_kind', real_settings.canonical_kind)
+    compat = wm.load_json(wm.CONFIG_DIR / 'profile_upgrade_v2791.json')
+    assert set(compat['legacy']) == {'zh-ko', 'ja-ko', 'en-ko'}
     text = _book()
     terms = {'他': '그'}
     _, res, _, _, cs = _run(tmp_path, text, terms, stop_at=4, profile=_legacy_profile('zh-ko'))
@@ -553,6 +561,12 @@ def test_v2792_profile_upgrade_preserves_completed_chunks(tmp_path, qt_app, meth
         logs = []
         fake = SimpleNamespace(on_worker_issue=logs.append, _rename_only=ui.MainWindow._rename_only)
         assert probe.is_v2791_profile_upgrade(db, info)
+        # A customized profile must not be mistaken for the exact shipped upgrade.
+        from dataclasses import replace
+        customized, _ = _probe(tmp_path, text, terms)
+        customized.profile = replace(customized.profile, lexical_guidance={
+            **customized.profile.lexical_guidance, '师父': '스승님'})
+        assert not customized.is_v2791_profile_upgrade(db, customized.identity_change(db, sha))
         altered, _ = _probe(tmp_path, text, terms, mode='quality')
         changed = altered.identity_change(db, sha)
         assert not altered.is_v2791_profile_upgrade(db, changed)

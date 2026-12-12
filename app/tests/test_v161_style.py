@@ -135,7 +135,7 @@ def test_pack_hints_skip_words_that_only_contain_the_entry():
     assert relevant_guidance(zh, '她喝了一杯绿茶。') == {}
     assert '녹차' in relevant_guidance(zh, '你这个绿茶！')['绿茶']             # the hint now names both senses
     assert '弟弟' not in relevant_guidance(zh, '他的小弟弟。') and '弟弟' in relevant_guidance(zh, '我弟弟来了。')
-    assert relevant_guidance(zh, '他拜见师父，随后领取任务。') == {'师父': '사부', '任务': '임무'}
+    assert relevant_guidance(zh, '他拜见师父，随后领取任务。') == {'师父': '사부/스승(관계)', '任务': '임무'}
     ja = pm.set_active('ja-ko')
     assert relevant_guidance(ja, '某日、騎士団が来た。') == {'騎士団': '기사단'}   # 某日 / 騎士 inside 騎士団
     assert set(relevant_guidance(ja, '騎士団の騎士が言った。')) == {'騎士団', '騎士'}
