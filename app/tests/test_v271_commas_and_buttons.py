@@ -67,7 +67,7 @@ def test_rules_are_idempotent_and_keep_lines():
 # ---------------------------------------------------------------- bottom buttons
 from test_alpha17 import _window, qt_app, sandbox  # noqa: E402,F401 (pytest fixtures)
 import novel_translator.ui.main_window as ui  # noqa: E402
-from novel_translator.storage import Database  # noqa: E402
+from novel_translator.storage import Database, TRANSLATION_DB_NAME  # noqa: E402
 import hashlib  # noqa: E402
 
 
@@ -92,9 +92,9 @@ def test_restart_always_usable_and_warns_only_with_a_record(qt_app, sandbox, mon
         assert w.start.isEnabled() and w.restart_btn.isEnabled()
         w._restart_translation()
         assert started == [True] and not asked, 'a new book starts with no warning'
-        # the same text already has translated parts (any file name), found without a run first
+        # A different path with identical text must not trigger this job's warning.
         raw = book.read_bytes()
-        db = Database(ui.DATA_DIR / 'translations.db')
+        db = Database(ui.DATA_DIR / TRANSLATION_DB_NAME)
         with db.connect() as con:
             pid = con.execute("INSERT INTO projects(source_path,source_language,profile_id,source_sha256) VALUES(?,?,?,?)",
                               ('다른 이름.txt', 'zh', w.pm.active.id, hashlib.sha256(raw).hexdigest())).lastrowid
@@ -103,7 +103,14 @@ def test_restart_always_usable_and_warns_only_with_a_record(qt_app, sandbox, mon
         _open(w, book)
         assert w.restart_btn.isEnabled()
         w._restart_translation()
-        assert len(asked) == 1 and started == [True], 'with a record: warned, and No keeps it'
+        assert started == [True, True] and not asked
+        # Now seed a record for the exact opened path and verify cancellation.
+        own = db.create_project(str(book), 'zh', w.pm.active.id, hashlib.sha256(raw).hexdigest())
+        db.upsert_chunk(own, 0, '他')
+        db.set_chunk_status(own, 0, 'COMPLETED', translation='그')
+        w._restart_translation()
+        assert len(asked) == 1 and started == [True, True]
+        assert db.progress_counts(own) == (1, 1)
     finally:
         w.close()
 
@@ -153,7 +160,7 @@ def test_inflight_recovery_only_at_session_start_and_translation_start(tmp_path)
 def test_worker_recovers_inflight_at_start():
     import inspect
     from novel_translator.ui import worker
-    assert "Database(DATA_DIR/'translations.db', recover_inflight=True)" in inspect.getsource(worker.TranslationWorker.run)
+    assert "Database(DATA_DIR/TRANSLATION_DB_NAME, recover_inflight=True)" in inspect.getsource(worker.TranslationWorker.run)
 
 
 def test_preview_edited_is_cached_until_the_text_changes(qt_app, sandbox, monkeypatch):

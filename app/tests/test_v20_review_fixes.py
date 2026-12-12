@@ -5,6 +5,7 @@ refusal false positives and the refinement source pre-fill.
 No network: fake providers inspect the actual prompts the worker builds.
 """
 from __future__ import annotations
+from novel_translator.storage import TRANSLATION_DB_NAME
 import random
 import re
 from pathlib import Path
@@ -467,7 +468,7 @@ def test_one_missing_paragraph_keeps_the_rest_and_asks_only_two_paragraphs(tmp_p
     assert out.count('합쳐진문단') == 1                 # translated once, not duplicated
     assert not re.search(r'[一-龥]', out)
     from novel_translator.storage import Database
-    with Database(tmp_path / 'data' / 'translations.db').connect() as con:
+    with Database(tmp_path / 'data' / TRANSLATION_DB_NAME).connect() as con:
         assert {r[0] for r in con.execute('SELECT status FROM chunks')} == {'COMPLETED'}
 
 

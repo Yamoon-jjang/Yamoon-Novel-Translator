@@ -267,3 +267,49 @@ def test_translation_result_is_linked_for_refinement(tmp_path, monkeypatch):
     Fake.worker = None
     MainWindow._link_result_for_refinement(Fake(), str(out))
     MainWindow._link_result_for_refinement(Fake(), '')
+
+
+def test_job_bound_reference_never_guesses_between_equal_results(tmp_path):
+    text = '같은 번역문입니다.'
+    a = write(tmp_path, 'a.ko.txt', text)
+    b = write(tmp_path, 'b.ko.txt', text)
+    assert record_translation(a, text, [], {'甲': '갑'}, root=tmp_path, job_uid='job-a')
+    assert record_translation(b, text, [], {'乙': '을'}, root=tmp_path, job_uid='job-b')
+    assert find_reference(a, text, tmp_path)['job_uid'] == 'job-a'
+    assert find_reference(b, text, tmp_path)['names'] == ['을']
+    assert find_reference(tmp_path / 'moved.txt', text, tmp_path) is None
+    assert find_reference(a, '외부에서 변경한 결과', tmp_path) is None
+    c = write(tmp_path, 'c.ko.txt', '다른 번역문')
+    assert record_translation(c, '다른 번역문', [], {}, root=tmp_path, job_uid='job-c')
+    assert find_reference(c, '다른 번역문', tmp_path)['job_uid'] == 'job-c'
+
+
+def test_checkpoint_namespace_tracks_translation_owner_and_revision(tmp_path):
+    from novel_translator.refinement_runtime import _owned_checkpoint, _carry_candidates
+    from hashlib import sha256
+    text = '같은 결과입니다.'
+    a = write(tmp_path, 'a.ko.txt', text)
+    b = write(tmp_path, 'b.ko.txt', text)
+    cp = tmp_path / 'checkpoints'
+    digest = sha256(text.encode('utf-8')).hexdigest()
+    record_translation(a, text, [], {}, root=tmp_path, job_uid='job-a')
+    record_translation(b, text, [], {}, root=tmp_path, job_uid='job-b')
+    pa = _owned_checkpoint(a, text, digest, cp, tmp_path)
+    pb = _owned_checkpoint(b, text, digest, cp, tmp_path)
+    assert pa != pb
+    cp.mkdir()
+    import json
+    pa.write_text(json.dumps({'schema': 1, 'source': str(a), 'para': ['x'], 'job_uid': 'job-a'}), encoding='utf-8')
+    assert not list(_carry_candidates(a, cp, pb, owner='job-b'))
+    assert list(_carry_candidates(a, cp, pb, owner='job-a'))[0][0] == pa
+    assert _owned_checkpoint(a, text, digest, cp, tmp_path) == pa
+
+
+def test_owner_without_reference_table_still_uses_sample_analysis(tmp_path):
+    text = '은지는 민수에게 어색한 말을 건넸다.'
+    source = write(tmp_path, 'book.ko.txt', text)
+    assert record_translation(source, text, [], {}, root=tmp_path, job_uid='owned')
+    ref = find_reference(source, text, tmp_path)
+    assert ref['job_uid'] == 'owned'
+    assert reference_guidance(ref) == ''
+    assert peek_guidance(source, checkpoint_dir=tmp_path/'cp', links_root=tmp_path) == ('none','','')

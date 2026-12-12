@@ -3,6 +3,7 @@ import json, os, sqlite3, sys, traceback
 from datetime import datetime
 from pathlib import Path
 from .config import APP_DIR, CONFIG_DIR, PROFILE_DIR, DATA_DIR, LOG_DIR, RESOURCE_ROOT
+from .storage import TRANSLATION_DB_NAME
 
 REQUIRED_PROFILES = {'ja-ko', 'zh-ko', 'en-ko'}
 
@@ -239,7 +240,7 @@ def engine_self_test() -> tuple[bool, str]:
             rendered=result.read_text(encoding='utf-8-sig')
             if '테스트번역문장' not in rendered or '번역 미완료' in rendered or '이미 번역된 한국어 문단입니다.' not in rendered:
                 return False,'ENGINE_SELF_TEST=FAIL\nrendered output invalid'
-            if not (data/'translations.db').is_file():
+            if not (data/TRANSLATION_DB_NAME).is_file():
                 return False,'ENGINE_SELF_TEST=FAIL\nSQLite output missing'
         app.processEvents()
         return True,'ENGINE_SELF_TEST=PASS'

@@ -11,6 +11,7 @@ from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from ..config import DATA_DIR, LOG_DIR
+from ..storage import TRANSLATION_DB_NAME
 from .. import db_cleanup
 
 
@@ -38,7 +39,7 @@ class DbCleanupDialog(QDialog):
     def __init__(self, notes: dict, open_path=None, parent=None, db_path: Path | None = None):
         super().__init__(parent)
         self.setWindowTitle('번역 기록 정리')
-        self.db_path = Path(db_path or (DATA_DIR / 'translations.db'))
+        self.db_path = Path(db_path or (DATA_DIR / TRANSLATION_DB_NAME))
         self.plan = db_cleanup.make_plan(self.db_path, notes, open_path)
         self._thread = None
         self._busy = False

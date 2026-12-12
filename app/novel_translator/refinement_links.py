@@ -50,7 +50,7 @@ def _load(root: Path | None) -> list[dict]:
 
 
 def record_translation(result_path, text: str, speech_rows, terms: dict | None,
-                       source_name: str = '', root: Path | None = None, source_sha: str = '') -> bool:
+                       source_name: str = '', root: Path | None = None, source_sha: str = '', *, job_uid: str = '') -> bool:
     """Remember what this result was translated with. Never raises: refinement simply
     falls back to its own sample analysis when nothing was recorded."""
     try:
@@ -61,14 +61,18 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
             v = str(value or '').strip()
             if v and v not in names and len(v) <= 40:
                 names.append(v)
-        if not rows and not names:
+        if not rows and not names and not job_uid:
             return False
         entry = {'path': _path_key(result_path), 'sha256': text_digest(text),
                  'source': str(source_name or '')[:200], 'speech': rows,
                  'names': names[:MAX_TERMS], 'saved': int(time.time())}
         if source_sha:
             entry['source_sha'] = str(source_sha)   # v2.7.7.0: finds the book's translation time
-        links = [r for r in _load(root) if r.get('path') != entry['path'] and r.get('sha256') != entry['sha256']]
+        if job_uid:
+            entry['job_uid'] = str(job_uid)
+        # A result path identifies its current publication; equal text alone does not
+        # identify a translation job. Keep distinct paths even for identical text.
+        links = [r for r in _load(root) if r.get('path') != entry['path']]
         links.insert(0, entry)
         save_json(_store(root), {'schema': 1, 'links': links[:MAX_LINKS]})
         return True
@@ -77,17 +81,23 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
 
 
 def find_reference(path, text: str, root: Path | None = None) -> dict | None:
-    """The record for this Korean TXT: same text first, then same result path."""
+    """Prefer an exact path and revision; never guess between distinct job owners."""
     links = _load(root)
     digest = text_digest(text)
-    for row in links:
-        if row.get('sha256') == digest:
-            return row
     key = _path_key(path)
-    for row in links:
-        if row.get('path') == key:
-            return row
-    return None
+    exact = next((r for r in links if r.get('path') == key), None)
+    if exact is not None and exact.get('sha256') == digest:
+        return exact
+    if exact is not None and exact.get('job_uid'):
+        # A changed result is not the recorded revision, even if another job matches.
+        return None
+    matches = [r for r in links if r.get('sha256') == digest]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        return None
+    # Legacy unbound references retain their historical path-edit behavior.
+    return exact
 
 
 def reference_guidance(ref: dict | None) -> str:
@@ -97,6 +107,8 @@ def reference_guidance(ref: dict | None) -> str:
     from .speech_levels import clean_rows
     rows = clean_rows(ref.get('speech'))
     names = [str(n) for n in (ref.get('names') or []) if str(n).strip()]
+    if not rows and not names:
+        return ''
     parts = ['[번역할 때 확정된 기준표 · 이 작품 번역에 실제로 쓰인 값]']
     if rows:
         parts.append('인물 말투(화자 → 상대: 말투):')

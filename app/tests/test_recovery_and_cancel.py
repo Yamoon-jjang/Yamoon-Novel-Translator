@@ -7,6 +7,7 @@ from novel_translator.validation import normalize_translation_output, validate_t
 from novel_translator.providers.base import TranslationResponse, ProviderError, ErrorKind, TranslationCancelled
 from novel_translator.orchestrator import TranslationOrchestrator, KeyState
 from novel_translator.profiles import ProfileManager
+from novel_translator.storage import TRANSLATION_DB_NAME
 
 @pytest.mark.parametrize('raw',['<P1> 한국어 번역입니다.','＜P０００００１＞\n한국어 번역입니다.','**<P000001>**\n한국어 번역입니다.','한국어 번역입니다.'])
 def test_single_paragraph_typography_recovery(raw):
@@ -85,8 +86,9 @@ def test_worker_cancel_persists_pending_and_ignores_late_result(tmp_path):
             release.set();assert done.wait(1)
             assert output.read_bytes()==before
             import sqlite3
-            db=sqlite3.connect(tmp_path/'data'/'translations.db')
-            assert db.execute('select status from chunks').fetchone()[0]=='PENDING'
+            from contextlib import closing
+            with closing(sqlite3.connect(tmp_path/'data'/TRANSLATION_DB_NAME)) as db:
+                assert db.execute('select status from chunks').fetchone()[0]=='PENDING'
         finally:release.set()
 
 

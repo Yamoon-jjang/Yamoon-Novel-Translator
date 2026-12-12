@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from novel_translator.providers.base import TranslationRequest, TranslationResponse, ProviderError, ErrorKind
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 import novel_translator.ui.worker as worker_mod
 from test_refusal_recovery import ScriptedProvider, make_worker, rows, _source, TAG_BLOCK
 
@@ -433,7 +433,7 @@ def test_api_dialog_engine_list_and_tabs_are_linked():
         d.close()
 
 
-def test_translation_memory_reuses_chunks_of_an_earlier_job(tmp_path):
+def test_translation_memory_does_not_import_chunks_of_another_job(tmp_path):
     base='\n\n'.join(f'　第{i}段落です。'+'あ'*40 for i in range(6))
     first=ScriptedProvider()
     w,chunks,_=_engine_worker(tmp_path,base,first,limits=(40,1,80)); w.run()
@@ -445,8 +445,9 @@ def test_translation_memory_reuses_chunks_of_an_earlier_job(tmp_path):
     w2,chunks2,events=_engine_worker(tmp_path/'second',extended,second,limits=(40,1,80))
     worker_mod.DATA_DIR=tmp_path/'data'      # same translation database as the first job
     w2.run()
-    assert len(second.requests)==len(chunks2)-len(chunks), 'already translated chunks were paid for again'
-    assert any('번역 기억' in e for e in events)
+    assert len(second.requests)==len(chunks2), 'another source must be translated independently'
+    assert w.project_id != w2.project_id
+    assert not any('번역 기억' in e for e in events)
     assert (tmp_path/'second'/'out'/'novel.ko.txt').exists()
 
 
@@ -472,7 +473,7 @@ def test_status_names_the_engine_actually_used(tmp_path):
     w.run()
     asking=[s for s in states if '요청 중' in s]
     assert asking and all(s.startswith('로컬 LLM · local-model') for s in asking), asking
-    db=Database(tmp_path/'data'/'translations.db')
+    db=Database(tmp_path/'data'/TRANSLATION_DB_NAME)
     with db.connect() as con:
         provs={r[0] for r in con.execute('SELECT provider FROM chunks')}
     assert provs=={'local'} and not gem.requests and not oai.requests

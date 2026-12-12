@@ -24,6 +24,7 @@ pyside=types.ModuleType('PySide6'); pyside.QtCore=qtcore
 sys.modules.setdefault('PySide6',pyside); sys.modules.setdefault('PySide6.QtCore',qtcore)
 
 from novel_translator.profiles import ProfileManager
+from novel_translator.storage import TRANSLATION_DB_NAME
 from novel_translator.chunking import split_paragraphs, make_chunks
 from novel_translator.providers.base import TranslationResponse, ProviderError, ErrorKind
 import novel_translator.ui.worker as worker_mod
@@ -165,7 +166,9 @@ def main():
         w.run()
         assert (tmp/'out'/'fallback.ko.txt').exists(), 'OpenAI fallback did not complete output'
         import sqlite3
-        con=sqlite3.connect(tmp/'data'/'translations.db'); row=con.execute('select provider,fallback_used from chunks order by chunk_index limit 1').fetchone(); con.close()
+        from contextlib import closing
+        with closing(sqlite3.connect(tmp/'data'/TRANSLATION_DB_NAME)) as con:
+            row=con.execute('select provider,fallback_used from chunks order by chunk_index limit 1').fetchone()
         assert row==('openai',1), f'fallback DB marker wrong: {row}'
         assert quota_provider.calls==1, f'Gemini provider-level failure was repeated after healthy fallback: {quota_provider.calls}'
 

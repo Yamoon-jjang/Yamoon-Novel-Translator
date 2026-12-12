@@ -116,6 +116,26 @@ def main():
                 '두 창이 같은 번역 기록과 설정을 함께 쓰면 서로 덮어쓰게 되므로\n'
                 '한 번에 하나만 실행됩니다. 실행 중인 창을 사용해 주세요.')
         return 0
+    from .db_generation import prepare_database
+    def approve_new_records():
+        box = QMessageBox(QMessageBox.Warning, '번역 기록 구조 변경 안내',
+            'v2.7.9.1부터 번역 기록 DB 구조가 변경됩니다.\n\n'
+            '기존 완역·부분 번역 기록은 새 버전에서 이어 쓸 수 없습니다.\n'
+            '기존 DB는 그대로 보존하고 별도의 새 DB를 생성합니다.\n'
+            '저장된 결과 TXT, API 설정, 공용 용어집, 공통 앱 설정은 유지됩니다.\n'
+            '작품별 이전 작업 자동 복원·저장 설정은 새 작업 기준으로 다시 만들어집니다.\n\n'
+            '기존 번역을 계속하려면 종료하고 이전 버전을 사용하세요.')
+        start = box.addButton('새 번역 기록으로 시작', QMessageBox.AcceptRole)
+        cancel = box.addButton('프로그램 종료', QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is start
+    try:
+        if not prepare_database(DATA_DIR, approve_new_records):
+            return 0
+    except Exception as exc:
+        QMessageBox.critical(None, '새 번역 기록 준비 실패', '기존 DB는 변경하지 않았습니다.\n'+str(exc))
+        return 2
     from .ui.main_window import MainWindow
     w=MainWindow(); w.restore_window_state(); w.show()
     single_instance.remember_window(DATA_DIR, int(w.winId()))

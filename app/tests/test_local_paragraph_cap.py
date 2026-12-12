@@ -4,6 +4,7 @@ groups, and the per-file step back to 12 when a model keeps misplacing paragraph
 No network: fake providers inspect the actual prompts the worker builds.
 """
 from __future__ import annotations
+from novel_translator.storage import TRANSLATION_DB_NAME
 import json
 import re
 from pathlib import Path
@@ -223,7 +224,7 @@ def test_a_shifted_group_is_retranslated_in_halves_and_lands_in_place(tmp_path):
     log = (tmp_path / 'data' / 'logs' / worker_mod.TranslationWorker.DIAGNOSTIC_FILE).read_text(encoding='utf-8')
     assert '문단 밀림 의심' in log
     from novel_translator.storage import Database
-    with Database(tmp_path / 'data' / 'translations.db').connect() as con:
+    with Database(tmp_path / 'data' / TRANSLATION_DB_NAME).connect() as con:
         assert {r[0] for r in con.execute('SELECT status FROM chunks')} == {'COMPLETED'}
 
 

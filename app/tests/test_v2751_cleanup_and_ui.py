@@ -86,7 +86,7 @@ def test_the_plan_keeps_the_work_to_go_on_with_and_drops_the_rest(tmp_path):
     f1, f2 = folder / 'a.txt', folder / 'b.txt'
     _job(db, cont, 10, 4)
     _job(db, done, 5, 5)
-    old = _job(db, left, 8, 2); _job(db, left, 8, 3)          # two jobs of one book: one book
+    old = _job(db, left, 8, 2); _job(db, left, 8, 3)          # two distinct generations of the same path
     _job(db, f1, 3, 3); _job(db, f2, 3, 1)                      # folder run: finished and not
     _job(db, opened_done, 2, 2); _job(db, opened_left, 2, 1)
     notes = {'translation': {'kind': 'single', 'path': str(cont)}}
@@ -96,7 +96,8 @@ def test_the_plan_keeps_the_work_to_go_on_with_and_drops_the_rest(tmp_path):
     assert keep == {'삼국지연의.txt', 'open_left.txt'}
     # an open book that is finished goes like any finished book
     assert drop == {'done.txt', 'left.txt', 'a.txt', 'b.txt', 'open_done.txt'}
-    assert plan.drop_finished == 3 and plan.drop_stopped == 2       # done · a · open_done / left · b
+    assert plan.drop_finished == 3 and plan.drop_stopped == 3       # done · a · open_done / left x2 · b
+    assert len(plan.drop_ids) == 6
     assert old in plan.drop_ids
     kept_book = [b for b in plan.keep if b.name == '삼국지연의.txt'][0]
     assert kept_book.percent == 40 and not kept_book.finished

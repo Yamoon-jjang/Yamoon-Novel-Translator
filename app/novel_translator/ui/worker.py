@@ -2,7 +2,7 @@ from __future__ import annotations
 import hashlib, json, re, time
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal
-from ..storage import Database
+from ..storage import Database, TRANSLATION_DB_NAME
 from ..config import DATA_DIR, CONFIG_DIR, load_json
 from ..providers.gemini import GeminiProvider
 from ..providers.openai import OpenAIProvider
@@ -40,6 +40,7 @@ class TranslationWorker(QThread):
     issue = Signal(str)                  # live user-facing error/recovery event
     api_state = Signal(str)              # compact provider/request state
     chunk_translated = Signal(int, int, str)   # chunk position, total, readable Korean (live view)
+    job_bound = Signal(str, str, str)  # durable UID, exact source digest, source path
 
     def __init__(self, source_path: Path, source_bytes: bytes, profile, chunks, model: str,
                  api_keys, terms: dict[str, str], mode_id: str = 'balanced', output_dir: Path | None = None,
@@ -1760,7 +1761,7 @@ class TranslationWorker(QThread):
         rows=db.all_chunks(project_id)
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info())
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id)
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started
         unstarted=sum(1 for r in failed if not_started(r))
@@ -1795,7 +1796,7 @@ class TranslationWorker(QThread):
         try:
             if db.find_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint):
                 return
-            row = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id)
+            row = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
             if not row:
                 return
             from ..name_rename import renames_between
@@ -1842,18 +1843,11 @@ class TranslationWorker(QThread):
         fingerprint = self._fingerprint()
         current = db.find_project(str(self.source_path), lang, prof, sha, fingerprint)
         if current is not None:
-            done_now, _ = db.progress_counts(int(current['id']))
-            best = db.best_project_for_source(sha, lang, prof, exclude_project=int(current['id']))
-            # A run with the new settings already started over (an earlier build did this
-            # without asking) while an older job holds clearly more: offer that one.
-            if best is None or int(best['done'] or 0) <= done_now:
-                return None
-            row = best
-        else:
-            row = db.best_project_for_source(sha, lang, prof)
-            if row is None:
-                return None
-            done_now = 0
+            return None
+        row = db.best_project_for_source(sha, lang, prof, source_path=self.source_path)
+        if row is None:
+            return None
+        done_now = 0
         old_terms = db.project_terms(int(row['id']))
         from ..name_rename import renames_between
         if current is None:
@@ -1864,7 +1858,7 @@ class TranslationWorker(QThread):
                     self.terms = old_terms; old_fp = self._fingerprint()
                 finally:
                     self.terms = held
-                if old_fp == row['job_fingerprint'] and row['id'] == (db.latest_project_for_source(sha, lang, prof) or {'id': None})['id']:
+                if old_fp == row['job_fingerprint'] and row['id'] == (db.latest_project_for_source(sha, lang, prof, source_path=self.source_path) or {'id': None})['id']:
                     return None   # only the Korean side of terms changed: renamed in place, as before
         new_parts = self.identity_parts()
         try:
@@ -1903,13 +1897,12 @@ class TranslationWorker(QThread):
         chunks not translated yet). Name renderings that only changed on the Korean side are
         renamed in the saved translation, as a pure rename always was."""
         old_id = int(info['project_id'])
+        latest = db.latest_project_for_source(hashlib.sha256(self.source_bytes).hexdigest(),
+                                              self.profile.source_language, self.profile.id, source_path=self.source_path)
+        if latest is None or int(latest['id']) != old_id:
+            raise ValueError('selected job no longer belongs to this source revision')
         if info.get('renames'):
             db.rename_in_translations(old_id, dict(info['renames']))
-        cur = info.get('current_project_id')
-        if cur is not None and int(cur) != old_id:
-            # The run that started over steps aside; its chunks stay reusable as translation memory.
-            with db.connect() as con:
-                con.execute("UPDATE projects SET job_fingerprint=job_fingerprint||? WHERE id=?", (f':superseded:{old_id}', int(cur)))
         db.rekey_project(old_id, self._fingerprint(), self._settings_key())
 
     def _rename_common_terms(self, old_terms: dict) -> None:
@@ -1968,13 +1961,42 @@ class TranslationWorker(QThread):
     def run(self):
         try:
             self.api_state.emit('번역 준비 중 · 저장된 번역 확인')
-            db = Database(DATA_DIR/'translations.db', recover_inflight=True)   # nothing is in flight at a start
+            db = Database(DATA_DIR/TRANSLATION_DB_NAME, recover_inflight=True)   # nothing is in flight at a start
             sha = hashlib.sha256(self.source_bytes).hexdigest()
             fingerprint = self._fingerprint()
             settings_key = self._settings_key()
+            expected_uid = str(getattr(self,'expected_job_uid','') or '')
+            if not self.restart_existing and expected_uid:
+                row = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
+                if row is None or row['job_uid'] != expected_uid:
+                    raise ValueError('이어 번역 작업 ID가 현재 원문과 일치하지 않습니다.')
             if not self.restart_existing:
                 self._carry_renamed_terms(db, sha, fingerprint, settings_key)
-            pid = db.get_or_create_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint, settings_key)
+            # Rechunking with identical translation settings is a continuation of the
+            # latest job on this exact path and source revision, not another generation.
+            # Never search an older generation or another path for reusable paragraphs.
+            if not self.restart_existing and not expected_uid:
+                candidate = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
+                if candidate is not None and candidate['settings_key'] == settings_key:
+                    try:
+                        previous = json.loads(candidate['identity_json'] or '{}')
+                        current = self.identity_parts()
+                        changed = {k for k in set(previous) | set(current) if previous.get(k) != current.get(k)}
+                    except (ValueError, TypeError, AttributeError):
+                        changed = {'unknown'}
+                    if changed and changed <= {'chunks', 'chunk'}:
+                        row = candidate
+                        expected_uid = str(candidate['job_uid'])
+            if not self.restart_existing and expected_uid:
+                pid = int(row['id'])
+                db.rekey_project(pid, fingerprint, settings_key)
+                db.touch_project(pid, settings_key)
+            else:
+                pid = db.get_or_create_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint, settings_key, fresh=self.restart_existing)
+            self.project_id = pid
+            db.store_source_snapshot(pid, self.source_bytes)
+            self.job_uid = str(db.project_by_id(pid)['job_uid'])
+            self.job_bound.emit(self.job_uid, sha, str(self.source_path))
             db.replace_terms(pid, self.terms)
             try:
                 db.set_identity(pid, json.dumps(self.identity_parts(), sort_keys=True))
@@ -1983,9 +2005,7 @@ class TranslationWorker(QThread):
             # Paragraph memory: when chunk boundaries change (e.g. lines that used to be
             # kept as source are now translated), earlier translations are reused paragraph
             # by paragraph so only the new/untranslated lines are requested.
-            para_rows = [] if self.restart_existing else db.translated_rows_for_source(sha, self.profile.id, settings_key)
-            if not para_rows and not self.restart_existing:
-                para_rows = db.translated_rows_for_source(sha, self.profile.id, '')   # jobs from builds before settings were recorded
+            para_rows = [] if self.restart_existing else db.translated_rows_for_project(pid)
             para_memory = self._paragraph_memory(para_rows)
             # One transaction for all chunks (a long book has thousands).
             db.upsert_chunks(pid, self.chunks)
@@ -2052,30 +2072,8 @@ class TranslationWorker(QThread):
                 where = ', '.join(str(i + 1) for i in sorted(shifted)[:12]) + (' …' if len(shifted) > 12 else '')
                 self.issue.emit(f'이어 번역 · 문단이 밀려 저장된 청크 {len(shifted)}개(청크 {where})를 처음부터 다시 번역합니다'
                                 f' — 번역이 이웃 문단 자리에 들어가 있거나 문단이 빠지고 겹침')
-            # Translation memory: an identical chunk already translated with the same
-            # settings in another job (e.g. the opened file before text was appended
-            # or pasted) is reused instead of being paid for again. "처음부터 다시"
-            # (restart_existing) deliberately skips this.
-            if not self.restart_existing:
-                reused=0
-                # Rejected current-project results must not be resurrected by another
-                # project's whole-chunk cache. Partial results have priority over cache.
-                repair_indices=set(leftover_retry)|set(shifted)|set(leaked)|{int(r['chunk_index']) for r in db.partial_translations(pid)}
-                todo=[c for c in self.chunks if c.index not in done_map and c.index not in repair_indices]
-                found=db.cached_translations(self.profile.id, settings_key, todo, pid) if todo else {}
-                updates=[]
-                for c in todo:
-                    cached=found.get(c.index)
-                    if cached and not has_meta_leak(c.source_text, cached) and not self._quality_pids(c,cached) and not self._bracket_pids(c, cached) \
-                            and not length_shift_suspect(c.source_text, cached, self.profile.source_language) \
-                            and not structure_shift_suspect(c.source_text, cached, self.profile.source_language, self.terms):
-                        updates.append((c.index, 'COMPLETED', dict(translation=cached, provider='memory', model='',
-                                        error_type=None, error_message=None, retry_count=0, fallback_used=0, prompt_version=PROMPT_VERSION)))
-                        done_map[c.index]=cached; reused+=1
-                if updates:
-                    db.set_chunk_statuses(pid, updates)
-                if reused:
-                    self.issue.emit(f'번역 기억 · 이전에 같은 설정으로 번역한 청크 {reused}개를 재사용합니다 (새로 요청하지 않음)')
+            # Do not implicitly import whole chunks from other jobs. The selected job's
+            # saved rows and its own paragraph memory are the only resume sources.
             records = [r for r in normalize_key_records(self.api_keys,'GEM') if r.enabled]
             keys = [KeyState(r.id, r.secret, r.project_group, True, tier=r.tier) for r in records]
             self._gemini_live_keys=keys
@@ -2168,7 +2166,7 @@ class TranslationWorker(QThread):
                     for _o in self._perf_engines.values():
                         _o.sentence_style=pending_style
                     try:   # the translation memory label follows the style now in use
-                        db.get_or_create_project(str(self.source_path), self.profile.source_language, self.profile.id, sha, fingerprint, self._settings_key())
+                        db.touch_project(pid, self._settings_key())
                     except Exception:
                         pass
                     self.style_changes.append((i+1, pending_style))

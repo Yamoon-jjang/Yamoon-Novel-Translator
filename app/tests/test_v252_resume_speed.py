@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from novel_translator.providers.base import TranslationResponse, TranslationRequest
 from novel_translator.chunking import split_paragraphs, mark_translatable, make_chunks
 from novel_translator.profiles import ProfileManager
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 from novel_translator import orchestrator as orch_mod
 from novel_translator import prompting
 from novel_translator.ui import worker as wm
@@ -83,7 +83,7 @@ def _run(tmp, text, terms, stop_at=None, mode='balanced', book_memory='', target
 
 
 def _db(tmp):
-    return Database(tmp / 'data' / 'translations.db')
+    return Database(tmp / 'data' / TRANSLATION_DB_NAME)
 
 
 def _probe(tmp, text, terms, mode='balanced', book_memory=''):
@@ -169,18 +169,27 @@ def test_rename_mixed_with_an_addition_is_carried_into_the_saved_part(tmp_path, 
     assert info['renames'] == {'임약설': '린뤄쉐'} and info['added'] == ['窗']
 
 
-def test_a_run_that_already_started_over_hands_back_to_the_bigger_job(tmp_path, qt_app):
-    """v2.5 started over silently: the new job has 1 chunk, the old one more. Offer the old one."""
+def test_a_run_that_already_started_over_keeps_its_own_generation(tmp_path, qt_app):
+    """A larger earlier job must never replace the current generation implicitly."""
     text = _book()
-    _, _, _, _, cs = _run(tmp_path, text, {'他': '그'}, stop_at=6)          # 5 chunks saved
-    _run(tmp_path, text, {'他': '그', '窗': '창'}, stop_at=2)              # started over: 1 chunk
+    _, _, _, _, cs = _run(tmp_path, text, {'他': '그'}, stop_at=6)
+    _run(tmp_path, text, {'他': '그', '窗': '창'}, stop_at=2)
     probe, sha = _probe(tmp_path, text, {'他': '그', '窗': '창'})
-    info = probe.identity_change(_db(tmp_path), sha)
-    assert info and info['done'] == 5 and info['done_now'] == 1 and info['current_project_id']
-    probe.adopt_previous(_db(tmp_path), info)
-    _, res, _, _, _ = _run(tmp_path, text, {'他': '그', '窗': '창'})
-    # the old job's 5 chunks are kept; the other run's chunk is reused as translation memory
-    assert res[0] == 'completed' and Provider.calls <= len(cs) - 5
+    db = _db(tmp_path)
+    assert probe.identity_change(db, sha) is None
+    current = db.find_project(str(tmp_path / 'book.txt'), 'zh', 'zh-ko', sha, probe._fingerprint())
+    assert current is not None
+    current_id = int(current['id'])
+    before = {j['id']:j['done'] for j in db.job_overview()}
+    assert before[current_id] == 1
+    assert max(before.values()) == 5
+    w, res, _, _, _ = _run(tmp_path, text, {'他': '그', '窗': '창'})
+    assert res[0] == 'completed'
+    assert db.find_project(str(tmp_path / 'book.txt'), 'zh', 'zh-ko', sha, w._fingerprint())['id'] == current_id
+    after = {j['id']:j['done'] for j in db.job_overview()}
+    assert after[current_id] == len(cs)
+    assert all(after[i] == n for i,n in before.items() if i != current_id)
+    assert Provider.calls == len(cs) - 1
 
 
 def test_continue_across_a_new_chunk_layout_keeps_paragraphs_and_drops_old_rows(tmp_path, qt_app):

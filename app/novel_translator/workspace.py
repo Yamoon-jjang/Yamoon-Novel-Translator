@@ -42,12 +42,13 @@ class WorkspaceStore:
 
     @staticmethod
     def key(input_kind: str, path: Path|None, profile_id: str, content_sha256: str = '') -> str:
-        # A single book follows its content, not its current filesystem location.
-        # Folder jobs remain path-scoped because a folder is an ordered batch definition.
+        # A copied book is an independent workspace, even with identical bytes.
+        # Keep folder keys unchanged; old ambiguous single-file settings are not imported.
+        location = os.path.normcase(str(path.resolve())) if path else ''
         if input_kind == 'single' and content_sha256:
-            identity = f'sha256:{content_sha256}'
+            identity = f'v2791:{location}|sha256:{content_sha256}'
         else:
-            identity = str(path.resolve()) if path else ''
+            identity = location
         raw=f'{input_kind}|{identity}|{profile_id}'
         return hashlib.sha256(raw.encode('utf-8')).hexdigest()
 

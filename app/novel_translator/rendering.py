@@ -161,7 +161,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = ''):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -244,48 +244,79 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             block=summary_block(summary,info(size))
         if block:
             text=block+'\n\n'+text
-    owners=_load_owners(owners_root); me=_path_key(source_path); owners_changed=False
-
-    def other_book(path: Path) -> bool:
-        """`path` holds the result of a different book (never true for this book's own)."""
-        writer=owners.get(_path_key(path))
-        return writer is not None and writer!=me
-
-    # Another book's result of the same name is kept as a dated .bak, never silently
-    # replaced (v2.6.1). This book's own result (resumed, moved or renamed) is replaced as before.
-    try:
-        if out.exists() and out.resolve()!=source_path.resolve() and owners.get(_path_key(out))!=me:
-            if not _same_book(out,text):
-                _keep_aside(out)
-    except OSError:
-        pass
-    # Atomic replacement leaves an existing file untouched if the write fails.
-    # Avoid creating a dated backup beside the source on every snapshot.
-    atomic_write_text(out,text)
-    if owners.get(_path_key(out))!=me:
-        owners.pop(_path_key(out),None); owners[_path_key(out)]=me; owners_changed=True
-    # The unfinished list is no longer written as a .ko.failed.txt beside the result (resume
-    # reads the database; the list is shown in the app). One left by an earlier build goes.
-    # Only after a complete result is durable is the stale partial retired as well.
-    # Never remove the selected source (which may itself be a prior partial), nor another
-    # book's partial of the same name.
-    for obsolete in ((failed_path,) if failed else (partial_path, failed_path)):
-        if obsolete == out or not obsolete.exists() or other_book(obsolete):
-            continue
+    if job_db is not None and job_id is not None:
+        # Each job owns its result family. Existing unknown/external-edited files are
+        # never renamed, overwritten or deleted as a side effect of another job.
+        row=job_db.project_by_id(job_id)
+        if row is None or not row['job_uid']:
+            raise ValueError('output job identity missing')
+        token=row['job_uid'][:12]
+        stem=safe_output_filename(source_path,'',disambiguate=use_fallback,
+                                  max_chars=125 if os.name=='nt' else 190)
+        selected=None
+        for attempt in range(100):
+            extra='' if attempt==0 else '_'+token+(f'_{attempt}' if attempt>1 else '')
+            candidate_stem=stem+extra
+            group=[output_dir/(candidate_stem+tail) for tail in ('.ko.txt','.ko.partial.txt','.ko.failed.txt')]
+            if any(p.resolve()==source_path.resolve() for p in group):
+                continue
+            if all(job_db.output_can_replace(job_id,p) for p in group):
+                selected=group
+                break
+        if selected is None:
+            raise FileExistsError('no safe output filename for this job')
+        full_path,partial_path,failed_path=selected
+        out=partial_path if failed else full_path
+        digest=hashlib.sha256(('\ufeff'+_normalized(text).replace('\n','\r\n')).encode('utf-8')).hexdigest()
+        job_db.reserve_output(job_id,out,digest)
+        atomic_write_text(out,text)
+        job_db.commit_output(job_id,out,digest)
+        # Only retire this job's exact, still-owned previous partial after a durable full result.
+        if not failed and partial_path!=out and job_db.output_can_replace(job_id,partial_path,require_owned=True):
+            partial_path.unlink(missing_ok=True)
+    else:
+        owners=_load_owners(owners_root); me=_path_key(source_path); owners_changed=False
+    
+        def other_book(path: Path) -> bool:
+            """`path` holds the result of a different book (never true for this book's own)."""
+            writer=owners.get(_path_key(path))
+            return writer is not None and writer!=me
+    
+        # Another book's result of the same name is kept as a dated .bak, never silently
+        # replaced (v2.6.1). This book's own result (resumed, moved or renamed) is replaced as before.
         try:
-            if obsolete.resolve() != source_path.resolve():
-                obsolete.unlink()
-                if owners.pop(_path_key(obsolete),None) is not None: owners_changed=True
+            if out.exists() and out.resolve()!=source_path.resolve() and owners.get(_path_key(out))!=me:
+                if not _same_book(out,text):
+                    _keep_aside(out)
         except OSError:
             pass
-    # Preserve the old completed result only when a new partial result supersedes it.
-    # Regular snapshots do not generate dated backups. Another book's result stays put.
-    if (failed and full_path.exists() and full_path.resolve() != source_path.resolve()
-            and not other_book(full_path)):
-        _keep_aside(full_path)
-        if owners.pop(_path_key(full_path),None) is not None: owners_changed=True
-    if owners_changed:
-        _save_owners(owners,owners_root)
+        # Atomic replacement leaves an existing file untouched if the write fails.
+        # Avoid creating a dated backup beside the source on every snapshot.
+        atomic_write_text(out,text)
+        if owners.get(_path_key(out))!=me:
+            owners.pop(_path_key(out),None); owners[_path_key(out)]=me; owners_changed=True
+        # The unfinished list is no longer written as a .ko.failed.txt beside the result (resume
+        # reads the database; the list is shown in the app). One left by an earlier build goes.
+        # Only after a complete result is durable is the stale partial retired as well.
+        # Never remove the selected source (which may itself be a prior partial), nor another
+        # book's partial of the same name.
+        for obsolete in ((failed_path,) if failed else (partial_path, failed_path)):
+            if obsolete == out or not obsolete.exists() or other_book(obsolete):
+                continue
+            try:
+                if obsolete.resolve() != source_path.resolve():
+                    obsolete.unlink()
+                    if owners.pop(_path_key(obsolete),None) is not None: owners_changed=True
+            except OSError:
+                pass
+        # Preserve the old completed result only when a new partial result supersedes it.
+        # Regular snapshots do not generate dated backups. Another book's result stays put.
+        if (failed and full_path.exists() and full_path.resolve() != source_path.resolve()
+                and not other_book(full_path)):
+            _keep_aside(full_path)
+            if owners.pop(_path_key(full_path),None) is not None: owners_changed=True
+        if owners_changed:
+            _save_owners(owners,owners_root)
     report=None
     if failed:
         # Text for the app's 미완료 목록 tab (no file is written).

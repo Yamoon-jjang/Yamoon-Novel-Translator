@@ -2,6 +2,8 @@
 retries, paste output folder, extraction engine order, Ollama context guard, second
 check of scope-excluded paragraphs, automatic glossary extraction before translation."""
 from __future__ import annotations
+
+from novel_translator.storage import TRANSLATION_DB_NAME
 import json, shutil, time
 from pathlib import Path
 from unittest.mock import patch
@@ -342,7 +344,7 @@ def test_auto_extraction_is_skipped_when_resuming_a_translated_file(qt_app,sandb
     book=tmp_path/'book.txt'; raw='林雨说。林雨笑了。林雨走了。林雨来了。林雨看着。林雨想着。林雨听着。'.encode('utf-8'); book.write_bytes(raw)
     import hashlib
     from novel_translator.storage import Database
-    db=Database(root/'data'/'translations.db'); pid=db.get_or_create_project(str(book),'zh','zh-ko',hashlib.sha256(raw).hexdigest(),'fp')
+    db=Database(root/'data'/TRANSLATION_DB_NAME); pid=db.get_or_create_project(str(book),'zh','zh-ko',hashlib.sha256(raw).hexdigest(),'fp')
     db.upsert_chunk(pid,0,'x')
     db.set_chunk_status(pid,0,'PARTIAL',translation='<P000001>\n번역')
     monkeypatch.setattr(ui.QFileDialog,'getOpenFileName',lambda *a,**k:(str(book),''))
@@ -971,7 +973,7 @@ def test_old_leaky_result_is_translated_again(tmp_path):
     first=ScriptedProvider(lambda p,s,b: '린위가 웃었다.')
     w,_,_=_single_para_worker(tmp_path,first); _no_repair(); w.run()
     import sqlite3
-    dbfile=tmp_path/'data'/'translations.db'
+    dbfile=tmp_path/'data'/TRANSLATION_DB_NAME
     con=sqlite3.connect(dbfile); con.execute("UPDATE chunks SET translation=?", (_LEAK,)); con.commit(); con.close()
     second=ScriptedProvider(lambda p,s,b: '린위는 창밖의 비를 오래 바라보았다.')
     w,_,events=_single_para_worker(tmp_path,second); _no_repair(); w.run()
@@ -1001,7 +1003,7 @@ def _resume_window(qt_app,sandbox,monkeypatch,tmp_path,answer):
     book=tmp_path/'book.txt'; raw='林雨说。林雨笑了。林雨走了。林雨来了。林雨看着。林雨想着。林雨听着。'.encode('utf-8'); book.write_bytes(raw)
     import hashlib
     from novel_translator.storage import Database
-    db=Database(root/'data'/'translations.db'); pid=db.get_or_create_project(str(book),'zh','zh-ko',hashlib.sha256(raw).hexdigest(),'fp')
+    db=Database(root/'data'/TRANSLATION_DB_NAME); pid=db.get_or_create_project(str(book),'zh','zh-ko',hashlib.sha256(raw).hexdigest(),'fp')
     db.upsert_chunk(pid,0,'x'); db.set_chunk_status(pid,0,'COMPLETED',translation='<P000001>\n번역')
     monkeypatch.setattr(ui.QFileDialog,'getOpenFileName',lambda *a,**k:(str(book),''))
     w=_window(monkeypatch)

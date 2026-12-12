@@ -12,6 +12,7 @@
    (shown, and retried with the other leftovers); a gloss in brackets (성(性)) does not.
 """
 from __future__ import annotations
+from novel_translator.storage import TRANSLATION_DB_NAME
 
 import re
 
@@ -137,7 +138,7 @@ def _worker(tmp_path, text, provider):
 
 
 def _rows(tmp_path):
-    db = Database(tmp_path / 'data' / 'translations.db')
+    db = Database(tmp_path / 'data' / TRANSLATION_DB_NAME)
     with db.connect() as con:
         return con.execute('SELECT chunk_index,status,translation FROM chunks ORDER BY chunk_index').fetchall()
 

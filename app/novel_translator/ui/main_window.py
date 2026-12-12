@@ -16,7 +16,7 @@ from ..hidden_marks import strip as strip_marks
 from ..chunking import split_paragraphs,make_chunks,mark_translatable
 from ..secure_store import SecretStore
 from ..config import DATA_DIR, CONFIG_DIR, load_json, save_json
-from ..storage import Database, damage_noticed, recover_database, check_integrity, note_damage
+from ..storage import Database, damage_noticed, recover_database, check_integrity, note_damage, TRANSLATION_DB_NAME
 from ..api_keys import normalize_key_records, normalize_secret_payload
 from .api_dialog import ApiDialog, initial_engine_order, ENGINE_LABELS, LocalModelsThread, ClickModelCombo, NoWheelCombo
 from .advanced_dialog import AdvancedSettingsDialog
@@ -1158,7 +1158,7 @@ class MainWindow(QMainWindow):
         self._db_guard_timer=QTimer(self); self._db_guard_timer.setInterval(3000); self._db_guard_timer.timeout.connect(self._db_damage_tick); self._db_guard_timer.start()
         self._db_check_thread=None
         self._term_cache={}
-        self._build_ui(); self._apply_interactive_cursors(); self._apply_profile(self.pm.active.id); self._update_ready_state()
+        self._build_ui(); self._apply_interactive_cursors(); self._apply_profile(self.pm.active.id); self._update_output_label(); self._update_ready_state()
         if self.secret_store.last_error:
             backup=f'\n보존 사본: {self.secret_store.recovered_corrupt_path}' if self.secret_store.recovered_corrupt_path else ''
             QMessageBox.warning(self,'API 키 저장소 읽기 실패','기존 API 키 저장소를 읽지 못했습니다. 파일은 삭제하지 않았습니다.\nAPI 설정에서 키를 다시 확인해 주세요.'+backup)
@@ -1732,7 +1732,7 @@ class MainWindow(QMainWindow):
         self.term_table.setRowCount(0); terms=dict(p.default_terms); terms.update(self._term_cache.get(profile_id,{}))
         if self.input_mode=='single' and self.source_bytes:
             try:
-                sha=hashlib.sha256(self.source_bytes).hexdigest(); saved=Database(DATA_DIR/'translations.db').latest_terms_for_source(sha,profile_id)
+                sha=hashlib.sha256(self.source_bytes).hexdigest(); saved=Database(DATA_DIR/TRANSLATION_DB_NAME).latest_terms_for_source(sha,profile_id,source_path=self.source_path)
                 if saved: terms.update(saved)
             except Exception: pass
         for a,b in terms.items():
@@ -1771,7 +1771,7 @@ class MainWindow(QMainWindow):
     def _db_check_report(self) -> tuple[bool, str]:
         """[환경 점검]: full check of the translation DB on demand (v2.7.0). A damaged file
         is noted and repaired right after the report (no job runs while this is open)."""
-        path=DATA_DIR/'translations.db'
+        path=DATA_DIR/TRANSLATION_DB_NAME
         if not path.exists():
             return True,'TRANSLATION_DB=PASS (아직 번역 기록 없음)'
         from PySide6.QtWidgets import QApplication
@@ -1946,7 +1946,7 @@ class MainWindow(QMainWindow):
         profile=self.pm.active.id
         if self.input_mode=='single':
             if getattr(self,'_paste_active',False) or not self.source_path: return None
-            return {'kind':'single','path':str(self.source_path),'profile':profile,'auto_refine':refine,'percent':-1}
+            return {'kind':'single','path':str(self.source_path),'profile':profile,'source_sha':hashlib.sha256(self.source_bytes).hexdigest(),'auto_refine':refine,'percent':-1}
         if self.input_mode=='folder' and self.batch_root:
             return {'kind':'folder','root':str(self.batch_root),'profile':profile,'auto_refine':refine,
                     'selection':[str(p) for p in self.batch_selection] if self.batch_selection else None,
@@ -1964,8 +1964,18 @@ class MainWindow(QMainWindow):
             if entry is None: return
             old=resume_work.get('translation') or {}
             same=(old.get('kind')==entry['kind'] and resume_work._same(old.get('path') or old.get('root'),entry.get('path') or entry.get('root')))
-            if same and entry['kind']=='single':
-                entry['percent']=old.get('percent',-1)      # a resumed file keeps its last known progress
+            if entry['kind']=='single':
+                entry['fresh_start']=bool(self._force_restart)
+                if not self._force_restart:
+                    if same and old.get('source_sha')==entry.get('source_sha') and old.get('profile')==entry.get('profile'):
+                        entry['percent']=old.get('percent',-1)
+                        if old.get('job_uid'): entry['job_uid']=old['job_uid']
+                    if not entry.get('job_uid'):
+                        db=Database(DATA_DIR/TRANSLATION_DB_NAME)
+                        row=db.latest_project_for_source(entry['source_sha'], self.pm.active.source_language, self.pm.active.id, source_path=self.source_path)
+                        if row is not None: entry['job_uid']=row['job_uid']
+            elif entry['kind']=='folder' and same and not self._force_restart and old.get('profile')==entry.get('profile'):
+                entry['jobs']=dict(old.get('jobs') or {})
             self._resume_percent=None                       # the next progress of this job is written
             resume_work.mark('translation',entry)
         except Exception:
@@ -2021,7 +2031,10 @@ class MainWindow(QMainWindow):
         if clicked is opened:
             # Looked at again: files may have gone while the question was open.
             verdict,entry,info=resume_work.inspect(entry,resume_work.get('translation'))
-            if verdict!='ask':
+            if verdict=='defer':
+                self._log_line('이전 작업 · '+str(info))
+                self.status.setText(str(info))
+            elif verdict!='ask':
                 resume_work.clear(slot)
                 why=str(info or '이전 작업의 파일이 없어졌습니다')
                 self._log_line('이전 작업 · '+why+' · 열지 못하고 기록만 지웠습니다')
@@ -2046,9 +2059,29 @@ class MainWindow(QMainWindow):
             self._run_refinement_window(RefinementRunDialog(self,preset_source=entry.get('path'),preset_output=entry.get('output')))
             return
         if kind=='single':
+            entry=dict(entry)
+            if info.get('recover_source'):
+                reason=('원본 내용이 변경되었습니다.' if info.get('source_changed') else '원본 파일을 찾을 수 없습니다.')
+                if QMessageBox.question(self,'보존 원문 복구',reason+'\nDB의 보존 원문을 별도 파일로 복구할까요?\n현재 파일은 덮어쓰지 않습니다. PDF·EPUB은 추출 텍스트로 복구합니다.',
+                                        QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                    return
+                from ..job_recovery import recover_source
+                original=Path(entry['path'])
+                old_key=self.workspace_store.key('single',original,entry['profile'],entry['source_sha'])
+                saved=self.workspace_store.get(old_key)
+                recovered=recover_source(DATA_DIR,entry)
+                entry['path']=str(recovered)
+                if saved:
+                    self.workspace_store.put(self.workspace_store.key('single',recovered,entry['profile'],entry['source_sha']),saved)
+                resume_work.mark('translation',entry)
             self._open_txt_path(str(entry['path']))
             if self.input_mode!='single' or not self.source_path or not resume_work._same(str(self.source_path),str(entry['path'])):
                 return
+            if entry.get('source_sha') and hashlib.sha256(self.source_bytes).hexdigest()!=entry['source_sha']:
+                QMessageBox.warning(self,'이전 원문 변경','열린 원문과 이전 작업의 원문이 다릅니다. 이전 작업을 자동으로 이어 쓰지 않습니다. 기존 기록은 보존됩니다.')
+                self.status.setText('이전 작업의 원문이 변경됨 · 새 작업으로 열림')
+                return
+            self._resume_force_fresh=bool(entry.get('fresh_start') and not entry.get('job_uid'))
             self._restore_auto_refine(entry)
             if entry.get('result_gone'):
                 self._log_line(f"이전 작업 열기 · 재정비하던 결과 TXT({entry['result_gone']})가 없어 원문을 열었습니다 · [번역 시작 / 계속]을 누르면 "
@@ -2146,6 +2179,7 @@ class MainWindow(QMainWindow):
 
 
     def _prepare_new_input(self):
+        self._resume_force_fresh=False
         self._retry_rounds=0
         """Persist the current book state, then clear all book-scoped UI/cache state."""
         self._save_workspace()
@@ -2574,20 +2608,28 @@ class MainWindow(QMainWindow):
         try:
             DATA_DIR.mkdir(parents=True,exist_ok=True)
             save_json(DATA_DIR/self.OUTPUT_SETTING_FILE,{'output_dir':str(self.custom_output_dir) if self.custom_output_dir else ''})
-        except Exception:
-            pass
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self,'출력 폴더 설정 저장 실패','출력 폴더 설정을 저장하지 못했습니다.\n'+str(exc))
+            return False
 
     def choose_output_dir(self):
         start=str(self.custom_output_dir) if self.custom_output_dir else ''
         fn=QFileDialog.getExistingDirectory(self,'결과 저장 폴더 지정 (모든 결과 파일에 적용)',start)
         if fn:
+            old, fallback=self.custom_output_dir,self._output_fallback
             self.custom_output_dir=Path(fn); self._output_fallback=None
-            self._save_output_setting(); self._update_output_label()
+            if not self._save_output_setting():
+                self.custom_output_dir,self._output_fallback=old,fallback
+            self._update_output_label()
             if self.input_mode=='folder': self._scan_batch_files(); self._update_ready_state()
 
     def reset_output_dir(self):
+        old,fallback=self.custom_output_dir,self._output_fallback
         self.custom_output_dir=None; self._output_fallback=None
-        self._save_output_setting(); self._update_output_label()
+        if not self._save_output_setting():
+            self.custom_output_dir,self._output_fallback=old,fallback
+        self._update_output_label()
         if self.input_mode=='folder': self._scan_batch_files(); self._update_ready_state()
 
     @staticmethod
@@ -3876,7 +3918,7 @@ class MainWindow(QMainWindow):
         if self.input_mode!='single' or not self.source_bytes: return False
         try:
             sha=hashlib.sha256(self.source_bytes).hexdigest()
-            return Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id)
+            return Database(DATA_DIR/TRANSLATION_DB_NAME).has_progress_for_source(sha,self.pm.active.id,source_path=self.source_path)
         except Exception:
             return False
 
@@ -4110,7 +4152,7 @@ class MainWindow(QMainWindow):
         if not self._force_restart:
             try:
                 sha=hashlib.sha256(self.source_bytes).hexdigest() if self.source_bytes else ''
-                resume=bool(sha) and Database(DATA_DIR/'translations.db').has_progress_for_source(sha,self.pm.active.id)
+                resume=bool(sha) and Database(DATA_DIR/TRANSLATION_DB_NAME).has_progress_for_source(sha,self.pm.active.id,source_path=self.source_path)
             except Exception:
                 resume=False
             if resume:
@@ -5144,7 +5186,7 @@ class MainWindow(QMainWindow):
         if not raw:
             return True
         try:
-            return Database(DATA_DIR/'translations.db').has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id)
+            return Database(DATA_DIR/TRANSLATION_DB_NAME).has_progress_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id,source_path=self.source_path)
         except Exception:
             return True   # when the record cannot be read, the warning is shown as before
 
@@ -5352,6 +5394,8 @@ class MainWindow(QMainWindow):
             self._auto_terms_passed=True     # the glossary and speech table were settled by the main run
         elif not (self.worker and self.worker.isRunning()):
             self._retry_rounds=0; self._retry_prev_remaining=None
+        if not continuing and getattr(self,'_resume_force_fresh',False):
+            force_restart=True
         self._force_restart=bool(force_restart)
         if self._force_restart: self._forget_speech_attempt()
         self._auto_resumes={}
@@ -5411,6 +5455,7 @@ class MainWindow(QMainWindow):
             self._identity_note=''
             if self.input_mode=='single' and not self._force_restart and not continuing:
                 if not self._confirm_identity_change(keys, model): return
+                force_restart=self._force_restart
         if plan is not None:
             if plan=='extract':
                 self._auto_terms_force=bool(force_restart)
@@ -5646,7 +5691,7 @@ class MainWindow(QMainWindow):
                 terms={str(a):str(b) for a,b in state['terms'].items() if str(a).strip() and str(b).strip()}
             else:
                 terms=dict(getattr(self.pm.active,'default_terms',{}) or {})
-                try: terms.update(Database(DATA_DIR/'translations.db').latest_terms_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id))
+                try: terms.update(Database(DATA_DIR/TRANSLATION_DB_NAME).latest_terms_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.id,source_path=p))
                 except Exception: pass
             terms.update(base['terms'])                   # entries put in the folder by the user apply to every file
             locks={**saved_locks,**base['locks']}
@@ -5673,8 +5718,8 @@ class MainWindow(QMainWindow):
         prior=None; done=total=0
         if not self._force_restart:
             try:
-                db=Database(DATA_DIR/'translations.db')
-                row=db.best_project_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.source_language,self.pm.active.id)
+                db=Database(DATA_DIR/TRANSLATION_DB_NAME)
+                row=db.best_project_for_source(hashlib.sha256(raw).hexdigest(),self.pm.active.source_language,self.pm.active.id,source_path=p)
                 if row is not None:
                     prior=db.project_terms(int(row['id'])); done,total=db.progress_counts(int(row['id']))
             except Exception:
@@ -5774,7 +5819,7 @@ class MainWindow(QMainWindow):
         keeps the earlier behaviour."""
         if not callable(getattr(worker,'identity_change',None)): return
         try:
-            db=Database(DATA_DIR/'translations.db')
+            db=Database(DATA_DIR/TRANSLATION_DB_NAME)
             info=worker.identity_change(db,hashlib.sha256(raw).hexdigest())
             if info and (list(info.get('labels') or [])==['앞 파일에서 이어지는 문맥'] or self._rename_only(info)) and not info.get('unknown_other'):
                 worker.adopt_previous(db,info)
@@ -5802,7 +5847,7 @@ class MainWindow(QMainWindow):
         try:
             self._batch_job_terms=dict(new)
             probe=self._make_worker(p,raw,chunks,key_records,model)
-            info=probe.identity_change(Database(DATA_DIR/'translations.db'),hashlib.sha256(raw).hexdigest())
+            info=probe.identity_change(Database(DATA_DIR/TRANSLATION_DB_NAME),hashlib.sha256(raw).hexdigest())
             if info is None or self._rename_only(info):
                 from ..name_rename import renames_between
                 pairs=', '.join(f'{a}→{b}' for a,b in list(renames_between(old,new).items())[:6])
@@ -5872,7 +5917,7 @@ class MainWindow(QMainWindow):
             return True   # a stand-in worker (tests) has no job identity
         try:
             probe=self._make_worker(self.source_path,self.source_bytes,self.chunks,keys,model)
-            db=Database(DATA_DIR/'translations.db'); sha=hashlib.sha256(self.source_bytes).hexdigest()
+            db=Database(DATA_DIR/TRANSLATION_DB_NAME); sha=hashlib.sha256(self.source_bytes).hexdigest()
             info=probe.identity_change(db, sha)
         except Exception as e:
             self.on_worker_issue(f'이전 번역 기록 확인 생략 · {type(e).__name__}: {e}')
@@ -5901,6 +5946,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self,'이전 번역 이어 쓰기 실패',f'이전 번역을 이어 쓰도록 바꾸지 못했습니다. 번역은 시작하지 않았습니다.\n{type(e).__name__}: {e}')
                 return False
         else:
+            self._force_restart=True
             self._identity_note=f'설정이 바뀌어 처음부터 다시 번역합니다 (선택함 · 이전 번역 {info["done"]:,}청크는 번역 기록에 남아 있음)'
         return True
 
@@ -5939,9 +5985,19 @@ class MainWindow(QMainWindow):
         if self.input_mode=='folder' and getattr(self,'_batch_rename',None) and not self._force_restart:
             self._batch_try_rename(p,raw,chunks,key_records,model)
         self._batch_rename=None
-        if damage_noticed(DATA_DIR/'translations.db'):
+        if damage_noticed(DATA_DIR/TRANSLATION_DB_NAME):
             self._repair_translation_db()   # no worker runs at this moment (v2.7.0)
         self.worker=self._make_worker(p,raw,chunks,key_records,model)
+        if self.input_mode=='single' and not self._force_restart:
+            note=resume_work.get('translation') or {}
+            if note.get('source_sha')==hashlib.sha256(raw).hexdigest() and resume_work._same(note.get('path'),str(p)):
+                self.worker.expected_job_uid=str(note.get('job_uid') or '')
+        elif self.input_mode=='folder' and not self._force_restart:
+            note=resume_work.get('translation') or {}
+            if resume_work._same(note.get('root'),str(self.batch_root)):
+                self.worker.expected_job_uid=resume_work.folder_binding(note,p,hashlib.sha256(raw).hexdigest())
+        if hasattr(self.worker,'job_bound'):
+            self.worker.job_bound.connect(self._on_job_bound)
         if self.input_mode=='folder' and getattr(self,'_batch_job_terms',None) is not None and not self._force_restart:
             self._batch_keep_previous(self.worker,raw)
         if self.input_mode=='folder':
@@ -5956,6 +6012,14 @@ class MainWindow(QMainWindow):
         self.worker.start()
         note=self._address_note()
         if note: self.on_worker_issue(note)
+
+    def _on_job_bound(self, uid, sha, path):
+        if self.input_mode=='single' and self.source_path and resume_work._same(str(self.source_path),path):
+            self._resume_force_fresh=False
+            resume_work.update('translation',{'kind':'single','path':path,'source_sha':sha},
+                               job_uid=uid,fresh_start=False)
+        elif self.input_mode=='folder' and self.batch_root:
+            resume_work.bind_folder_job(self.batch_root,path,sha,uid)
 
     def on_worker_issue(self,message):
         label=(self.source_path.name+' · ') if self.source_path else ''
@@ -6017,7 +6081,7 @@ class MainWindow(QMainWindow):
             record_translation(path,text,getattr(self.worker,'speech_table',None),
                                getattr(self.worker,'terms',None),
                                Path(str(self.source_path)).name if self.source_path else '',
-                               source_sha=sha)
+                               source_sha=sha, job_uid=getattr(self.worker,'job_uid',''))
         except Exception:
             pass
 
@@ -6566,7 +6630,7 @@ class MainWindow(QMainWindow):
     _db_repairing = False
 
     def _db_damage_tick(self):
-        if not damage_noticed(DATA_DIR/'translations.db'):
+        if not damage_noticed(DATA_DIR/TRANSLATION_DB_NAME):
             return
         if self._job_busy() or getattr(self,'_refining',False) or MainWindow._db_repairing:
             return
@@ -6579,7 +6643,7 @@ class MainWindow(QMainWindow):
         """Confirm the damage with the full check, keep the damaged file and copy everything
         readable into a new database. Never raises; the result goes to the log and a
         non-blocking notice (nobody may be at the PC during a folder run)."""
-        path=DATA_DIR/'translations.db'
+        path=DATA_DIR/TRANSLATION_DB_NAME
         seen=damage_noticed(path)
         if not seen or MainWindow._db_repairing:
             return
@@ -6617,7 +6681,7 @@ class MainWindow(QMainWindow):
     def start_background_db_check(self):
         """Program start (real program only): a full check of the translation DB about once a
         week, read-only in a background thread, while no job runs."""
-        path=DATA_DIR/'translations.db'
+        path=DATA_DIR/TRANSLATION_DB_NAME
         if not path.exists():
             return
         try:
@@ -6637,7 +6701,7 @@ class MainWindow(QMainWindow):
         self._db_check_thread.start()
 
     def _background_db_check_done(self, ok: bool, detail: str):
-        path=DATA_DIR/'translations.db'
+        path=DATA_DIR/TRANSLATION_DB_NAME
         if ok:
             try:
                 cfg=load_json(CONFIG_DIR/'app.json') if (CONFIG_DIR/'app.json').exists() else {}
@@ -6665,13 +6729,17 @@ class MainWindow(QMainWindow):
         except Exception:
             days=self.DB_KEEP_DAYS
         self._clean_side_records(days)
-        path=DATA_DIR/'translations.db'
+        path=DATA_DIR/TRANSLATION_DB_NAME
         if days<=0 or not path.exists():
             return
         try:
             before=path.stat().st_size
             db=Database(path)
+            # Closing occurs after workers have stopped. A resume note is not a
+            # permanent exemption from the user's retention setting.
             jobs,chunks=db.remove_old_projects(days)
+            if jobs:
+                resume_work.discard_expired_bindings(db)
             shrunk=db.compact() if jobs else False
             if jobs:
                 from ..config import LOG_DIR

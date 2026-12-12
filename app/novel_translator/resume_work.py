@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .config import DATA_DIR, load_json, save_json
 
-FILE_NAME = 'unfinished_work.json'
+FILE_NAME = 'unfinished_work_v2.json'  # data generation, independent of app version
 SLOTS = ('translation', 'refinement')
 
 
@@ -73,6 +73,70 @@ def update(slot: str, match: dict, **fields) -> None:
         return
     entry.update(fields)
     _write(data)
+
+
+def folder_binding(entry: dict, path, source_sha: str) -> str:
+    """An exact path and revision only; never adopt a copied or replaced file's binding."""
+    if entry.get('kind') != 'folder':
+        return ''
+    row = (entry.get('jobs') or {}).get(_norm(path)) or {}
+    if not isinstance(row, dict) or row.get('source_sha') != source_sha:
+        return ''
+    return str(row.get('job_uid') or '')
+
+
+def bind_folder_job(root, path, source_sha: str, uid: str) -> None:
+    data = _read()
+    entry = data.get('translation') or {}
+    if entry.get('kind') != 'folder' or not _same(entry.get('root'), str(root)):
+        return
+    jobs = dict(entry.get('jobs') or {})
+    jobs[_norm(path)] = {'job_uid': str(uid), 'source_sha': str(source_sha)}
+    entry.update(jobs=jobs, current=str(path), current_job_uid=uid, current_source_sha=source_sha)
+    _write(data)
+
+
+def protected_job_uids(notes: dict) -> set[str]:
+    ids = set()
+    for entry in (notes or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key in ('job_uid', 'current_job_uid'):
+            if entry.get(key):
+                ids.add(str(entry[key]))
+        for row in (entry.get('jobs') or {}).values():
+            if isinstance(row, dict) and row.get('job_uid'):
+                ids.add(str(row['job_uid']))
+    return ids
+
+
+def discard_expired_bindings(db) -> None:
+    """After successful DB cleanup, discard only pointers to deleted jobs.
+    Refinement can still continue from an existing Korean TXT independently.
+    """
+    data = _read()
+    live = {job['uid'] for job in db.job_overview()}
+    before = repr(data)
+    t = data.get('translation') or {}
+    if t.get('kind') == 'single' and t.get('job_uid') and t['job_uid'] not in live:
+        data.pop('translation', None)
+    elif t.get('kind') == 'folder':
+        if isinstance(t.get('jobs'), dict):
+            t['jobs'] = {k:v for k,v in t['jobs'].items()
+                         if isinstance(v, dict) and v.get('job_uid') in live}
+        if t.get('current_job_uid') and t['current_job_uid'] not in live:
+            t.pop('current_job_uid', None)
+            t.pop('current_source_sha', None)
+    r = data.get('refinement') or {}
+    if r.get('job_uid') and r['job_uid'] not in live:
+        if _is_file(r.get('path')):
+            # The Korean TXT and its independent checkpoint are still usable.
+            for key in ('job_uid', 'origin', 'source_sha', 'result_sha'):
+                r.pop(key, None)
+        else:
+            data.pop('refinement', None)
+    if repr(data) != before:
+        _write(data)
 
 
 def clear(slot: str, match: dict | None = None) -> None:
@@ -135,10 +199,34 @@ def inspect(entry: dict, translation: dict | None = None):
     kind = entry.get('kind')
     try:
         if kind == 'single':
+            from .job_recovery import inspect_single
+            checked = inspect_single(DATA_DIR, entry)
+            if checked is not None:
+                return checked
             if _is_file(entry.get('path')):
                 return 'ask', entry, {}
             return 'drop', entry, f"번역하던 파일이 없어졌습니다 ({Path(str(entry.get('path'))).name})"
         if kind == 'refine':
+            if entry.get('job_uid'):
+                from .job_recovery import bound_job, inspect_single
+                from .refinement_links import text_digest, find_reference
+                from .textio import read_txt
+                db, row = bound_job(DATA_DIR, entry)
+                if row is None:
+                    return 'drop', entry, '재정비에 연결된 번역 작업을 찾을 수 없습니다. 다른 작업을 자동 연결하지 않습니다.'
+                if _is_file(entry.get('path')):
+                    text,_ = read_txt(Path(entry['path']), 'ko')
+                    ref = find_reference(entry['path'], text, DATA_DIR) or {}
+                    if text_digest(text) != entry.get('result_sha') or ref.get('job_uid') != entry['job_uid']:
+                        return 'drop', entry, '재정비 대상 결과가 변경되었습니다. 기존 작업 기록은 보존됩니다.'
+                    return 'ask', entry, {}
+                # Recreate only the bound translation, never an unrelated generation.
+                latest = db.latest_project_for_source(row['source_sha256'], row['source_language'], row['profile_id'], source_path=row['source_path'])
+                if latest is None or latest['job_uid'] != row['job_uid']:
+                    return 'drop', entry, '다른 번역 작업 세대가 존재하여 자동 재생성을 중단합니다.'
+                converted = dict(entry, kind='single', path=row['source_path'], auto_refine=True,
+                                 percent=100, result_gone=Path(str(entry.get('path'))).name)
+                return inspect_single(DATA_DIR, converted)
             if _is_file(entry.get('path')):
                 return 'ask', entry, {}
             origin = entry.get('origin')
@@ -167,7 +255,7 @@ def inspect(entry: dict, translation: dict | None = None):
                     'current_gone': bool(cur) and _norm(cur) not in now_keys}
             return 'ask', entry, info
     except Exception:
-        pass
+        return 'defer', entry, '이전 작업 검사 실패 · 기록을 보존합니다. 다음 실행에서 다시 확인합니다.'
     return 'drop', entry, ''
 
 
@@ -191,7 +279,7 @@ def review() -> tuple[list[tuple[str, dict, dict]], list[str]]:
         verdict, shown, info = inspect(entry, data.get('translation'))
         if verdict == 'ask':
             asks.append((slot, shown, info))
-        else:
+        elif verdict == 'drop':
             clear(slot)
             if info:
                 dropped.append(str(info))
@@ -207,6 +295,12 @@ def question_text(entry: dict, info: dict | None = None) -> str:
     kind = entry.get('kind')
     when = f" (마지막 기록 {entry['saved_at']})" if entry.get('saved_at') else ''
     refine = '켬' if entry.get('auto_refine') else '끔'
+    if kind == 'single' and info.get('recover_source'):
+        reason='내용이 변경되었습니다' if info.get('source_changed') else '파일이 없어졌습니다'
+        name=Path(str(entry.get('path'))).name
+        return (f'이전 원본 {name}의 {reason}.\n\n'
+                'DB에 보존한 번역 대상 원문으로 복구할 수 있습니다.\n'
+                '현재 원본은 덮어쓰지 않습니다. [열기] 후 복구 여부를 확인합니다.')
     if kind == 'single' and entry.get('result_gone'):
         name = Path(str(entry.get('path'))).name
         return (f"이전에 번역 뒤 재정비하던 결과 TXT({entry['result_gone']})가 없어졌습니다.\n\n원문: {name}\n\n"

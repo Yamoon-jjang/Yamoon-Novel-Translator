@@ -90,7 +90,7 @@ def keep_targets(notes: dict) -> tuple[set[str], list[str], str]:
     roots: list[str] = []
     folder = ''
     t = (notes or {}).get('translation') or {}
-    if t.get('kind') == 'single' and t.get('path'):
+    if t.get('kind') == 'single' and t.get('path') and not t.get('job_uid'):
         files.add(_norm(t['path']))
     elif t.get('kind') == 'folder':
         for p in list(t.get('selection') or []) + list(t.get('names') or []):
@@ -101,7 +101,7 @@ def keep_targets(notes: dict) -> tuple[set[str], list[str], str]:
             roots.append(_norm(t['root']))
         folder = Path(str(t.get('root') or '')).name
     r = (notes or {}).get('refinement') or {}
-    if r.get('origin'):
+    if r.get('origin') and not r.get('job_uid'):
         files.add(_norm(r['origin']))
     return files, roots, folder
 
@@ -120,18 +120,15 @@ def make_plan(db_path: Path, notes: dict, open_path=None) -> Plan:
         return plan
     files, roots, folder = keep_targets(notes)
     open_key = _norm(open_path) if open_path else ''
-    books: dict[str, Book] = {}
-    latest: dict[str, int] = {}
+    from .resume_work import protected_job_uids
+    protected_uids=protected_job_uids(notes)
     for job in Database(Path(db_path)).job_overview():
         key = _norm(job['path']) if job['path'] else f"#{job['id']}"
-        book = books.setdefault(key, Book(key=key, path=job['path']))
-        book.ids.append(job['id'])
-        if job['id'] >= latest.get(key, -1):
-            latest[key] = job['id']
-            book.total, book.done = job['total'], job['done']
-            book.finished = job['total'] > 0 and job['done'] >= job['total']
-    for key, book in books.items():
-        if key in files or _under(key, roots) or (key == open_key and not book.finished):
+        # Keep separate job generations even when the displayed file name is equal.
+        book=Book(key=f"{key}#{job['id']}",path=job['path'],ids=[job['id']],
+                  total=job['total'],done=job['done'],
+                  finished=job['total']>0 and job['done']>=job['total'])
+        if (job.get('uid') and job['uid'] in protected_uids) or key in files or _under(key, roots) or (key == open_key and not book.finished):
             plan.keep.append(book)
         else:
             plan.drop.append(book)

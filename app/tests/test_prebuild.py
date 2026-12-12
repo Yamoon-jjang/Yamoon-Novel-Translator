@@ -301,14 +301,15 @@ def test_legacy_alpha_database_migrates_before_index_creation(tmp_path):
     assert 'idx_projects_resume' in idx
 
 
-def test_single_workspace_follows_content_hash_not_path(tmp_path):
+def test_single_workspace_is_scoped_by_path_and_content_hash(tmp_path):
     from novel_translator.workspace import WorkspaceStore
     a=tmp_path/'a'/'book.txt'; b=tmp_path/'moved'/'book.txt'
     sha='abc123'
     ka=WorkspaceStore.key('single',a,'ja-ko',sha)
     kb=WorkspaceStore.key('single',b,'ja-ko',sha)
-    assert ka==kb
-    assert WorkspaceStore.key('single',b,'ja-ko','different')!=ka
+    assert ka!=kb
+    assert WorkspaceStore.key('single',b,'ja-ko','different')!=kb
+    assert WorkspaceStore.key('single',a,'ja-ko',sha)==ka
 
 def test_folder_workspace_remains_path_scoped(tmp_path):
     from novel_translator.workspace import WorkspaceStore
