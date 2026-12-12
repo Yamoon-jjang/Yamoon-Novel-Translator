@@ -117,7 +117,11 @@ def test_a_stopped_file_is_asked_about_and_reopens_with_its_settings(qt_app, env
     book.write_bytes(book.read_text(encoding='utf-8-sig').encode(codec))
     from hashlib import sha256
     from novel_translator.storage import Database, TRANSLATION_DB_NAME
-    db = Database(resume_work.DATA_DIR / TRANSLATION_DB_NAME)
+    # The general fixtures isolate resume notes and UI data in different directories.
+    # Production uses one root: exercise that exact contract for bound-job recovery.
+    monkeypatch.setattr(resume_work, 'DATA_DIR', ui.DATA_DIR)
+    assert resume_work.DATA_DIR == ui.DATA_DIR
+    db = Database(ui.DATA_DIR / TRANSLATION_DB_NAME)
     digest = sha256(book.read_bytes()).hexdigest()
     pid = db.create_project(str(book), 'zh', 'zh-ko', digest)
     db.store_source_snapshot(pid, book.read_bytes())
