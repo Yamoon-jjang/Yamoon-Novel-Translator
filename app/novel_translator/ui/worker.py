@@ -1892,6 +1892,36 @@ class TranslationWorker(QThread):
                 'done': done_old, 'done_now': done_now, 'total': max(total, len(self.chunks)), 'labels': labels,
                 'unknown_other': bool(unknown), 'added': added, 'removed': removed, 'changed': changed, 'renames': renames}
 
+    def is_v2791_profile_upgrade(self, db, info: dict) -> bool:
+        """Only the exact shipped v2.7.9.1 -> v2.7.9.2 profile change may
+        auto-adopt an unbound folder job. All other settings and the source
+        revision must match the latest job's full fingerprint."""
+        if self.restart_existing or not info or info.get('unknown_other'):
+            return False
+        if set(info.get('labels') or []) != {'프로그램의 번역 지침(새 버전)'}:
+            return False
+        if any(info.get(k) for k in ('added', 'removed', 'changed', 'renames')):
+            return False
+        try:
+            from dataclasses import asdict
+            from ..profiles import LanguageProfile
+            compat = load_json(CONFIG_DIR / 'profile_upgrade_v2791.json')
+            def digest(value):
+                raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+                return hashlib.sha256(raw).hexdigest()
+            if digest(asdict(self.profile)) != compat['target_sha256'][self.profile.id]:
+                return False
+            old = LanguageProfile(**compat['legacy'][self.profile.id])
+            payload = self._fingerprint_payload()
+            payload['system'] = build_system_prompt(old, self.content_kind)
+            payload['lexical_guidance'] = old.lexical_guidance
+            sha = hashlib.sha256(self.source_bytes).hexdigest()
+            row = db.latest_project_for_source(sha, self.profile.source_language, self.profile.id, source_path=self.source_path)
+            return bool(row is not None and int(row['id']) == int(info['project_id'])
+                        and row['job_fingerprint'] == digest(payload))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return False
+
     def adopt_previous(self, db, info: dict) -> None:
         """Keep the earlier job's translation: it becomes this job (new settings apply to the
         chunks not translated yet). Name renderings that only changed on the Korean side are

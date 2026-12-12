@@ -63,15 +63,16 @@ def _chunks(text, lang='zh', target=1000):
     return ps, make_chunks(ps, lang, target, 1, 4000)
 
 
-def _run(tmp, text, terms, stop_at=None, mode='balanced', book_memory='', target=1000, restart=False):
+def _run(tmp, text, terms, stop_at=None, mode='balanced', book_memory='', target=1000, restart=False, profile=None, expected_uid=''):
     src = tmp / 'book.txt'; raw = text.encode('utf-8'); src.write_bytes(raw)
-    prof = ProfileManager().set_active('zh-ko')
+    prof = profile or ProfileManager().set_active('zh-ko')
     ps, cs = _chunks(text, target=target)
     Provider.calls = 0; Provider.prompts = []; Provider.stop_at = stop_at
     with patch.object(wm, 'DATA_DIR', tmp / 'data'), patch.object(wm, 'GeminiProvider', Provider), \
             patch.object(orch_mod.TranslationOrchestrator, '_pace', lambda self: None):
         w = wm.TranslationWorker(src, raw, prof, cs, 'fixture', [{'id': 'k', 'secret': 'dummy', 'enabled': True}], dict(terms),
                                  mode, tmp / 'out', book_memory, all_paragraphs=ps, restart_existing=restart)
+        w.expected_job_uid = expected_uid
         w.max_requests_per_chunk = 999
         Provider.worker = w
         res = []; live = []; issues = []
@@ -94,7 +95,13 @@ def _probe(tmp, text, terms, mode='balanced', book_memory=''):
     return w, hashlib.sha256(raw).hexdigest()
 
 
-# ---------------------------------------------------------------- job identity is unchanged
+# ---------------------------------------------------------------- legacy identity remains verifiable
+def _legacy_profile(prof_id):
+    from novel_translator.profiles import LanguageProfile
+    data = json.loads((Path(__file__).parents[1] / 'config' / 'profile_upgrade_v2791.json').read_text(encoding='utf-8'))['legacy'][prof_id]
+    return LanguageProfile(**data)
+
+
 def test_job_identity_is_exactly_the_v25_one(qt_app):
     """Preserve the old job fingerprints. PHASE4 intentionally changed the natural-style
     system prompt, so only that style's translation-memory key changes (not the job ID)."""
@@ -113,11 +120,13 @@ def test_job_identity_is_exactly_the_v25_one(qt_app):
 def _check_identity(expected):
     texts = {'zh-ko': '他站在窗边。\n\n她笑了。' * 50, 'ja-ko': '彼は窓辺に立った。\n\n彼女は笑った。' * 50, 'en-ko': 'He stood.\n\nShe smiled.' * 50}
     for (prof_id, nterms, mode, style, mem), (fp, key) in expected.items():
-        prof = ProfileManager().set_active(prof_id); lang = prof.source_language; text = texts[prof_id]
+        prof = _legacy_profile(prof_id); lang = prof.source_language; text = texts[prof_id]
         ps = mark_translatable(split_paragraphs(text), lang); cs = make_chunks(ps, lang, 1000, 1, 4000)
         terms = {'他': '그', '林若雪': '임약설'} if nterms else {}
         w = wm.TranslationWorker(Path('x.txt'), text.encode(), prof, cs, 'm', [], terms, mode, None, mem, {'이름': 'a'}, '', sentence_style=style)
         assert (w._fingerprint(), w._settings_key()) == (fp, key), prof_id
+        w.profile = ProfileManager().set_active(prof_id)
+        assert w._fingerprint() != fp and w._settings_key() != key, prof_id
 
 
 # ---------------------------------------------------------------- settings changed after a stop
@@ -522,3 +531,42 @@ def test_pdf_without_cache_folder_writes_nothing(tmp_path, qt_app):
     path = _pdf(tmp_path, 2)
     source_formats.extract_document(path)
     assert not (tmp_path / 'cache').exists()
+
+
+@pytest.mark.parametrize('method', ['manual', 'bound', 'folder'])
+def test_v2792_profile_upgrade_preserves_completed_chunks(tmp_path, qt_app, method):
+    text = _book()
+    terms = {'他': '그'}
+    _, res, _, _, cs = _run(tmp_path, text, terms, stop_at=4, profile=_legacy_profile('zh-ko'))
+    assert res[0] == 'stopped'
+    db = _db(tmp_path)
+    probe, sha = _probe(tmp_path, text, terms)
+    info = probe.identity_change(db, sha)
+    assert info and info['done'] == 3 and '프로그램의 번역 지침(새 버전)' in info['labels']
+    pid = info['project_id']
+    uid = str(db.project_by_id(pid)['job_uid'])
+    before = {r['chunk_index']: r['translation'] for r in db.all_chunks(pid) if r['status'] == 'COMPLETED'}
+    if method == 'manual':
+        probe.adopt_previous(db, info)
+    elif method == 'folder':
+        from types import SimpleNamespace
+        logs = []
+        fake = SimpleNamespace(on_worker_issue=logs.append, _rename_only=ui.MainWindow._rename_only)
+        assert probe.is_v2791_profile_upgrade(db, info)
+        altered, _ = _probe(tmp_path, text, terms, mode='quality')
+        changed = altered.identity_change(db, sha)
+        assert not altered.is_v2791_profile_upgrade(db, changed)
+        with patch.object(ui, 'DATA_DIR', tmp_path / 'data'):
+            ui.MainWindow._batch_keep_previous(fake, probe, text.encode())
+        assert any('v2.7.9.2' in line for line in logs)
+    _, res, _, _, _ = _run(tmp_path, text, terms, expected_uid=uid if method == 'bound' else '')
+    assert res[0] == 'completed' and Provider.calls == len(cs) - len(before)
+    row = db.project_by_id(pid)
+    assert str(row['job_uid']) == uid
+    after = {r['chunk_index']: r['translation'] for r in db.all_chunks(pid)}
+    assert all(after[k] == v for k, v in before.items())
+    _, res, _, _, _ = _run(tmp_path, text, terms, restart=True)
+    assert res[0] == 'completed' and Provider.calls == len(cs)
+    latest = db.latest_project_for_source(sha, 'zh', 'zh-ko', source_path=tmp_path / 'book.txt')
+    assert str(latest['job_uid']) != uid
+    assert all(r['translation'] == after[r['chunk_index']] for r in db.all_chunks(pid))

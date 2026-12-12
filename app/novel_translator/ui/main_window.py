@@ -5816,12 +5816,15 @@ class MainWindow(QMainWindow):
         the text carried over from the previous file (the folder's 파일 관계 was switched, or
         the previous file came out differently): keep the saved translation and translate only
         the rest, as a single file does when the user chooses to keep it. Any other change
-        keeps the earlier behaviour."""
+        keeps the earlier behaviour, except the exact shipped v2.7.9.1 profile upgrade."""
         if not callable(getattr(worker,'identity_change',None)): return
         try:
             db=Database(DATA_DIR/TRANSLATION_DB_NAME)
             info=worker.identity_change(db,hashlib.sha256(raw).hexdigest())
-            if info and (list(info.get('labels') or [])==['앞 파일에서 이어지는 문맥'] or self._rename_only(info)) and not info.get('unknown_other'):
+            if info and callable(getattr(worker, 'is_v2791_profile_upgrade', None)) and worker.is_v2791_profile_upgrade(db, info):
+                worker.adopt_previous(db, info)
+                self.on_worker_issue(f'이전 번역 이어 쓰기 · v2.7.9.2 프로필 보완만 변경 · 이미 번역한 {info["done"]:,}청크 유지')
+            elif info and (list(info.get('labels') or [])==['앞 파일에서 이어지는 문맥'] or self._rename_only(info)) and not info.get('unknown_other'):
                 worker.adopt_previous(db,info)
                 self.on_worker_issue(f'이전 번역 이어 쓰기 · 앞 파일에서 이어지는 문맥만 달라져(파일 관계 변경 등) '
                                      f'이미 번역한 {info["done"]:,}청크는 그대로 두고 남은 부분만 번역합니다')
