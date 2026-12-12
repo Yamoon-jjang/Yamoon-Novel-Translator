@@ -40,7 +40,7 @@ def inspect_single(root: Path, entry: dict):
     try:
         matches = exists and Database.file_digest(path) == expected
     except OSError:
-        matches = False
+        return 'defer', chosen, '원문을 읽지 못했습니다. 이전 작업 기록을 보존합니다.'
     if matches:
         return 'ask', chosen, {}
     if row is not None and db.source_snapshot_available(int(row['id'])):

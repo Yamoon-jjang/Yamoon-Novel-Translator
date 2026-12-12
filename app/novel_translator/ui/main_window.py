@@ -1967,7 +1967,7 @@ class MainWindow(QMainWindow):
             if entry['kind']=='single':
                 entry['fresh_start']=bool(self._force_restart)
                 if not self._force_restart:
-                    if same and old.get('source_sha')==entry.get('source_sha'):
+                    if same and old.get('source_sha')==entry.get('source_sha') and old.get('profile')==entry.get('profile'):
                         entry['percent']=old.get('percent',-1)
                         if old.get('job_uid'): entry['job_uid']=old['job_uid']
                     if not entry.get('job_uid'):
@@ -2031,7 +2031,10 @@ class MainWindow(QMainWindow):
         if clicked is opened:
             # Looked at again: files may have gone while the question was open.
             verdict,entry,info=resume_work.inspect(entry,resume_work.get('translation'))
-            if verdict!='ask':
+            if verdict=='defer':
+                self._log_line('이전 작업 · '+str(info))
+                self.status.setText(str(info))
+            elif verdict!='ask':
                 resume_work.clear(slot)
                 why=str(info or '이전 작업의 파일이 없어졌습니다')
                 self._log_line('이전 작업 · '+why+' · 열지 못하고 기록만 지웠습니다')
