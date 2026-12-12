@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from novel_translator.providers.base import TranslationResponse, TranslationRequest
 from novel_translator.chunking import split_paragraphs, mark_translatable, make_chunks
 from novel_translator.profiles import ProfileManager
-from novel_translator.storage import Database
+from novel_translator.storage import Database, TRANSLATION_DB_NAME
 from novel_translator import orchestrator as orch_mod
 from novel_translator import prompting
 from novel_translator.ui import worker as wm
@@ -83,7 +83,7 @@ def _run(tmp, text, terms, stop_at=None, mode='balanced', book_memory='', target
 
 
 def _db(tmp):
-    return Database(tmp / 'data' / 'translations.db')
+    return Database(tmp / 'data' / TRANSLATION_DB_NAME)
 
 
 def _probe(tmp, text, terms, mode='balanced', book_memory=''):

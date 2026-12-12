@@ -67,7 +67,7 @@ def test_rules_are_idempotent_and_keep_lines():
 # ---------------------------------------------------------------- bottom buttons
 from test_alpha17 import _window, qt_app, sandbox  # noqa: E402,F401 (pytest fixtures)
 import novel_translator.ui.main_window as ui  # noqa: E402
-from novel_translator.storage import Database  # noqa: E402
+from novel_translator.storage import Database, TRANSLATION_DB_NAME  # noqa: E402
 import hashlib  # noqa: E402
 
 
@@ -94,7 +94,7 @@ def test_restart_always_usable_and_warns_only_with_a_record(qt_app, sandbox, mon
         assert started == [True] and not asked, 'a new book starts with no warning'
         # the same text already has translated parts (any file name), found without a run first
         raw = book.read_bytes()
-        db = Database(ui.DATA_DIR / 'translations.db')
+        db = Database(ui.DATA_DIR / TRANSLATION_DB_NAME)
         with db.connect() as con:
             pid = con.execute("INSERT INTO projects(source_path,source_language,profile_id,source_sha256) VALUES(?,?,?,?)",
                               ('다른 이름.txt', 'zh', w.pm.active.id, hashlib.sha256(raw).hexdigest())).lastrowid
@@ -153,7 +153,7 @@ def test_inflight_recovery_only_at_session_start_and_translation_start(tmp_path)
 def test_worker_recovers_inflight_at_start():
     import inspect
     from novel_translator.ui import worker
-    assert "Database(DATA_DIR/'translations.db', recover_inflight=True)" in inspect.getsource(worker.TranslationWorker.run)
+    assert "Database(DATA_DIR/TRANSLATION_DB_NAME, recover_inflight=True)" in inspect.getsource(worker.TranslationWorker.run)
 
 
 def test_preview_edited_is_cached_until_the_text_changes(qt_app, sandbox, monkeypatch):
