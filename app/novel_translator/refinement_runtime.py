@@ -663,7 +663,7 @@ def peek_guidance(source: Path, *, checkpoint_dir: Path | None = None, links_roo
     from .textio import read_txt
     text, _ = read_txt(Path(source), 'ko')
     ref = find_reference(source, text, links_root)
-    if ref:
+    if reference_guidance(ref):
         return 'translation', reference_summary(ref), reference_guidance(ref)
     digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
     cp = _owned_checkpoint(source, text, digest, checkpoint_dir, links_root)
@@ -1186,6 +1186,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     # a result of this app; otherwise one bounded sample analysis.
     ref = find_reference(source, text, links_root)
     names = [str(n) for n in ((ref or {}).get('names') or [])]
+    if not reference_guidance(ref):
+        ref = None
+        if state.get('guidance_source') == 'translation':
+            state['guidance_done'] = False
     if ref and state.get('guidance_done') and (state.get('guidance_source') != 'translation'
                                                or state.get('guidance') != reference_guidance(ref)):
         # The translation's own table wins over a table kept from an earlier run (v2.6.1): a run

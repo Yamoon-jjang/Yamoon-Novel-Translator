@@ -107,6 +107,8 @@ def reference_guidance(ref: dict | None) -> str:
     from .speech_levels import clean_rows
     rows = clean_rows(ref.get('speech'))
     names = [str(n) for n in (ref.get('names') or []) if str(n).strip()]
+    if not rows and not names:
+        return ''
     parts = ['[번역할 때 확정된 기준표 · 이 작품 번역에 실제로 쓰인 값]']
     if rows:
         parts.append('인물 말투(화자 → 상대: 말투):')

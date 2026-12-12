@@ -110,6 +110,35 @@ def protected_job_uids(notes: dict) -> set[str]:
     return ids
 
 
+def discard_expired_bindings(db) -> None:
+    """After successful DB cleanup, discard only pointers to deleted jobs.
+    Refinement can still continue from an existing Korean TXT independently.
+    """
+    data = _read()
+    live = {job['uid'] for job in db.job_overview()}
+    before = repr(data)
+    t = data.get('translation') or {}
+    if t.get('kind') == 'single' and t.get('job_uid') and t['job_uid'] not in live:
+        data.pop('translation', None)
+    elif t.get('kind') == 'folder':
+        if isinstance(t.get('jobs'), dict):
+            t['jobs'] = {k:v for k,v in t['jobs'].items()
+                         if isinstance(v, dict) and v.get('job_uid') in live}
+        if t.get('current_job_uid') and t['current_job_uid'] not in live:
+            t.pop('current_job_uid', None)
+            t.pop('current_source_sha', None)
+    r = data.get('refinement') or {}
+    if r.get('job_uid') and r['job_uid'] not in live:
+        if _is_file(r.get('path')):
+            # The Korean TXT and its independent checkpoint are still usable.
+            for key in ('job_uid', 'origin', 'source_sha', 'result_sha'):
+                r.pop(key, None)
+        else:
+            data.pop('refinement', None)
+    if repr(data) != before:
+        _write(data)
+
+
 def clear(slot: str, match: dict | None = None) -> None:
     """The job ended (or the user chose not to open it): the slot is emptied, but only
     when it still holds that job."""

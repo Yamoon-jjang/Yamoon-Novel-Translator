@@ -6732,9 +6732,11 @@ class MainWindow(QMainWindow):
         try:
             before=path.stat().st_size
             db=Database(path)
-            notes={slot:resume_work.get(slot) or {} for slot in resume_work.SLOTS}
-            protected=resume_work.protected_job_uids(notes)
-            jobs,chunks=db.remove_old_projects(days,protect_unfinished=True,protected_uids=protected)
+            # Closing occurs after workers have stopped. A resume note is not a
+            # permanent exemption from the user's retention setting.
+            jobs,chunks=db.remove_old_projects(days)
+            if jobs:
+                resume_work.discard_expired_bindings(db)
             shrunk=db.compact() if jobs else False
             if jobs:
                 from ..config import LOG_DIR

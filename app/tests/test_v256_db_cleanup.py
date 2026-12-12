@@ -91,3 +91,41 @@ def test_window_is_hidden_before_the_cleanup_runs(qt_app, sandbox, monkeypatch):
     monkeypatch.setattr(w, '_clean_translation_db', lambda: seen.append(w.isVisible()))
     w.close()
     assert seen == [False]
+
+
+def test_retention_removes_abandoned_jobs_but_preserves_live_shared_snapshot(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from novel_translator import resume_work
+    monkeypatch.setattr(resume_work, 'DATA_DIR', tmp_path)
+    db = Database(tmp_path / TRANSLATION_DB_NAME)
+    raw = b'same source'
+    digest = sha256(raw).hexdigest()
+    old = db.create_project('old.txt', 'zh', 'zh-ko', digest)
+    recent = db.create_project('recent.txt', 'zh', 'zh-ko', digest)
+    db.store_source_snapshot(old, raw)
+    db.store_source_snapshot(recent, raw)
+    db.upsert_chunk(old, 0, 'source')
+    db.upsert_chunk(recent, 0, 'source')
+    db.mark_shift_redone(old, [0], 'old')
+    db.mark_shift_redone(recent, [0], 'recent')
+    old_uid = db.project_by_id(old)['job_uid']
+    recent_uid = db.project_by_id(recent)['job_uid']
+    resume_work.mark('translation', {'kind':'folder','root':str(tmp_path)})
+    resume_work.bind_folder_job(tmp_path, tmp_path/'old.txt', digest, old_uid)
+    resume_work.bind_folder_job(tmp_path, tmp_path/'recent.txt', digest, recent_uid)
+    with db.connect() as con:
+        con.execute("UPDATE projects SET updated_at=datetime('now','-120 days') WHERE id=?", (old,))
+        con.execute("UPDATE chunks SET updated_at=datetime('now','-120 days') WHERE project_id=?", (old,))
+        con.execute("UPDATE events SET created_at=datetime('now','-120 days')")
+    assert db.remove_old_projects(90) == (1, 1)
+    resume_work.discard_expired_bindings(db)
+    note = resume_work.get('translation')
+    assert resume_work.folder_binding(note, tmp_path/'old.txt', digest) == ''
+    assert resume_work.folder_binding(note, tmp_path/'recent.txt', digest) == recent_uid
+    assert db.read_source_snapshot(recent) == raw
+    assert db.shift_redone_digests(recent) == {0:{'recent'}}
+    assert db.shift_redone_digests(old) == {}
+    db.remove_projects([recent])
+    with db.connect() as con:
+        assert con.execute('SELECT COUNT(*) FROM source_snapshots').fetchone()[0] == 0
+        assert con.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0

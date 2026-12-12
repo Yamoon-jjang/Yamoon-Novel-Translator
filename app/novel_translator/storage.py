@@ -697,7 +697,10 @@ class Database:
             # Rows left behind by very old builds whose job is already gone.
             chunks += con.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)').rowcount or 0
             con.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
-            con.execute("DELETE FROM events WHERE created_at < datetime('now', ?)", (cutoff,))
+            con.execute('DELETE FROM events WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects)')
+            con.execute('DELETE FROM job_outputs WHERE project_id NOT IN (SELECT id FROM projects)')
+            # A retained job's correction evidence is not an ordinary expiring log.
+            con.execute("DELETE FROM events WHERE created_at < datetime('now', ?) AND event_type != 'SHIFT_REDO'", (cutoff,))
             self._prune_source_snapshots(con)
         return len(old), chunks
 
@@ -754,6 +757,8 @@ class Database:
                 con.execute(f'DELETE FROM projects WHERE id IN ({marks})', part)
             chunks += con.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)').rowcount or 0
             con.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
+            con.execute('DELETE FROM events WHERE project_id IS NOT NULL AND project_id NOT IN (SELECT id FROM projects)')
+            con.execute('DELETE FROM job_outputs WHERE project_id NOT IN (SELECT id FROM projects)')
             self._prune_source_snapshots(con)
         return chunks
 
