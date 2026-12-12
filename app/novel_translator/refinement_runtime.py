@@ -416,7 +416,7 @@ def estimate_run(source: Path, provider_name: str = 'local', model: str = '', ma
     done = 0
     try:
         digest = sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
-        cp = content_checkpoint_path(digest, checkpoint_dir)
+        cp = _owned_checkpoint(source, text, digest, checkpoint_dir)
         if cp.is_file():
             old = load_json(cp)
             # Only a run this editing model continues (the same rule as run_refinement).
@@ -558,6 +558,20 @@ def content_checkpoint_path(text_digest: str, root: Path | None = None):
     return (root or DATA_DIR / 'refinement_jobs') / ('text-' + text_digest[:32] + '.json')
 
 
+def _refinement_owner(source, text, links_root=None) -> str:
+    ref = find_reference(source, text, links_root) or {}
+    return str(ref.get('job_uid') or '')
+
+
+def _owned_checkpoint(source, text, digest, root=None, links_root=None):
+    owner = _refinement_owner(source, text, links_root)
+    if owner:
+        # Keep text- prefix for existing maintenance and bounded carry scans.
+        key = sha256((owner + ':' + digest).encode('utf-8')).hexdigest()
+        return content_checkpoint_path(key, root)
+    return content_checkpoint_path(digest, root)
+
+
 def default_max_chars(provider_name: str) -> int:
     # Long generations are notably less reliable on local GGUF models.
     return 3500 if provider_name == 'local' else 4500
@@ -591,7 +605,7 @@ def retry_status(source: Path, output: Path, provider_name: str, model: str, *,
         from .textio import read_txt
         text, _ = read_txt(Path(source), 'ko')
         digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
-        cp = content_checkpoint_path(digest, checkpoint_dir)
+        cp = _owned_checkpoint(source, text, digest, checkpoint_dir)
         if not cp.exists() or not Path(output).exists():
             return 0
         state = load_json(cp)
@@ -616,7 +630,7 @@ def resume_conflict(source: Path, provider_name: str, model: str, *, analysis=No
         from .textio import read_txt
         text, _ = read_txt(Path(source), 'ko')
         digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
-        cp = content_checkpoint_path(digest, checkpoint_dir)
+        cp = _owned_checkpoint(source, text, digest, checkpoint_dir)
         if not cp.exists():
             return 0, ''
         state = load_json(cp)
@@ -652,7 +666,7 @@ def peek_guidance(source: Path, *, checkpoint_dir: Path | None = None, links_roo
     if ref:
         return 'translation', reference_summary(ref), reference_guidance(ref)
     digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
-    cp = content_checkpoint_path(digest, checkpoint_dir)
+    cp = _owned_checkpoint(source, text, digest, checkpoint_dir, links_root)
     try:
         state = load_json(cp) if cp.exists() else {}
     except Exception:
@@ -662,7 +676,7 @@ def peek_guidance(source: Path, *, checkpoint_dir: Path | None = None, links_roo
         return 'analysis', '지난 실행의 샘플 분석', str(state.get('guidance'))
     if not state:
         # The same TXT edited after an earlier run: that run's sample analysis is used again.
-        for _f, old in _carry_candidates(source, checkpoint_dir, cp):
+        for _f, old in _carry_candidates(source, checkpoint_dir, cp, owner=_refinement_owner(source, text, links_root)):
             if (old.get('guidance_done') and old.get('guidance_source') == 'analysis'
                     and str(old.get('guidance') or '').strip() and not old_style_analysis(old)):
                 return 'analysis', '지난 실행의 샘플 분석', str(old.get('guidance'))
@@ -709,7 +723,7 @@ def unfinished_sibling(source) -> Path | None:
     return source.with_name(name[:-len(FINISHED_SUFFIX)] + UNFINISHED_SUFFIX)
 
 
-def _carry_candidates(source: Path, checkpoint_dir: Path | None, exclude: Path):
+def _carry_candidates(source: Path, checkpoint_dir: Path | None, exclude: Path, *, owner=''):
     """Resume files of earlier runs on this TXT's path with another text, newest first.
     A finished translation (book.ko.txt) also takes the runs on its unfinished result
     (book.ko.partial.txt) in the same folder (v2.6.7): finishing the translation changes
@@ -731,6 +745,8 @@ def _carry_candidates(source: Path, checkpoint_dir: Path | None, exclude: Path):
             continue
         if old.get('schema') != 1 or not isinstance(old.get('para'), list):
             continue    # files of builds before v2.6.1 do not list their paragraphs
+        if str(old.get('job_uid') or '') != owner:
+            continue
         if _path_key(old.get('source') or '') not in accepted:
             continue
         yield f, old
@@ -763,7 +779,7 @@ def _carry_from_edited(source, paragraphs, state, provider_name, model, layout,
     """Take the finished edits of unchanged paragraphs from an earlier run on this path
     (same editing engine and grouping only). Returns how many paragraphs were taken;
     state['carried_from'] names the TXT they came from."""
-    for f, old in _carry_candidates(source, checkpoint_dir, cp):
+    for f, old in _carry_candidates(source, checkpoint_dir, cp, owner=str(state.get('job_uid') or '')):
         engine = old.get('engine') or {}
         if (engine.get('provider') != provider_name or str(engine.get('model')) != str(model)
                 or list(old.get('layout') or []) != list(layout)):
@@ -1026,9 +1042,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     identity = job_identity(digest, provider_name, model, max_chars, max_items)
     legacy_identity = _legacy_identity(digest, provider_name, model, max_chars, max_items,
                                        analysis_model, getattr(analysis_provider,'name',''))
-    cp = content_checkpoint_path(digest, checkpoint_dir)
+    owner = _refinement_owner(source, text, links_root)
+    cp = _owned_checkpoint(source, text, digest, checkpoint_dir, links_root)
     legacy = checkpoint_path(source, checkpoint_dir)
-    if not cp.exists() and legacy.exists():
+    if not owner and not cp.exists() and legacy.exists():
         try:
             cp.parent.mkdir(parents=True, exist_ok=True)
             legacy.replace(cp)          # an earlier build's run on this file continues
@@ -1036,13 +1053,15 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             cp = legacy
     state = {'schema':1, 'identity':identity, 'completed':{}, 'issues':{}, 'source':str(source),
              'engine':{'provider':provider_name, 'model':str(model)}}
+    state['job_uid'] = owner
     old = {}
     if cp.exists():
         try:
             old = load_json(cp)
         except Exception:
             old = {}
-        if old.get('schema') == 1 and old.get('identity') in (identity, legacy_identity):
+        if (old.get('schema') == 1 and str(old.get('job_uid') or '') == owner
+                and old.get('identity') in (identity, legacy_identity)):
             state['guidance']=_clip_lines(str(old.get('guidance') or ''), GUIDANCE_MAX)
             state['guidance_done']=bool(old.get('guidance_done'))
             state['guidance_source']=str(old.get('guidance_source') or ('analysis' if state['guidance'] else 'none'))
