@@ -55,7 +55,7 @@ def test_folder_run_shows_each_files_source_and_keeps_the_users_choice(qt_app, w
                 assert f'{w.batch_index + 1}/3' in w.preview_hint.text() and '번역 중인 파일' in w.preview_hint.text()
             return r
         monkeypatch.setattr(w, 'on_chunk_translated', chunk)
-        world.run += 1; world.saved_before[world.run] = ''
+        world.run += 1; world.saved_before[world.run] = {}
         w.last_result_path = None; w.start_translation()
         deadline = time.time() + 60
         while time.time() < deadline and not _done(w):

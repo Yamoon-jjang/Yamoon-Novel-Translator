@@ -389,7 +389,7 @@ def test_independent_run_stopped_inside_a_file_resumes_without_extracting_or_tra
         assert world.speech_calls == ['1.txt', '2.txt', '3.txt']
         assert _jobs(world, books / '2.txt') == [terms_b], 'the half-done file went on with its own job and glossary'
         paras_b = [x for x in (books / '2.txt').read_text(encoding='utf-8').split('\n\n') if x]
-        left = [x for x in paras_b if x not in world.saved_before[2]]
+        left = [x for x in paras_b if x not in world.saved_before[2].get('2.txt', '')]
         assert 0 < len(left) < len(paras_b)
         assert sorted(world.requests_for('2.txt', run=2)) == sorted(left), 'only the unsaved rest of the half-done file was requested'
         assert world.requests_for('1.txt', run=2) == [], 'the finished file was not translated again'
