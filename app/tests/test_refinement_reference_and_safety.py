@@ -267,3 +267,18 @@ def test_translation_result_is_linked_for_refinement(tmp_path, monkeypatch):
     Fake.worker = None
     MainWindow._link_result_for_refinement(Fake(), str(out))
     MainWindow._link_result_for_refinement(Fake(), '')
+
+
+def test_job_bound_reference_never_guesses_between_equal_results(tmp_path):
+    text = '같은 번역문입니다.'
+    a = write(tmp_path, 'a.ko.txt', text)
+    b = write(tmp_path, 'b.ko.txt', text)
+    assert record_translation(a, text, [], {'甲': '갑'}, root=tmp_path, job_uid='job-a')
+    assert record_translation(b, text, [], {'乙': '을'}, root=tmp_path, job_uid='job-b')
+    assert find_reference(a, text, tmp_path)['job_uid'] == 'job-a'
+    assert find_reference(b, text, tmp_path)['names'] == ['을']
+    assert find_reference(tmp_path / 'moved.txt', text, tmp_path) is None
+    assert find_reference(a, '외부에서 변경한 결과', tmp_path) is None
+    c = write(tmp_path, 'c.ko.txt', '다른 번역문')
+    assert record_translation(c, '다른 번역문', [], {}, root=tmp_path, job_uid='job-c')
+    assert find_reference(c, '다른 번역문', tmp_path)['job_uid'] == 'job-c'

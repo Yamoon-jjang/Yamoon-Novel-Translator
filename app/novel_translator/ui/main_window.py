@@ -6073,7 +6073,7 @@ class MainWindow(QMainWindow):
             record_translation(path,text,getattr(self.worker,'speech_table',None),
                                getattr(self.worker,'terms',None),
                                Path(str(self.source_path)).name if self.source_path else '',
-                               source_sha=sha)
+                               source_sha=sha, job_uid=getattr(self.worker,'job_uid',''))
         except Exception:
             pass
 

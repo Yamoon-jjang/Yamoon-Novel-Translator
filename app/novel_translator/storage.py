@@ -174,6 +174,8 @@ def recover_database(path: Path) -> dict:
                 # Rows whose job did not survive are of no use.
                 dst.execute('DELETE FROM chunks WHERE project_id NOT IN (SELECT id FROM projects)')
                 dst.execute('DELETE FROM terms WHERE project_id NOT IN (SELECT id FROM projects)')
+                dst.execute('DELETE FROM job_outputs WHERE project_id NOT IN (SELECT id FROM projects)')
+                fresh._prune_source_snapshots(dst)
                 result['chunks'] = int(dst.execute('SELECT COUNT(*) FROM chunks').fetchone()[0])
                 result['terms'] = int(dst.execute('SELECT COUNT(*) FROM terms').fetchone()[0])
                 dst.execute("UPDATE chunks SET status='PENDING', error_type=NULL, error_message=NULL WHERE status IN ('REQUESTING','RECEIVED','VALIDATING')")
