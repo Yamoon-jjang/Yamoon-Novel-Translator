@@ -3,6 +3,8 @@ import pytest
 from novel_translator.chunking import Paragraph
 from novel_translator.dynamic_requests import make_work, plan_prefix, count_groups, split_exclusions
 from novel_translator.storage import Database, TRANSLATION_DB_NAME
+from novel_translator.providers.base import TranslationCancelled
+import novel_translator.ui.worker as worker_mod
 from test_local_paragraph_cap import QuoteLocal, dialogue_novel, assert_aligned
 from test_v20_review_fixes import build, Gemini
 from test_refusal_recovery import TAG_BLOCK, _source
@@ -48,13 +50,27 @@ def test_no_reflow_at_safety_cap_or_long_chunks_or_chapter_boundary():
     assert split_exclusions([([39,41],'EXCLUDED','scope',['甲','乙'])],{41})==[([41],'EXCLUDED','scope',['乙'])]
 
 
-def test_local_only_worker_preserves_database_chunk_ids(tmp_path):
-    loc=QuoteLocal()
+@pytest.fixture(autouse=True)
+def restore_worker_globals():
+    keys=('DATA_DIR','GeminiProvider','LocalLLMProvider','load_json')
+    saved={k:getattr(worker_mod,k) for k in keys}
+    yield
+    for k,v in saved.items():
+        setattr(worker_mod,k,v)
+
+
+def make_worker(tmp_path,loc):
     w,chunks,events=build(tmp_path,dialogue_novel(80),Gemini(),loc)
     rows=[p for c in chunks for p in c.paragraphs]
     assert len(rows)==80
     w.chunks=[make_work(0,rows[:40],'zh'),make_work(1,rows[40:],'zh')]
     w._engine_order_setting=['local']
+    return w,events
+
+
+def test_local_only_worker_preserves_database_chunk_ids(tmp_path):
+    loc=QuoteLocal()
+    w,events=make_worker(tmp_path,loc)
     w.run()
     assert loc.sizes==[25,25,30], (loc.sizes,events)
     assert len(assert_aligned(tmp_path))==80
@@ -64,6 +80,31 @@ def test_local_only_worker_preserves_database_chunk_ids(tmp_path):
         assert [(r['chunk_index'],r['status']) for r in saved]==[(0,'COMPLETED'),(1,'COMPLETED')]
         for r in saved:
             assert len(TAG_BLOCK.findall(r['source_text']))==len(TAG_BLOCK.findall(r['translation']))==40
+
+
+def test_stop_and_resume_keeps_the_borrowed_prefix(tmp_path):
+    class StopAfterPairPrefix(QuoteLocal):
+        def translate(self,request,api_key):
+            if len(self.sizes)==2:
+                self.worker.stop()
+                raise TranslationCancelled()
+            return super().translate(request,api_key)
+    loc=StopAfterPairPrefix()
+    w,events=make_worker(tmp_path,loc); loc.worker=w
+    w.run()
+    db=Database(tmp_path/'data'/TRANSLATION_DB_NAME)
+    with db.connect() as con:
+        saved=con.execute('SELECT chunk_index,status,translation,kept_pids FROM chunks ORDER BY chunk_index').fetchall()
+        assert [(r['chunk_index'],r['status']) for r in saved]==[(0,'COMPLETED'),(1,'PARTIAL')]
+        assert saved[1]['kept_pids']==','.join(map(str,range(51,81)))
+        assert '번역000041' in saved[1]['translation'] and '번역000050' in saved[1]['translation']
+    next_local=QuoteLocal()
+    resumed,_=make_worker(tmp_path,next_local)
+    resumed.run()
+    assert next_local.sizes==[30],next_local.sizes
+    assert len(assert_aligned(tmp_path))==80
+    with db.connect() as con:
+        assert [r[0] for r in con.execute('SELECT status FROM chunks ORDER BY chunk_index')]==['COMPLETED','COMPLETED']
 
 
 def test_bottom_row_remains_horizontal_with_long_eta(qt_app,sandbox,monkeypatch):

@@ -2189,6 +2189,29 @@ class TranslationWorker(QThread):
             saved_view: list[str] = []
             # At most one adjacent prefix is in flight; its saved PARTIAL row is durable.
             dynamic_carry={}; dynamic_disabled=False
+            # Restore only an unambiguously clean saved prefix. Excluded/failed
+            # paragraphs still use the original partial recovery path.
+            dynamic_pending={int(r['chunk_index']) for r in earlier_trouble
+                             if r['error_type']=='DYNAMIC_PENDING'}
+            if dynamic_pending:
+                for original in self.chunks:
+                    idx=original.index
+                    if idx not in dynamic_pending or idx not in partial_map:
+                        continue
+                    pids=[p.pid for p in original.paragraphs]
+                    remaining=set(kept_map.get(idx,()))
+                    n=len(pids)-len(remaining)
+                    if not (0<n<len(pids) and remaining==set(pids[n:])):
+                        continue
+                    prefix=make_work(idx,original.paragraphs[:n],self.profile.source_language)
+                    parsed=parse_tagged_translation(partial_map[idx])
+                    if any(not parsed.get(p.pid) for p in prefix.paragraphs):
+                        continue
+                    context=tagged_subset(prefix.paragraphs,parsed)
+                    if self._quality_pids(prefix,context):
+                        continue
+                    dynamic_carry[idx]={'text':partial_map[idx],'context':context,'n':n,
+                                        'exclusions':[],'traces':[]}
             for i, c in enumerate(self.chunks):
                 if c.index not in translations:
                     self._wait_if_paused(raise_on_stop=False)
@@ -2209,7 +2232,9 @@ class TranslationWorker(QThread):
                     self.chunk_translated.emit(i, total, '\n\n'.join(x for x in saved_view if x.strip()))
                     saved_view=[]
                 pending_style=self._pending_style
-                if pending_style and pending_style!=self.sentence_style:
+                if pending_style and pending_style!=self.sentence_style and c.index not in dynamic_carry:
+                    # A borrowed prefix already used the earlier style; finish that logical
+                    # chunk before applying a style change.
                     # 문장 스타일 changed during the run: from this chunk on (a chunk is never
                     # mixed). It is not part of the job identity, so nothing is translated again.
                     self._pending_style=None
@@ -2275,6 +2300,7 @@ class TranslationWorker(QThread):
                 self.api_state.emit(f'{self._label(request_provider)} · {request_model} · 청크 {i+1}/{total} 요청 중')
                 self._retry_pass = prior_fail.get(c.index, '')
                 plan=None; following=None; prepared_carry=None; request_prev=prev
+                carry_expected=-(-len(work.paragraphs)//max(1,self._local_cap())) if carry is not None else 0
                 if carry is not None:
                     request_prev=self._roll_context(prev,carry['context'],context_chars)
                     self._chunk_prev=request_prev
@@ -2353,10 +2379,9 @@ class TranslationWorker(QThread):
                                             prompt_version=PROMPT_VERSION)
                         kept_map[following.index]=pending
                         dynamic_carry[following.index]=prepared_carry
-                        if self._chunk_local_requests>plan[2] or self._quality_pids(c,text):
+                        if self._chunk_local_requests>plan[2]:
                             dynamic_disabled=True
-                    if carry is not None and (self._chunk_exclusions or self._chunk_local_requests>-(-len(work.paragraphs)//max(1,self._local_cap()))
-                                              or self._quality_pids(c,text)):
+                    if carry is not None and (self._chunk_exclusions or self._chunk_local_requests>carry_expected):
                         dynamic_disabled=True
                 except TranslationCancelled:
                     if partial_base is None:
@@ -2378,7 +2403,7 @@ class TranslationWorker(QThread):
                                             error_type=e.kind.value, error_message=str(e), prompt_version=PROMPT_VERSION)
                     detail=str(e).replace('\n',' ')[:500]
                     elapsed=self._note_chunk_time(chunk_started)
-                    self._eta_note(c.index, elapsed, partial_base is None and c.index not in known_trouble)
+                    self._eta_note(c.index, elapsed, (partial_base is None or carry is not None) and c.index not in known_trouble)
                     self.issue.emit(f'청크 {i+1}/{total} · 실패 · {elapsed:.1f}초')
                     trail=getattr(e,'trail',None)
                     if trail and len(trail)>1:
@@ -2459,9 +2484,11 @@ class TranslationWorker(QThread):
                     pass
                 self.provider_chunks[used_provider]=self.provider_chunks.get(used_provider,0)+1
                 elapsed=self._note_chunk_time(chunk_started)
-                self._eta_note(c.index, elapsed, partial_base is None and c.index not in known_trouble)
+                self._eta_note(c.index, elapsed, (partial_base is None or carry is not None) and c.index not in known_trouble)
                 local_n=getattr(self,'_chunk_local_requests',0)
                 quality_left=self._quality_pids(c,text)
+                if quality_left and (plan or carry is not None):
+                    dynamic_disabled=True
                 if quality_left:
                     self.issue.emit(f'청크 {i+1}/{total} · 정비 미해결 {len(quality_left)}문단 · '+', '.join(f'P{x:06d}' for x in sorted(quality_left)[:6]))
                 self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else ('번역 저장 · 정비 대기' if quality_left else '완료'))+f' · {elapsed:.1f}초'
