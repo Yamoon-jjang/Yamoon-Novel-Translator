@@ -729,7 +729,8 @@ def fix_heading_number(body: str, source: str) -> str:
 def tidy_saved(body: str, pid: int, source: str = '') -> str:
     """A saved paragraph as the result shows and writes it: ID pieces out (v2.6.11, JSON keys
     v2.7.53), a chapter number back as in the source (v2.7.53). The stored text is unchanged."""
-    return fix_heading_number(strip_id_residue(body, pid, source), source)
+    from .brace_cleanup import clean_extra_braces
+    return fix_heading_number(clean_extra_braces(source, strip_id_residue(body, pid, source), pid), source)
 
 
 # ---------------------------------------------------------------- 문단 밀림 감지
