@@ -6,6 +6,7 @@ import time
 from collections import deque
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
 from .. import resume_work
+from ..result_names import result_name, translation_state
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, QLabel,
                                QPushButton, QFileDialog, QProgressBar, QMessageBox, QPlainTextEdit,
                                QSizePolicy, QCheckBox, QApplication, QTabWidget, QTableWidget,
@@ -86,7 +87,7 @@ def _size(path) -> int:
 
 
 def is_unfinished_translation(path) -> bool:
-    return Path(path).name.lower().endswith('.ko.partial.txt')
+    return translation_state(path) == '.partial'
 
 
 def refined_output_path(source, out_dir=None) -> Path:
@@ -94,7 +95,8 @@ def refined_output_path(source, out_dir=None) -> Path:
     book.ko.refined.txt) only get '.refined' added, never a second '.ko'."""
     source=Path(source); stem=source.stem
     low=stem.lower()
-    suffix='.refined.txt' if low.endswith(('.ko','.ko.partial','.ko.refined')) or '.ko.refined' in low else '.ko.refined.txt'
+    match=result_name(source)
+    suffix='.refined.txt' if (match and match['ext'].lower()=='txt') or low.endswith(('.ko','.ko.partial','.ko.refined')) or '.ko.refined' in low else '.ko.refined.txt'
     # The app-wide output folder holds every result, refinement included.
     return Path(out_dir or source.parent)/(stem+suffix)
 
@@ -423,10 +425,10 @@ class RefinementRunDialog(QDialog):
         hand after a question, or by 재정비 자동 시작) nor a TXT too large to refine (v2.6.1)."""
         out=[]
         result=getattr(host,'last_result_path',None)
-        if result and Path(result).is_file() and Path(result).name.lower().endswith('.ko.txt'):
+        if result and Path(result).is_file() and translation_state(result)=='':
             out.append(Path(result))
         existing=getattr(host,'source_path',None)
-        if existing and Path(existing).is_file() and not Path(existing).name.lower().endswith('.ko.partial.txt'):
+        if existing and Path(existing).is_file() and not is_unfinished_translation(existing):
             out.append(Path(existing))
         return [p for p in out if _size(p) < MAX_REFINEMENT_BYTES]
 

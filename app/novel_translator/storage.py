@@ -5,6 +5,7 @@ import zlib
 import uuid
 import re
 import sqlite3
+import stat
 from pathlib import Path
 from contextlib import contextmanager
 import time
@@ -410,39 +411,133 @@ class Database:
     def _output_key(path) -> str:
         return os.path.normcase(str(Path(path).resolve()))
 
-    def output_can_replace(self, project_id: int, path: Path, *, require_owned: bool = False) -> bool:
-        """An unknown, externally modified, or other job's output must never be retired."""
-        key = self._output_key(path)
-        with self.connect() as con:
-            row = con.execute('SELECT * FROM job_outputs WHERE path_key=?', (key,)).fetchone()
-        if row is not None and row['project_id'] != project_id:
-            return False
-        if require_owned and row is None:
-            return False
+    @staticmethod
+    def _output_state(path: Path) -> str:
+        """Do not confuse a permission error, directory or dangling link with absence."""
         try:
-            if not Path(path).exists():
-                return not require_owned
-            if row is None or not Path(path).is_file():
-                return False
-            return self.file_digest(path) in {row['committed_sha'], row['pending_sha']} - {''}
+            return 'file' if stat.S_ISREG(Path(path).lstat().st_mode) else 'blocked'
+        except FileNotFoundError:
+            return 'missing'
         except OSError:
-            return False
+            return 'blocked'
 
-    def reserve_output(self, project_id: int, path: Path, digest: str) -> None:
-        """Persist intent before file replacement; either old or new bytes can be recognized
-        after interruption between the filesystem replace and the final DB commit."""
-        if not self.output_can_replace(project_id, path):
-            raise FileExistsError(f'output is not owned by this job: {path}')
+    def _output_row(self, con, path):
+        return con.execute('SELECT * FROM job_outputs WHERE path_key=?',
+                           (self._output_key(path),)).fetchone()
+
+    def _released_output(self, con, row, protected_uids) -> bool:
+        """Only a missing, committed path of a completed, unprotected job can be reused."""
+        if row is None or row['pending_sha'] or not row['committed_sha']:
+            return False
+        owner = con.execute('SELECT job_uid FROM projects WHERE id=?',
+                            (row['project_id'],)).fetchone()
+        if owner is None or owner['job_uid'] in protected_uids:
+            return False
+        pid = row['project_id']
+        return bool(con.execute('SELECT 1 FROM chunks WHERE project_id=? LIMIT 1', (pid,)).fetchone()
+                    and not con.execute("SELECT 1 FROM chunks WHERE project_id=? AND status<>'COMPLETED' LIMIT 1",
+                                        (pid,)).fetchone())
+
+    def _inspect_output(self, con, project_id, path, *, require_owned=False,
+                        reclaim=False, protected_uids=()):
+        """Return (allowed, current file digest or None, row) without mutating anything."""
+        row = self._output_row(con, path)
+        own = row is not None and row['project_id'] == project_id
+        state = self._output_state(path)
+        if state == 'missing':
+            allowed = not require_owned and (row is None or own or
+                       (reclaim and self._released_output(con, row, protected_uids)))
+            return allowed, None, row
+        if state != 'file' or not own:
+            return False, None, row
+        try:
+            digest = self.file_digest(path)
+            return digest in {row['committed_sha'], row['pending_sha']} - {''}, digest, row
+        except OSError:
+            return False, None, row
+
+    def output_can_replace(self, project_id: int, path: Path, *, require_owned: bool = False) -> bool:
+        """Strict ownership check used for existing files and legacy callers."""
+        with self.connect() as con:
+            return self._inspect_output(con, project_id, path, require_owned=require_owned)[0]
+
+    def owned_output_paths(self, project_id: int) -> list[Path]:
+        with self.connect() as con:
+            rows = con.execute('SELECT path FROM job_outputs WHERE project_id=? ORDER BY id DESC',
+                               (project_id,)).fetchall()
+        return [Path(row['path']) for row in rows]
+
+    def reserve_output_family(self, project_id: int, group, path: Path, digest: str,
+                              *, reclaim=False, protected_uids=()):
+        """Check the whole family and reserve its actual target in one DB transaction.
+
+        Missing, eligible old rows are released only when this reservation succeeds.
+        An interrupted prior write recognized by its pending hash becomes the committed
+        predecessor before replacing the write intent. No chunk or project is changed.
+        """
+        path = Path(path)
+        group = tuple(Path(p) for p in group)
+        if path not in group:
+            raise ValueError('output target is not in its family')
         key = self._output_key(path)
         with self.connect() as con:
-            row = con.execute('SELECT project_id FROM job_outputs WHERE path_key=?', (key,)).fetchone()
-            if row is None:
+            con.execute('BEGIN IMMEDIATE')
+            inspected = []
+            for member in group:
+                allowed, previous, row = self._inspect_output(
+                    con, project_id, member, reclaim=reclaim, protected_uids=protected_uids)
+                if not allowed:
+                    raise FileExistsError(f'output family is occupied: {member}')
+                inspected.append((member, previous, row))
+            for member, previous, row in inspected:
+                if row is not None and row['project_id'] != project_id:
+                    # _inspect_output permits this only for a genuinely absent old path.
+                    if self._output_state(member) != 'missing':
+                        raise FileExistsError(f'output appeared during reservation: {member}')
+                    con.execute('DELETE FROM job_outputs WHERE id=?', (row['id'],))
+            _, previous, row = next(item for item in inspected if item[0] == path)
+            if row is None or row['project_id'] != project_id:
                 con.execute('INSERT INTO job_outputs(project_id,path_key,path,pending_sha) VALUES(?,?,?,?)',
                             (project_id, key, str(path), digest))
-            elif row['project_id'] != project_id:
-                raise FileExistsError(f'output is owned by another job: {path}')
             else:
-                con.execute('UPDATE job_outputs SET pending_sha=? WHERE path_key=?', (digest, key))
+                con.execute('UPDATE job_outputs SET path=?,committed_sha=?,pending_sha=? WHERE path_key=?',
+                            (str(path), previous or row['committed_sha'], digest, key))
+            return previous
+
+    def reserve_output(self, project_id: int, path: Path, digest: str) -> None:
+        """Legacy single-target API; retain strict ownership."""
+        self.reserve_output_family(project_id, (path,), path, digest)
+
+    def abandon_output_intent(self, project_id: int, path: Path, digest: str) -> None:
+        """Only for a positively detected pre-publication collision, not an I/O failure."""
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = self._output_row(con, path)
+            if row is None or row['project_id'] != project_id or row['pending_sha'] != digest:
+                return
+            if row['committed_sha']:
+                con.execute("UPDATE job_outputs SET pending_sha='' WHERE id=?", (row['id'],))
+            else:
+                con.execute('DELETE FROM job_outputs WHERE id=?', (row['id'],))
+
+    def retire_partial_output(self, project_id: int, path: Path) -> bool:
+        """Retire this exact partial only after a durable full result; release its row."""
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = self._output_row(con, path)
+            if row is None or row['project_id'] != project_id or row['pending_sha']:
+                return False
+            state = self._output_state(path)
+            if state != 'missing':
+                allowed, _, _ = self._inspect_output(con, project_id, path, require_owned=True)
+                if not allowed:
+                    return False
+                try:
+                    Path(path).unlink()
+                except OSError:
+                    return False
+            con.execute('DELETE FROM job_outputs WHERE id=?', (row['id'],))
+            return True
 
     def commit_output(self, project_id: int, path: Path, digest: str) -> None:
         if self.file_digest(path) != digest:

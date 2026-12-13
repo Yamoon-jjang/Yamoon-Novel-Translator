@@ -72,7 +72,11 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
             entry['job_uid'] = str(job_uid)
         # A result path identifies its current publication; equal text alone does not
         # identify a translation job. Keep distinct paths even for identical text.
-        links = [r for r in _load(root) if r.get('path') != entry['path']]
+        # Retain the bounded historical digest of a different bound publication.
+        # A moved old TXT can still find its own reference; identical digests of
+        # different jobs remain ambiguous unless the current path identifies one.
+        links = [r for r in _load(root) if r.get('path') != entry['path'] or
+                 (job_uid and r.get('job_uid') and r['job_uid'] != job_uid)]
         links.insert(0, entry)
         save_json(_store(root), {'schema': 1, 'links': links[:MAX_LINKS]})
         return True
@@ -80,12 +84,42 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
         return False
 
 
+def _current_output_owner(path, root: Path | None):
+    """Read only the exact output row; do not reopen/migrate the translation database.
+    A reused path must not adopt a prior job's reference in the publication/link gap.
+    """
+    import os
+    import sqlite3
+    from .storage import TRANSLATION_DB_NAME
+    db_path=Path(root or DATA_DIR)/TRANSLATION_DB_NAME
+    if not db_path.is_file():
+        return None
+    con=None
+    try:
+        con=sqlite3.connect(db_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)
+        row=con.execute('SELECT p.job_uid FROM job_outputs o JOIN projects p ON p.id=o.project_id WHERE o.path_key=?',
+                        (os.path.normcase(str(Path(path).resolve())),)).fetchone()
+        return row[0] if row else None
+    except (OSError,sqlite3.Error):
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
 def find_reference(path, text: str, root: Path | None = None) -> dict | None:
     """Prefer an exact path and revision; never guess between distinct job owners."""
     links = _load(root)
+    if not links:
+        return None
     digest = text_digest(text)
     key = _path_key(path)
-    exact = next((r for r in links if r.get('path') == key), None)
+    owner = _current_output_owner(path, root)
+    exact = next((r for r in links if r.get('path') == key and
+                  (not owner or r.get('job_uid') == owner)), None)
+    if owner and exact is None:
+        # Do not reuse another publication's reference, even for identical text.
+        return None
     if exact is not None and exact.get('sha256') == digest:
         return exact
     if exact is not None and exact.get('job_uid'):

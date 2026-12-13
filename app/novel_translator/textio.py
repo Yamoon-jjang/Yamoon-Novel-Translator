@@ -356,3 +356,59 @@ def atomic_write_text(path: Path, text: str, encoding: str='utf-8-sig', newline:
         except Exception:
             pass
     tmp.replace(path)
+
+
+def atomic_write_owned_text(path: Path, text: str, expected_sha: str | None) -> None:
+    """Publish a DB-reserved TXT. A new target is installed without overwriting a late arrival.
+
+    Existing targets are rechecked against their reserved bytes immediately before replacing.
+    On an ordinary I/O failure, leave the DB intent available for recovery.
+    """
+    import hashlib
+    import os
+    import stat
+    import tempfile
+    path = Path(path)
+    fd, name = tempfile.mkstemp(prefix='.nt-result-', suffix='.tmp', dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8-sig', newline='\r\n') as f:
+            f.write(text.replace('\r\n', '\n').replace('\r', '\n'))
+            f.flush()
+            os.fsync(f.fileno())
+        if expected_sha is None:
+            # Windows rename is no-replace; POSIX rename is not. A same-directory
+            # hard link publishes the already flushed bytes without clobbering.
+            try:
+                if os.name == 'nt':
+                    os.rename(tmp, path)
+                else:
+                    os.link(tmp, path)
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                # Windows may report ACCESS_DENIED for an occupied directory.
+                # Only reclassify if lstat positively confirms the late arrival.
+                try:
+                    path.lstat()
+                except OSError:
+                    raise exc
+                raise FileExistsError(f'output appeared before publication: {path}') from exc
+        else:
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise FileExistsError(f'output changed before publication: {path}')
+                h = hashlib.sha256()
+                with path.open('rb') as f:
+                    for block in iter(lambda: f.read(1024 * 1024), b''):
+                        h.update(block)
+                if h.hexdigest() != expected_sha:
+                    raise FileExistsError(f'output changed before publication: {path}')
+            except FileNotFoundError as exc:
+                raise FileExistsError(f'output disappeared before publication: {path}') from exc
+            os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass

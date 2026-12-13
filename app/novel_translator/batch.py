@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 import re
+from .result_names import result_name
 
 GENERATED_SUFFIXES = ('.ko.txt', '.ko.partial.txt', '.ko.failed.txt', '.ko.pdf', '.ko.epub')
 SUMMARY_NAME = '번역_요약.txt'
@@ -13,7 +14,9 @@ KEEP_OLD_SUMMARIES = 5
 
 def is_generated_txt(path: Path) -> bool:
     low=path.name.lower()
-    return low.endswith(GENERATED_SUFFIXES) or path.name == SUMMARY_NAME or bool(_OLD_SUMMARY.match(path.name))
+    match=result_name(path)
+    return (low.endswith(GENERATED_SUFFIXES) or bool(match and match['number'])
+            or path.name == SUMMARY_NAME or bool(_OLD_SUMMARY.match(path.name)))
 
 
 def keep_summary_aside(summary: Path) -> Path | None:
