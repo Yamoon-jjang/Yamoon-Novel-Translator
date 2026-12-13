@@ -140,9 +140,6 @@ class TranslationWorker(QThread):
         # range by itself (see _note_wide_request, v2.7.41).
         self._adapt_cap=self.local_max_paragraphs; self._adapt_clean=0
         self.local_structured=bool(local_cfg.get('structured_output', True))
-        self._short_group_enabled=local_cfg.get('adaptive_short_groups',True) is True
-        self._short_group_clean=0; self._short_group_near=0; self._short_group_blocked=False
-        self._adapt_near_clean=0
         self.local_sampling=str(local_cfg.get('sampling') or 'recommended')
         self.thinking_level=str(self._mode_cfg.get('thinking_level') or '').strip().lower() or None
         self.context_chars=max(500,int(self._mode_cfg.get('context_chars', {'quality':5000,'balanced':3000,'speed':1800}.get(self.mode_id,3000))))
@@ -575,54 +572,20 @@ class TranslationWorker(QThread):
     LOCAL_ADAPT_STEP = 2
     LOCAL_ADAPT_RAISE_AFTER = 30
 
-    # Experimental extension for the primary local engine only.
-    LOCAL_SHORT_MAX = 36
-    LOCAL_SHORT_TOKENS = 1200
-    LOCAL_SHORT_AVG = 32
-    LOCAL_SHORT_CLEAN = 8
-    LOCAL_SHORT_NEAR = 2
-    LOCAL_NEAR_RAISE_AFTER = 12
-
-    def _short_group_active(self):
-        return (getattr(self,'_short_group_enabled',False)
-                and getattr(self,'local_structured',False)
-                and self.local_max_paragraphs==self.LOCAL_DEFAULT_PARAGRAPHS
-                and self.engine_order()[0]=='local'
-                and not getattr(self,'_wide_stepped_down',False))
-
-    def _short_group_size_ok(self,chunk):
-        n=len(chunk.paragraphs)
-        tokens=chunk.estimated_tokens
-        return (0<tokens<=self.LOCAL_SHORT_TOKENS and n>0
-                and tokens<=n*self.LOCAL_SHORT_AVG
-                and all(getattr(p,'translatable',True) for p in chunk.paragraphs))
-
-    def _local_request_cap(self,orch,chunk,depth):
-        cap=self._local_cap()
-        if (getattr(orch,'provider_id','')!='local' or depth!=0
-                or not self._short_group_active() or cap!=self.LOCAL_DEFAULT_PARAGRAPHS
-                or getattr(self,'_retry_pass','') or getattr(self,'_short_group_blocked',False)
-                or not self.LOCAL_DEFAULT_PARAGRAPHS<len(chunk.paragraphs)<=self.LOCAL_SHORT_MAX
-                or not self._short_group_size_ok(chunk)
-                or getattr(self,'_short_group_clean',0)<self.LOCAL_SHORT_CLEAN
-                or getattr(self,'_short_group_near',0)<self.LOCAL_SHORT_NEAR):
-            return cap
-        return len(chunk.paragraphs)
-
-    def _observe_short_group(self,chunk,ok):
-        if not self._short_group_active(): return
-        n=len(chunk.paragraphs)
-        if not ok:
-            self._short_group_clean=0; self._short_group_near=0
-            self._adapt_near_clean=0
-            if n>self.LOCAL_DEFAULT_PARAGRAPHS:
-                self._short_group_blocked=True
-                self.issue.emit(f'{self._chunk_label} · 짧은 청크 통합 요청 검증 실패 · 이 파일은 기존 문단 상한과 복구 방식 유지')
-            return
-        if not self._short_group_size_ok(chunk) or n<15:
-            return
-        self._short_group_clean+=1
-        if n>=26: self._short_group_near+=1
+    def _local_request_detail(self):
+        """Explain counted worker calls; provider-internal retries are separate.
+        No translation or planning behavior is changed by this log."""
+        if getattr(self,'_chunk_local_requests',0)<=1: return ''
+        plans=getattr(self,'_chunk_local_plans',[])
+        sizes=getattr(self,'_chunk_local_sizes',[])
+        items=[f'사전 분할 {n}문단/{cap}상한 → {groups}묶음' for n,cap,groups in plans[:3]]
+        if len(plans)>3: items.append(f'외 {len(plans)-3}건')
+        if sizes:
+            normal=sum(not recovery for _,recovery in sizes)
+            retry=len(sizes)-normal
+            items.append(f'일반 {normal}회'+(f'·복구 {retry}회' if retry else ''))
+            items.append('요청 문단 '+','.join(str(n) for n,_ in sizes[:8])+('…' if len(sizes)>8 else ''))
+        return ' · '+' / '.join(items) if items else ''
 
     def _local_cap(self) -> int:
         cap=self.local_max_paragraphs
@@ -646,7 +609,7 @@ class TranslationWorker(QThread):
         if not hasattr(self,'_adapt_cap'):
             self._adapt_cap=top; self._adapt_clean=0
         if misfit:
-            self._adapt_clean=0; self._adapt_near_clean=0
+            self._adapt_clean=0
             if size > floor and self._adapt_cap > floor:
                 before=self._adapt_cap
                 self._adapt_cap=max(floor, min(self._adapt_cap, size)-self.LOCAL_ADAPT_STEP)
@@ -656,15 +619,10 @@ class TranslationWorker(QThread):
         if self._adapt_cap >= top:
             return
         self._adapt_clean+=1
-        if self._short_group_active() and size>=self._adapt_cap-2:
-            self._adapt_near_clean=getattr(self,'_adapt_near_clean',0)+1
-        else:
-            self._adapt_near_clean=0
-        if (self._adapt_clean >= self.LOCAL_ADAPT_RAISE_AFTER or
-                self._adapt_near_clean>=self.LOCAL_NEAR_RAISE_AFTER):
-            before=self._adapt_cap; clean=self._adapt_clean
-            self._adapt_cap=min(top, self._adapt_cap+self.LOCAL_ADAPT_STEP); self._adapt_clean=0; self._adapt_near_clean=0
-            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {clean}번 이어짐 · 묶음 상한 {before}→{self._adapt_cap}문단'
+        if self._adapt_clean >= self.LOCAL_ADAPT_RAISE_AFTER:
+            before=self._adapt_cap
+            self._adapt_cap=min(top, self._adapt_cap+self.LOCAL_ADAPT_STEP); self._adapt_clean=0
+            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {self.LOCAL_ADAPT_RAISE_AFTER}번 이어짐 · 묶음 상한 {before}→{self._adapt_cap}문단'
                             +(' (최대치에서 고정)' if self._adapt_cap>=top else ''))
 
     def _note_wide_request(self, chunk, error=None) -> None:
@@ -704,28 +662,20 @@ class TranslationWorker(QThread):
         wide=local and not recovery
         if local:
             self._chunk_local_requests=getattr(self,'_chunk_local_requests',0)+1   # shown on the chunk's log line (v2.7.41)
+            # Diagnostic only: distinguish ordinary groups from recovery requests.
+            self.__dict__.setdefault('_chunk_local_sizes',[]).append((len(chunk.paragraphs),bool(recovery)))
         try:
             result=self._call_orch_once(orch, chunk, prev, recovery, reason)
         except ProviderError as e:
             if wide:
-                self._observe_short_group(chunk,False)
-                if self._short_group_active() and not self._is_misfit(e):
-                    self._adapt_clean=0; self._adapt_near_clean=0
-                else:
-                    self._note_wide_request(chunk, e)
+                self._note_wide_request(chunk, e)
             if local and is_loop_error(e):
                 self._chunk_loops += 1
                 self.issue.emit(f'{self._chunk_label} · {self._part_label(chunk)} · 로컬 LLM이 같은 말을 반복해 끊음 '
                                 f'({self._chunk_loops}/{self.MAX_LOOPS_PER_CHUNK}회 · 넘으면 이 청크는 다음 엔진 또는 원문 유지)')
             raise
         if wide:
-            clean=(not result[2] and not getattr(orch,'last_excluded',None)
-                   and not getattr(self,'_chunk_exclusions',None))
-            self._observe_short_group(chunk,clean)
-            if self._short_group_active() and not clean:
-                self._adapt_clean=0; self._adapt_near_clean=0
-            else:
-                self._note_wide_request(chunk)
+            self._note_wide_request(chunk)
         return result
 
     def _call_orch_once(self, orch, chunk, prev: str, recovery: bool, reason: str = 'format'):
@@ -1532,13 +1482,11 @@ class TranslationWorker(QThread):
         # consecutive groups of at most N paragraphs from the start instead of finding
         # the limit by failing. Chunk boundaries (and so resume/memory) are unchanged, and the
         # groups are ordinary requests (same depth), not recovery retries.
-        cap=self._local_request_cap(orch,chunk,depth)
-        if getattr(orch,'provider_id','')=='local' and cap>self._local_cap():
-            self.issue.emit(f'{self._chunk_label} · 짧은 청크 통합 요청 · {len(chunk.paragraphs)}문단 · 원문 추정 {chunk.estimated_tokens:,}토큰 · 기존 검증 유지')
+        cap=self._local_cap()
         if getattr(orch,'provider_id','')=='local' and cap and len(chunk.paragraphs) > cap and depth < 4:
             parts=self._paragraph_groups(chunk, cap)
             self._announce('local', f'문단 {len(chunk.paragraphs)}개를 {len(parts)}묶음(묶음당 최대 {cap}문단)으로 나눠 요청')
-            self.__dict__.setdefault('_chunk_local_plans',[]).append(f'사전 분할 {len(chunk.paragraphs)}문단/{cap}상한 → {len(parts)}묶음')
+            self.__dict__.setdefault('_chunk_local_plans',[]).append((len(chunk.paragraphs),cap,len(parts)))
             return self._translate_parts(orch,parts,prev,depth-1)   # same depth: not a recovery request
         try:
             return self._call_orch(orch, chunk, prev, depth > 0 or fine, self._retry_pass if fine else 'format')
@@ -2310,7 +2258,7 @@ class TranslationWorker(QThread):
                         self.eta_left.discard(c.index)
                         self.progress.emit(i+1, total, '저장된 번역 사용'); continue
                 self._chunk_exclusions=[]; self._chunk_fallback_used=False; self._fallback_chain=[]; self._chunk_requests=0; self._chunk_loops=0
-                self._chunk_local_requests=0; self._chunk_local_plans=[]
+                self._chunk_local_requests=0; self._chunk_local_plans=[]; self._chunk_local_sizes=[]
                 self._pending_traces=[]; self._chunk_label=f'청크 {i+1}/{total}'; self._chunk_prev=prev
                 chunk_started=time.monotonic(); self._chunk_paused_base=self._paused_seconds
                 # Label the engine that will actually be asked first (engine order, skipping one that is down).
@@ -2437,8 +2385,7 @@ class TranslationWorker(QThread):
                 if quality_left:
                     self.issue.emit(f'청크 {i+1}/{total} · 정비 미해결 {len(quality_left)}문단 · '+', '.join(f'P{x:06d}' for x in sorted(quality_left)[:6]))
                 self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else ('번역 저장 · 정비 대기' if quality_left else '완료'))+f' · {elapsed:.1f}초'
-                                +(f' · 로컬 요청 {local_n}회' if local_n>1 else '')
-                                +(' · '+' / '.join(self._chunk_local_plans[:3]) if local_n>1 and self._chunk_local_plans else ''))
+                                +(f' · 로컬 요청 {local_n}회' if local_n>1 else '')+self._local_request_detail())
                 usage=self.usage_summary()
                 backup_note=' · 막힌 문단은 보조 엔진이 처리' if self._chunk_fallback_used else ''
                 self.api_state.emit(f'{self._label(used_provider)} · {used_model} · {(self._gemini_key_description(key_id) if used_provider=="gemini" else key_id)} · 정상{backup_note}' + (f' · {usage.split(" · ")[0]}' if usage else ''))
