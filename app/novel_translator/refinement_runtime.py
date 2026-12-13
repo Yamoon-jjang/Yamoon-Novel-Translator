@@ -856,7 +856,8 @@ def finalize_body(original: str, body: str, punct: bool = False, quote_style: st
     indent = _LEAD_SPACE.match(original or '').group(0)
     tail = _TRAIL_SPACE.search(original or '').group(0)      # the end of a line too (v2.6.2 보완)
     core = _TRAIL_SPACE.sub('', _LEAD_SPACE.sub('', body or '', count=1), count=1)
-    text = indent + core + tail
+    from .brace_cleanup import clean_extra_braces
+    text = indent + clean_extra_braces(original, core) + tail
     if punct:
         text = korean_punctuation(text, quote_style)
     return restore_marks(original, text)   # the original's invisible marks (v2.6.3)

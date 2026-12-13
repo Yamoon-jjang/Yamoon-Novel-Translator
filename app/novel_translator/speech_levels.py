@@ -319,15 +319,28 @@ def gender_block(genders: dict | None) -> str:
         return ''
     return ('[CHARACTER GENDERS — from an earlier reading of the book]\n'
             + '\n'.join(f'- {n}: {"male" if g == "male" else "female"}' for n, g in rows[:60])
-            + '\nA male speaker calls an older woman 누나 and an older man 형; a female speaker calls them 언니 and 오빠.')
+            + '\nFor elder-sibling kinship calls, a male speaker uses 누나/형, a female speaker 언니/오빠; the actual relationship and scene determine the form. Do not infer kinship or register from gender alone.')
 
 
 def add_genders(user_prompt: str, genders: dict | None) -> str:
     """The speech-table question with the character genders added (before the level list)."""
     block = gender_block(genders)
-    if not block or '[KOREAN SPEECH LEVELS]' not in user_prompt:
-        return user_prompt
-    return user_prompt.replace('[KOREAN SPEECH LEVELS]', block + '\n\n[KOREAN SPEECH LEVELS]', 1)
+    if not block: return user_prompt
+    for marker in ('[KOREAN SPEECH LEVELS]','[ASSESSMENT — in order]'):
+        if marker in user_prompt:
+            return user_prompt.replace(marker,block+'\n\n'+marker,1)
+    return user_prompt
+
+
+def add_analysis_background(user_prompt: str, overview: str) -> str:
+    """Small, advisory prefix from the existing overview; no genre classifier."""
+    from .book_overview import analysis_background
+    block=analysis_background(overview)
+    if not block: return user_prompt
+    for marker in ('[KOREAN SPEECH LEVELS]','[ASSESSMENT — in order]'):
+        if marker in user_prompt:
+            return user_prompt.replace(marker,block+'\n\n'+marker,1)
+    return user_prompt
 
 
 def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool = False) -> tuple[str, str]:
@@ -875,6 +888,7 @@ def render_instruction(rows, genders: dict | None = None, mode: str | None = Non
         '3. Preserve the meaning and order of each source paragraph, including distinct spoken replies and actions. Natural phrasing is allowed; never copy previous text or headings, or append unrelated text.'
     ]
     if rows:
+        from .address_evidence import source_calls
         body=[]
         for r in rows:
             note=str(r.get('note') or '')
@@ -882,14 +896,19 @@ def render_instruction(rows, genders: dict | None = None, mode: str | None = Non
             tagged=note.split(' · ',1)[0] if note.startswith('원문호칭:') else ''
             parts=[]
             if mode=='fixed' and r['level']!=CONTEXT_LEVEL: parts.append(r['level'])
-            if r.get('address'): parts.append('호칭 '+r['address']+(' ('+tagged+')' if tagged else ''))
+            if r.get('address'):
+                calls=source_calls(note,r['address'])
+                if calls:
+                    parts.extend('호칭 '+a+' (원문호칭:'+o+')' for o,a in calls)
+                else:
+                    parts.append('호칭 '+r['address']+(' ('+tagged+')' if tagged else ''))
             # In model mode relationship guesses and fixed levels never enter the prompt.
             if mode=='fixed' and note and not auto: parts.append(note)
             if parts: body.append(f"- {r['speaker']} → {r['listener']}: "+', '.join(parts))
         if body:
             policy.append('PAIR GUIDANCE:\n'+'\n'.join(body))
         if any(r.get('address') for r in rows):
-            policy.append('Use a listed 호칭 only for the actual speaker and addressee and matching source meaning (원문호칭 if specified). Keep it consistent; do not insert it, replace a different title or pronoun, or use it for self-reference. If the proposed call contradicts the actual relationship, translate the source naturally.')
+            policy.append('Use a listed 호칭 only for the actual speaker and addressee and matching source meaning (원문호칭 if specified). Keep it consistent; do not insert it, replace a different title or pronoun, or use it for self-reference. If the proposed call contradicts the actual relationship, period, identity, or meaning in the current scene, translate the source naturally; alternative source calls are not interchangeable.')
         roles={r['speaker'] for r in rows}|{r['listener'] for r in rows}
         if NARRATOR in roles or roles & {ko for lang,pairs in ROLE_TERMS.items() if lang!='ko' for ko,_ in pairs}:
             policy.append(f'{NARRATOR} is the first-person narrator; family roles identify people in that dialogue.')

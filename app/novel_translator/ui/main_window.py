@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QFileDialog,
     QPlainTextEdit,QProgressBar,QFrame,QMessageBox,QTabWidget,QTableWidget,QTableWidgetItem,
     QHeaderView,QCheckBox,QFormLayout,QAbstractItemView,QGridLayout,QSizePolicy,
-    QAbstractButton,QTabBar,QDialog
+    QAbstractButton,QTabBar,QDialog,QBoxLayout,QLayout
 )
 from ..profiles import ProfileManager
 from ..textio import decode_txt_bytes, atomic_write_text, directory_writable, read_txt_sample, read_source_file, ENCODING_CHOICES, saved_encoding, damaged_text_reason
@@ -228,6 +228,7 @@ class SpeechExtractThread(QThread):
         from ..speech_levels import MAX_ROWS, add_genders, settle_votes
         errors=[]; used=set(); requests=0
         genders=dict(getattr(self,"cached_genders",{}) or {})
+        background=str(getattr(self,'cached_overview','') or '')
         scene_mode=bool(getattr(self,'phase3_samples',None))
         phase6_votes=[]
         if scene_mode:
@@ -245,9 +246,17 @@ class SpeechExtractThread(QThread):
             if ov:
                 self.overview_done.emit(ov)
                 genders=ov.get('genders') or genders
-        if genders or getattr(self,'phase2_gender',False):
+                background=str(ov.get('overview') or '')
+        if genders or background or getattr(self,'phase2_gender',False):
+            from ..speech_levels import add_analysis_background
             def add(pairs):
-                return [(sp,_phase2_speech_prompt(add_genders(up,genders)) if getattr(self,'phase2_gender',False) and not scene_mode else add_genders(up,genders)) for sp,up in pairs]
+                result=[]
+                for sp,up in pairs:
+                    up=add_analysis_background(add_genders(up,genders),background)
+                    if getattr(self,'phase2_gender',False) and not scene_mode:
+                        up=_phase2_speech_prompt(up)
+                    result.append((sp,up))
+                return result
             self.prompts=add(self.prompts); self.fallback_prompts=add(self.fallback_prompts)
             self.local_prompts=add(self.local_prompts); self.local_fallback_prompts=add(self.local_fallback_prompts)
 
@@ -721,7 +730,8 @@ class ElidedLabel(QLabel):
         super().resizeEvent(event);self.setText(self._full_text)
 
 class BottomWidthLabel(ElidedLabel):
-    """Stable preferred width for status, bounded actual width for a running clock."""
+    """One-line readout: prefer actual text, but never force the row to wrap."""
+    PAD = 6
     def __init__(self,text='',parent=None,preferred=None,minimum=0,maximum=320):
         self._preferred_width=preferred
         self._minimum_width=minimum
@@ -740,15 +750,38 @@ class BottomWidthLabel(ElidedLabel):
         return hint
 
     def minimumSizeHint(self):
-        hint=super().minimumSizeHint(); hint.setWidth(self._minimum_width); return hint
+        hint=super().minimumSizeHint()
+        width=self._minimum_width
+        if not width and getattr(self,'_full_text',''):
+            width=min(100,self.fontMetrics().horizontalAdvance(self._full_text)+self.PAD)
+        hint.setWidth(width)
+        return hint
 
     def setText(self,text):
-        super().setText(text)
-        if self._preferred_width is None:
-            # Keep elapsed time readable; when genuinely narrow, only the tail elides.
-            width=self.fontMetrics().horizontalAdvance(str(text))+self.PAD+6 if text else 0
-            self.setMinimumWidth(min(220,width))
+        self._full_text=str(text); self.setToolTip(self._full_text)
+        room=max(1,self.width()-self.PAD)
+        shown=self._full_text
+        if self.fontMetrics().horizontalAdvance(shown)>room:
+            compact=shown.replace('남은 예상 약 ', '남은 약 ').replace('미번역 재시도 남은 약 ', '재시도 약 ')
+            if self.fontMetrics().horizontalAdvance(compact)>room:
+                compact=compact.replace(' · 남은 약 ', ' · 남은 ').replace(' 청크 · ', ' · ')
+            shown=compact
+        QLabel.setText(self,self.fontMetrics().elidedText(shown,self._mode,room))
         self.updateGeometry()
+
+
+class ResponsiveBottomBar(QWidget):
+    """A single horizontal row at every supported window width."""
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+        self.left=QHBoxLayout(); self.right=QHBoxLayout()
+        for group in (self.left,self.right):
+            group.setContentsMargins(0,0,0,0); group.setSpacing(4)
+        self._box=QHBoxLayout(self)
+        self._box.setContentsMargins(0,0,0,0); self._box.setSpacing(5)
+        self._box.addLayout(self.left,1); self._box.addLayout(self.right)
+        self._box.setAlignment(self.right,Qt.AlignRight)
 
 
 # Phase 2: bounded source coverage and unambiguous script aliases. No additional AI calls.
@@ -1468,6 +1501,11 @@ class MainWindow(QMainWindow):
         nrow.addWidget(self.name_option_label); nrow.addWidget(self.name_option,1); nrow.addStretch(1); tv.addLayout(nrow)
         self.term_table=HistoryTable(self,'terms',2); self.term_table.setHorizontalHeaderLabels(['원문 용어','확정 한국어'])
         self.term_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); tv.addWidget(self.term_table,1); self.term_table.setMinimumHeight(150); self.term_table.verticalHeader().setVisible(False)
+        th=self.term_table.horizontalHeader(); th.setSectionsClickable(True); th.setSortIndicatorShown(False)
+        th.sectionClicked.connect(self._sort_term_rows)
+        self._term_header_guard=SortableHeaderGuard(th,(1,),self); th.viewport().installEventFilter(self._term_header_guard)
+        th.viewport().setMouseTracking(True)
+        self.term_table.horizontalHeaderItem(1).setToolTip('누르면 가나다순 정렬 · 한 번 더 누르면 반대 순서')
         self._marking_terms=False; self.term_table.itemChanged.connect(lambda _i: self._mark_suspicious_terms())
         self.term_table.itemChanged.connect(self._term_manual_edit)
         self.term_table.itemChanged.connect(lambda _i: self._update_terms_tab_title())
@@ -1519,7 +1557,7 @@ class MainWindow(QMainWindow):
         api_row=QHBoxLayout(); api_row.setSpacing(10); api_row.addWidget(self.api_runtime_label,1); api_row.addWidget(self.auto_refine)
         layout.addLayout(api_row)
         from .busy_bar import BottomProgressBar, BusyBar
-        bottom=QHBoxLayout(); self.progress=BottomProgressBar(); self.progress.setValue(0); self.status=BottomWidthLabel('대기 중',preferred=210,minimum=115,maximum=210)
+        self.bottom_bar=ResponsiveBottomBar(); self.progress=BottomProgressBar(); self.progress.setValue(0); self.status=BottomWidthLabel('대기 중',minimum=115,maximum=420)
         self.open_result=QPushButton('결과 폴더 열기'); self.open_result.setEnabled(False); self.open_result.clicked.connect(self._open_result_folder)
         self.cleanreader_btn=QPushButton('클린리더로 열기'); self.cleanreader_btn.setEnabled(False); self.cleanreader_btn.clicked.connect(self._open_in_cleanreader)
         self.cleanreader_btn.setToolTip('번역 결과를 야문 클린리더(문단 정리기)로 엽니다. 폴더 번역이면 결과 파일 전체를 일괄 변환 창으로 엽니다.\n'
@@ -1529,24 +1567,26 @@ class MainWindow(QMainWindow):
         self.restart_btn.clicked.connect(self._restart_translation)
         # The width follows the caption (번역 시작 / 계속 · 번역 중지 · 작업 정리 중… …) with even
         # margins, instead of one fixed width that left 번역 중지 floating in empty space (v2.7.1).
-        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(40); self.start.setObjectName('mainStart'); self.start.clicked.connect(lambda _=False: self.start_translation(False))
-        self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(40); self.pause_btn.setEnabled(False); self._user_paused=False
+        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(36); self.start.setObjectName('mainStart'); self.start.clicked.connect(lambda _=False: self.start_translation(False))
+        self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(36); self.pause_btn.setEnabled(False); self._user_paused=False
         self.pause_btn.setToolTip('진행 중이던 요청 하나를 마무리한 뒤 멈춥니다. [다시 진행]을 누르면 그 자리에서 이어서 번역합니다. (폴더 작업이면 다음 파일도 멈춘 상태로 기다립니다)')
         self.pause_btn.clicked.connect(self._toggle_pause)
-        self.time_label=BottomWidthLabel('',maximum=480); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
+        self.time_label=BottomWidthLabel('',maximum=520); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
         self.time_label.setToolTip('번역에 걸린 시간 (사용자 일시정지 시간 제외)')
         self._job_t0=None; self._job_paused_total=0.0; self._job_paused_at=None; self._last_job_seconds=None; self._prog=(0,0); self._prog_start=None
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
         self.busy_bar=BusyBar(); self.busy_bar.hide()   # analysis steps: a calm moving bar, not a stuck 0 % (v2.7.4)
-        bottom.addWidget(self.status); bottom.addWidget(self.progress); bottom.addWidget(self.busy_bar); bottom.addWidget(self.time_label); bottom.addStretch(1); bottom.addWidget(self.open_result); bottom.addWidget(self.cleanreader_btn); bottom.addWidget(self.restart_btn)
+        left=self.bottom_bar.left; right=self.bottom_bar.right
+        left.addWidget(self.status); left.addWidget(self.progress,1); left.addWidget(self.busy_bar,1); left.addWidget(self.time_label)
+        right.addWidget(self.open_result); right.addWidget(self.cleanreader_btn); right.addWidget(self.restart_btn)
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
-        bottom.addSpacing(28); bottom.addWidget(self.pause_btn); bottom.addWidget(self.start); layout.addLayout(bottom)
+        right.addSpacing(22); right.addWidget(self.pause_btn); right.addWidget(self.start); layout.addWidget(self.bottom_bar)
         # One height for the whole row and a slightly firmer outline, easier on the eyes than the
         # faint default frame (v2.7.1 보완). Only these five buttons; the rest of the window is as it was.
         for b in (self.open_result,self.cleanreader_btn,self.restart_btn,self.pause_btn,self.start):
-            b.setProperty('bottomBar',True); b.setMinimumHeight(40)
-        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton[bottomBar="true"]{background:#fbfbfc;color:#1f2937;border:1px solid #a3abb7;border-radius:5px;padding:5px 12px;} QPushButton[bottomBar="true"]:hover{background:#eef3fa;border-color:#7d8ba0;} QPushButton[bottomBar="true"]:pressed{background:#dfe7f2;} QPushButton[bottomBar="true"]:disabled{background:#f6f7f9;color:#9aa1ab;border-color:#c9ced6;} QPushButton#mainStart{padding:5px 16px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
+            b.setProperty('bottomBar',True); b.setFixedHeight(36)
+        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton[bottomBar="true"]{background:#fbfbfc;color:#1f2937;border:1px solid #a3abb7;border-radius:5px;padding:3px 6px;} QPushButton[bottomBar="true"]:hover{background:#eef3fa;border-color:#7d8ba0;} QPushButton[bottomBar="true"]:pressed{background:#dfe7f2;} QPushButton[bottomBar="true"]:disabled{background:#f6f7f9;color:#9aa1ab;border-color:#c9ced6;} QPushButton#mainStart{padding:3px 8px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
 
     def _set_analysis_busy(self, busy: bool, caption: str = '', label: str = ''):
         """An analysis button stays visible, high-contrast, and non-clickable.
@@ -4040,7 +4080,9 @@ class MainWindow(QMainWindow):
         if not overview:
             try:
                 from ..book_overview import split as split_overview
-                self._term_thread.cached_genders=split_overview(self._overview_for_job())[1]
+                body,genders=split_overview(self._overview_for_job())
+                self._term_thread.cached_overview=body
+                self._term_thread.cached_genders=genders
             except Exception: self._term_thread.cached_genders={}
         if overview:
             okey=self._overview_key()
@@ -4683,6 +4725,35 @@ class MainWindow(QMainWindow):
         if not self._begin_speech_extraction(auto=False) and self._speech_fail:
             self.on_worker_issue(self._speech_fail)
             QMessageBox.warning(self,'말투표 자동 생성',self._speech_fail)
+
+    def _sort_term_rows(self,col):
+        # Sorting is presentation-only. A running translation locks cell editing,
+        # not the user's ability to inspect the glossary in Korean order.
+        if col!=1 or not self.term_table.isEnabled(): return
+        # A conflicting duplicate source uses the last row in _terms(); sorting
+        # must never silently select a different translation for that source.
+        if self._term_conflicts():
+            self.status.setText('확정 용어집 · 서로 다른 중복 용어를 정리한 뒤 정렬하세요')
+            return
+        table=self.term_table; before=table.capture()
+        same=getattr(self,'_term_sort',None)
+        desc=bool(same and same[0]==col and not same[1])
+        order=Qt.DescendingOrder if desc else Qt.AscendingOrder
+        blocked=table.blockSignals(True); updates=table.updatesEnabled()
+        table.setUpdatesEnabled(False)
+        try:
+            table.sortItems(col,order)
+            self._term_seen=self._terms()
+            # Background/tooltip changes are not user edits. In particular,
+            # sorting must not turn automatically extracted terms into manual locks.
+            self._mark_suspicious_terms()
+        finally:
+            table.setUpdatesEnabled(updates); table.blockSignals(blocked)
+        self._term_sort=(col,desc)
+        th=table.horizontalHeader(); th.setSortIndicatorShown(True); th.setSortIndicator(col,order)
+        if table.history_editable():
+            self._save_workspace()
+        table.record(before)
 
     def _add_term_row(self):
         if not self.term_table.history_editable(): return

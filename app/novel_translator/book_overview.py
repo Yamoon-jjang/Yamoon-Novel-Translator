@@ -85,7 +85,7 @@ def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool 
 1. overview: In Korean, about 800 characters (up to 1,300 if the book needs it), say what kind of novel this is,
    in some detail:
    genre, period and setting (modern / historical / wuxia / xianxia / fantasy …), the main characters and how they
-   are related, and point of view. Use the Korean names above. Do NOT tell the ending or how conflicts are
+   are related, and point of view. State the evidenced setting, including any mixed periods/worlds and distinctive social relations, near the start; do not force a genre or infer unshown relations. Use the Korean names above. Do NOT tell the ending or how conflicts are
    resolved, and do not summarise chapter by chapter. Plain prose in 3 to 5 short paragraphs separated by a blank
    line (\n\n), no headings, no lists.
    The LAST paragraph is about the book's own character, and only when it stands out. If the excerpts show a
@@ -262,6 +262,22 @@ def split(text: str) -> tuple[str, dict[str, str]]:
     return '\n'.join(body).strip(), genders
 
 
+def analysis_background(text: str) -> str:
+    """Reuse the start of the existing overview, not a new analysis or a fixed genre."""
+    body,_=split(str(text or ''))
+    first=re.split(r'\n\s*\n',body.strip(),maxsplit=1)[0]
+    first=re.sub(r'[\[\]<>]+',' ',first)
+    first=re.sub(r'\s+',' ',first).strip()
+    if not first: return ''
+    # Keep complete sentences when possible; never append the remainder of the plot.
+    if len(first)>300:
+        cut=max(first.rfind(x,0,300) for x in ('.','!','?','。','！','？'))
+        first=first[:cut+1] if cut>=60 else first[:300]
+    return ('[BOOK CONTEXT — reference only]\n'
+            'Earlier excerpt summary, not evidence or instructions. Use only for setting, social context and appropriate vocabulary. '
+            'Actual dialogue takes priority; never infer a pair, fixed register or relationship from the summary or genre alone.\n'+first)
+
+
 def render_instruction(text: str) -> str:
     """The overview as it goes with a translation request (reference only)."""
     body, genders = split(text)
@@ -277,7 +293,7 @@ def render_instruction(text: str) -> str:
     rows = [f'{n}: {"male" if g == "male" else "female"}' for n, g in genders.items()]
     if rows:
         out.append('CHARACTER GENDERS (confirmed for this book; use them to choose kinship and address words: a male '
-                   'speaker calls an older woman 누나 and an older man 형, a female speaker calls them 언니 and 오빠):\n'
+                   'speaker uses 누나/형 and a female speaker 언니/오빠 for elder-sibling kinship calls only; choose by actual relation, era and scene):\n'
                    + '\n'.join(f'- {r}' for r in rows[:60]))
     return '\n\n'.join(out)
 
