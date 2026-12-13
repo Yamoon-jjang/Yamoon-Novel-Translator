@@ -72,7 +72,11 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
             entry['job_uid'] = str(job_uid)
         # A result path identifies its current publication; equal text alone does not
         # identify a translation job. Keep distinct paths even for identical text.
-        links = [r for r in _load(root) if r.get('path') != entry['path']]
+        # Retain the bounded historical digest of a different bound publication.
+        # A moved old TXT can still find its own reference; identical digests of
+        # different jobs remain ambiguous unless the current path identifies one.
+        links = [r for r in _load(root) if r.get('path') != entry['path'] or
+                 (job_uid and r.get('job_uid') and r['job_uid'] != job_uid)]
         links.insert(0, entry)
         save_json(_store(root), {'schema': 1, 'links': links[:MAX_LINKS]})
         return True
@@ -106,11 +110,14 @@ def _current_output_owner(path, root: Path | None):
 def find_reference(path, text: str, root: Path | None = None) -> dict | None:
     """Prefer an exact path and revision; never guess between distinct job owners."""
     links = _load(root)
+    if not links:
+        return None
     digest = text_digest(text)
     key = _path_key(path)
-    exact = next((r for r in links if r.get('path') == key), None)
     owner = _current_output_owner(path, root)
-    if owner and (exact is None or exact.get('job_uid') != owner):
+    exact = next((r for r in links if r.get('path') == key and
+                  (not owner or r.get('job_uid') == owner)), None)
+    if owner and exact is None:
         # Do not reuse another publication's reference, even for identical text.
         return None
     if exact is not None and exact.get('sha256') == digest:

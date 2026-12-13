@@ -14,7 +14,9 @@ KEEP_OLD_SUMMARIES = 5
 
 def is_generated_txt(path: Path) -> bool:
     low=path.name.lower()
-    return low.endswith(GENERATED_SUFFIXES) or result_name(path) is not None or path.name == SUMMARY_NAME or bool(_OLD_SUMMARY.match(path.name))
+    match=result_name(path)
+    return (low.endswith(GENERATED_SUFFIXES) or bool(match and match['number'])
+            or path.name == SUMMARY_NAME or bool(_OLD_SUMMARY.match(path.name)))
 
 
 def keep_summary_aside(summary: Path) -> Path | None:

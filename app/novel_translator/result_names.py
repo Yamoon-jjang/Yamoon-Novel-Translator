@@ -30,10 +30,11 @@ def translation_state(path) -> str | None:
 
 def translation_sibling(path, state: str) -> Path | None:
     path = Path(path)
-    family = translation_family(path)
-    if family is None or state not in ('', '.partial', '.failed'):
+    m = result_name(path)
+    if translation_family(path) is None or state not in ('', '.partial', '.failed'):
         return None
-    return path.with_name(family + state + '.txt')
+    # Preserve the historical lower-case suffix even for .KO.TXT inputs.
+    return path.with_name(m['stem'] + '.ko' + (m['number'] or '') + state + '.txt')
 
 
 def numbered_family(stem: str, number: int) -> str:

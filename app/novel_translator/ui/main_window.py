@@ -4414,6 +4414,11 @@ class MainWindow(QMainWindow):
         kind=(document_kind(self.source_path) or (getattr(self,'_origin_kind','') if self._paste_active else '')) if self.source_path else ''
         stem=(output_stem(self.source_path) if document_kind(self.source_path) else self.source_path.stem) if self.source_path else '번역결과'
         name=stem+'.ko.txt'
+        saved=getattr(self,'last_result_path',None)
+        if self.input_mode=='single' and saved and Path(saved).is_file():
+            match=result_name(saved)
+            if match and match['number'] and translation_state(saved) in ('','.partial'):
+                name=match['family']+'.txt'
         base=(self._output_dir_for(self.source_path) if self.source_path else None) or self.custom_output_dir
         extra={'PDF':self.PDF_FILTER,'EPUB':self.EPUB_FILTER}.get(kind,'')
         filters=f'{self.TXT_FILTER};;{extra}' if extra else self.TXT_FILTER

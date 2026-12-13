@@ -16,6 +16,7 @@ from .refinement_links import find_reference, reference_guidance, reference_summ
 from .validation import dialogue_shift_run, SHIFT_RUN_MIN
 from .punctuation import korean_punctuation
 from .refinement_content import bigrams, likeness, hold_reason, doubt_reason
+from .result_names import translation_state, translation_sibling
 
 _ID = re.compile(r'(?m)^<P([0-9]{6})>[ \t]*\r?\n')
 
@@ -703,8 +704,6 @@ def _path_key(path) -> str:
     except OSError:
         return str(path).casefold()
 
-
-from .result_names import translation_state, translation_sibling
 
 UNFINISHED_SUFFIX = '.ko.partial.txt'
 FINISHED_SUFFIX = '.ko.txt'

@@ -379,10 +379,21 @@ def atomic_write_owned_text(path: Path, text: str, expected_sha: str | None) -> 
         if expected_sha is None:
             # Windows rename is no-replace; POSIX rename is not. A same-directory
             # hard link publishes the already flushed bytes without clobbering.
-            if os.name == 'nt':
-                os.rename(tmp, path)
-            else:
-                os.link(tmp, path)
+            try:
+                if os.name == 'nt':
+                    os.rename(tmp, path)
+                else:
+                    os.link(tmp, path)
+            except FileExistsError:
+                raise
+            except OSError as exc:
+                # Windows may report ACCESS_DENIED for an occupied directory.
+                # Only reclassify if lstat positively confirms the late arrival.
+                try:
+                    path.lstat()
+                except OSError:
+                    raise exc
+                raise FileExistsError(f'output appeared before publication: {path}') from exc
         else:
             try:
                 if not stat.S_ISREG(path.lstat().st_mode):

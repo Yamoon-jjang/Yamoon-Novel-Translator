@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os, re, hashlib
+from itertools import chain
 from pathlib import Path
 from datetime import datetime
 from .textio import directory_writable, atomic_write_text, atomic_write_owned_text
@@ -274,7 +275,11 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
                     prior.append(family)
         digest=hashlib.sha256(('\ufeff'+_normalized(text).replace('\n','\r\n')).encode('utf-8')).hexdigest()
         selected=None
-        for family in dict.fromkeys(prior+[numbered_family(stem,n) for n in range(10000)]):
+        seen=set()
+        for family in chain(prior,(numbered_family(stem,n) for n in range(10000))):
+            if family in seen:
+                continue
+            seen.add(family)
             group=[output_dir/(family+tail) for tail in ('.txt','.partial.txt','.failed.txt')]
             if any(p.resolve()==source_path.resolve() for p in group):
                 continue

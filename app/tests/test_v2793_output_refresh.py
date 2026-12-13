@@ -175,6 +175,8 @@ def test_numbered_names_and_literal_title(tmp_path):
     assert translation_state(full)=='' and translation_sibling(full,'.partial')==part
     assert is_unfinished_result(part) and is_unfinished_translation(part)
     assert unfinished_sibling(full)==part
+    assert unfinished_sibling(tmp_path/'BOOK.KO (1).TXT').name=='BOOK.ko (1).partial.txt'
+    assert unfinished_sibling(tmp_path/'책.KO.TXT').name=='책.ko.partial.txt'
     assert refined_output_path(full)==tmp_path/'book.ko (1).refined.txt'
     assert refined_output_path(part)==tmp_path/'book.ko (1).partial.refined.txt'
 
@@ -191,3 +193,36 @@ def test_reused_path_does_not_adopt_old_reference(setup_book):
     assert find_reference(p,text,db.path.parent) is None
     assert record_translation(p,text,[],{'B':'을'},root=db.path.parent,job_uid=db.project_by_id(b)['job_uid'])
     assert find_reference(p,text,db.path.parent)['job_uid']==db.project_by_id(b)['job_uid']
+
+
+def test_old_missing_partial_row_from_released_build(setup_book):
+    db,src,out=setup_book
+    a,ac=job(db,src)
+    partial=out/'book.ko.partial.txt'; raw=b'old saved partial'; digest=sha256(raw).hexdigest()
+    db.reserve_output(a,partial,digest); partial.write_bytes(raw); db.commit_output(a,partial,digest)
+    # Older releases removed the partial from disk but kept its ownership row.
+    partial.unlink()
+    b,bc=job(db,src)
+    assert save(db,b,bc,src,out).name=='book.ko.txt'
+    assert partial not in db.owned_output_paths(a)
+    assert db.progress_counts(a)==(len(ac),len(ac))
+
+
+def test_moved_old_reference_survives_reuse(setup_book):
+    from novel_translator.refinement_links import record_translation, find_reference
+    db,src,out=setup_book
+    a,ac=job(db,src); p=save(db,a,ac,src,out); old=p.read_text(encoding='utf-8-sig')
+    uid_a=db.project_by_id(a)['job_uid']
+    assert record_translation(p,old,[],{'A':'갑'},root=db.path.parent,job_uid=uid_a)
+    moved=out/'moved.txt'; p.rename(moved)
+    b,bc=job(db,src)
+    for c in bc:
+        db.set_chunk_status(b,c.index,'COMPLETED',
+            translation='\n\n'.join(f'<P{x.pid:06d}>\n새 번역 문단 {x.pid}.' for x in c.paragraphs))
+    assert save(db,b,bc,src,out)==p
+    new=p.read_text(encoding='utf-8-sig')
+    assert new!=old
+    uid_b=db.project_by_id(b)['job_uid']
+    assert record_translation(p,new,[],{'B':'을'},root=db.path.parent,job_uid=uid_b)
+    assert find_reference(moved,old,db.path.parent)['job_uid']==uid_a
+    assert find_reference(p,new,db.path.parent)['job_uid']==uid_b
