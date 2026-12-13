@@ -319,15 +319,28 @@ def gender_block(genders: dict | None) -> str:
         return ''
     return ('[CHARACTER GENDERS — from an earlier reading of the book]\n'
             + '\n'.join(f'- {n}: {"male" if g == "male" else "female"}' for n, g in rows[:60])
-            + '\nA male speaker calls an older woman 누나 and an older man 형; a female speaker calls them 언니 and 오빠.')
+            + '\nFor elder-sibling kinship calls, a male speaker uses 누나/형, a female speaker 언니/오빠; the actual relationship and scene determine the form. Do not infer kinship or register from gender alone.')
 
 
 def add_genders(user_prompt: str, genders: dict | None) -> str:
     """The speech-table question with the character genders added (before the level list)."""
     block = gender_block(genders)
-    if not block or '[KOREAN SPEECH LEVELS]' not in user_prompt:
-        return user_prompt
-    return user_prompt.replace('[KOREAN SPEECH LEVELS]', block + '\n\n[KOREAN SPEECH LEVELS]', 1)
+    if not block: return user_prompt
+    for marker in ('[KOREAN SPEECH LEVELS]','[ASSESSMENT — in order]'):
+        if marker in user_prompt:
+            return user_prompt.replace(marker,block+'\n\n'+marker,1)
+    return user_prompt
+
+
+def add_analysis_background(user_prompt: str, overview: str) -> str:
+    """Small, advisory prefix from the existing overview; no genre classifier."""
+    from .book_overview import analysis_background
+    block=analysis_background(overview)
+    if not block: return user_prompt
+    for marker in ('[KOREAN SPEECH LEVELS]','[ASSESSMENT — in order]'):
+        if marker in user_prompt:
+            return user_prompt.replace(marker,block+'\n\n'+marker,1)
+    return user_prompt
 
 
 def build_prompts(samples: str, names: dict[str, str], lang: str, as_json: bool = False) -> tuple[str, str]:

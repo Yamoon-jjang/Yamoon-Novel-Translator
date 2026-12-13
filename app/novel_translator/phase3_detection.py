@@ -128,7 +128,7 @@ def _scenes(text, names, cues):
     return out, (lines[-1][0] if lines else 0)
 
 
-def _choose(scenes, budget, hero, matcher=None):
+def _choose(scenes, budget, hero, matcher=None, quote_cache=None, shortlist=None):
     if budget <= 0:
         return []
     # Deduplicate truly overlapping source windows (a narration line may touch both).
@@ -144,7 +144,13 @@ def _choose(scenes, budget, hero, matcher=None):
     evidence={}
     if matcher:
         for sc in ranked[:1600]:
-            turns=quote_evidence(sc.text,matcher,with_targets=True)
+            if quote_cache is not None:
+                if sc.ident not in quote_cache:
+                    quote_cache[sc.ident]=quote_evidence(sc.text,matcher,with_targets=True)
+                turns=quote_cache[sc.ident]
+                if shortlist is not None: shortlist[sc.ident]=sc
+            else:
+                turns=quote_evidence(sc.text,matcher,with_targets=True)
             pairs=set()
             for i,(q,sp,target) in enumerate(turns):
                 if sp and target and sp!=target: pairs.add(tuple(sorted((sp,target))))
@@ -262,7 +268,7 @@ def scene_batches(text, names, cues=(), budget=BATCH_CHARS, count=BATCH_COUNT):
         nonempty=sum(bool(x) for x in bins)
         if not nonempty:
             continue
-        chosen=[]
+        chosen=[]; quote_cache={}; shortlist={}; protected=set()
         for j,region in enumerate(bins):
             if region:
                 quota=budget//nonempty
@@ -276,21 +282,140 @@ def scene_batches(text, names, cues=(), budget=BATCH_CHARS, count=BATCH_COUNT):
                 opening=[]
                 if b==0 and j==0 and count>1 and len(text or '')>=100_000:
                     opening=_opening_interactions([sc for sc in region if sc.line<=max(1,end//50)],names,quota*3//4,hero,cues)
-                chosen.extend(opening)
+                chosen.extend(opening); protected.update(sc.ident for sc in opening)
                 remaining=[sc for sc in region if not any(sc.line<=x.end and x.line<=sc.end for x in opening)]
-                chosen.extend(_choose(remaining,quota-sum(len(sc.display())+2 for sc in opening),hero,matcher))
+                chosen.extend(_choose(remaining,quota-sum(len(sc.display())+2 for sc in opening),hero,matcher,quote_cache,shortlist))
         # Fill unused capacity with other whole scenes from this same temporal group.
         used=sum(len(sc.display())+2 for sc in chosen)
         if used < budget:
             ids={sc.ident for sc in chosen}
             remaining=[sc for region in bins for sc in region if sc.ident not in ids
                        and not any(sc.line <= s.end and s.line <= sc.end for s in chosen)]
-            chosen.extend(_choose(remaining,budget-used,hero,matcher))
+            chosen.extend(_choose(remaining,budget-used,hero,matcher,quote_cache,shortlist))
         if chosen:
+            chosen=_improve_address_samples(chosen,bins,shortlist,quote_cache,matcher,budget,protected)
             batch='\n\n'.join(sc.display() for sc in sorted(chosen,key=lambda s:s.line))
             assert len(batch)<=budget
             result.append(batch)
     return result
+
+
+def _sample_evidence(sc,matcher,legacy):
+    """Evidence counters, not predictions of Korean register. Keep legacy
+    co-speaker signals as well as explicit direction, calm and repeated turns."""
+    counts=Counter(('name',n) for n in sc.names)
+    for i,(_,sp,target) in enumerate(legacy):
+        if sp and target and sp!=target: counts[('legacy',*sorted((sp,target)))]+=1
+        if sp and i+1<len(legacy):
+            _,li,back=legacy[i+1]
+            if li and li!=sp and target in (None,li) and back in (None,sp):
+                counts[('legacy',*sorted((sp,li)))]+=1
+    turns=analysis_turns(sc.text,matcher)
+    spoken={t.speaker for t in turns if t.speaker}
+    support={}
+    for sp in spoken:
+        targets=(spoken|{t.target for t in turns if t.speaker==sp and t.target})-{sp}
+        for li in targets & set(sc.names):
+            if sp not in sc.names: continue
+            inds,_=_pair_support(turns,sp,li)
+            if not inds: continue
+            support[(sp,li)]=inds
+            counts[('pair',sp,li)]+=1
+            counts[('turn',sp,li)]+=len(inds)
+            back,_=_pair_support(turns,li,sp)
+            related=[turns[i] for i in inds|back]
+            heated=any(t.heat for t in related) or (spoken<={sp,li} and _ANALYSIS_HEAT.search(sc.text))
+            if not heated:
+                counts[('calm',sp,li)]+=1
+                counts[('calmturn',sp,li)]+=len(inds)
+    # A direct title must belong to a unique supported target. This is only
+    # sampling priority; the actual LLM answer still has to pass the parser.
+    calls=set()
+    for i,t in enumerate(turns):
+        if not t.speaker or t.barrier: continue
+        partners={li for (sp,li),inds in support.items() if sp==t.speaker and i in inds}
+        if t.target: partners &= {t.target}
+        if len(partners)!=1: continue
+        li=next(iter(partners))
+        for o in _address_only_calls(t.quote):
+            kind=_address_only_kind(o)
+            if not kind or not _address_only_prefix_ok(o,kind,li,matcher.aliases): continue
+            if o in matcher.aliases and matcher.aliases[o]!=li: continue
+            if not (vocative_in_quote(t.quote,o) or t.target==li): continue
+            if t.quote.strip('。！？!?，,～~ ')==o and t.target!=li: continue
+            calls.add(('call',t.speaker,li,o))
+    counts.update(calls)
+    return counts
+
+
+def _improve_address_samples(chosen,bins,shortlist,quote_cache,matcher,budget,protected):
+    """Optional bounded swaps in the original temporal region; keep every
+    original directional/normal/legacy/name/title count. No additional request.
+    The original opening quota is never changed."""
+    if not chosen or not shortlist: return chosen
+    original=list(chosen)
+    limit=sum(len(sc.display())+2 for sc in original)
+    quota=min(budget,limit)*15//100
+    if quota<=0: return original
+    region={sc.ident:i for i,group in enumerate(bins) for sc in group
+            if sc.ident in shortlist or sc in original}
+    cache={}
+    def cost(sc): return len(sc.display())+2
+    def evidence(sc):
+        if sc.ident not in cache:
+            old=quote_cache.get(sc.ident)
+            if old is None: old=quote_evidence(sc.text,matcher,with_targets=True)
+            cache[sc.ident]=_sample_evidence(sc,matcher,old)
+        return cache[sc.ident]
+    def totals(rows):
+        out=Counter()
+        for sc in rows: out.update(evidence(sc))
+        return out
+    try:
+        groups=[[sc for sc in original if region.get(sc.ident)==i] for i in range(len(bins))]
+        if sum(map(len,groups))!=len(original): return original
+        base=[totals(g) for g in groups]; current=[Counter(x) for x in base]
+        allcalls=sum(current,Counter())
+        title_re=re.compile('|'.join('(?:'+r[0]+')' for r in _ADDRESS_ONLY_RULES))
+        candidates=[[] for _ in bins]
+        # Reuse the existing bounded shortlist. At most 160 potentially useful
+        # scenes per region get the richer analysis, not the entire novel.
+        for sc in shortlist.values():
+            k=region.get(sc.ident)
+            if k is None or sc.ident in protected or sc in original or len(candidates[k])>=160: continue
+            if not any(sp and title_re.search(q) for q,sp,_ in quote_cache.get(sc.ident,())): continue
+            candidates[k].append(sc)
+        spent=0; used=limit
+        while spent<quota:
+            best=None
+            for k,options in enumerate(candidates):
+                for sc in options:
+                    c=cost(sc)
+                    if spent+c>quota or sc in groups[k]: continue
+                    ev=evidence(sc)
+                    gain=sum(1 for key in ev if key[0]=='call' and allcalls[key]==0)
+                    if not gain: continue
+                    for j,old in enumerate(groups[k]):
+                        if old.ident in protected or used-cost(old)+c>min(budget,limit): continue
+                        if any(sc.line<=x.end and x.line<=sc.end for n,x in enumerate(groups[k]) if n!=j): continue
+                        if any(sc.line<=x.end and x.line<=sc.end for n,g in enumerate(groups) if n!=k for x in g): continue
+                        prev=evidence(old)
+                        if any(current[k][key]-v+ev[key]<base[k][key] for key,v in prev.items()): continue
+                        score=(gain,-c,-sc.line,-old.line)
+                        if best is None or score>best[0]:
+                            best=(score,k,j,old,sc,prev,ev)
+            if best is None: break
+            _,k,j,old,sc,prev,ev=best
+            groups[k][j]=sc; spent+=cost(sc); used+=cost(sc)-cost(old)
+            current[k].subtract(prev); current[k].update(ev)
+            allcalls.subtract(prev); allcalls.update(ev)
+        result=[sc for group in groups for sc in group]
+        if any(any(current[i][key]<v for key,v in b.items()) for i,b in enumerate(base)): return original
+        if sum(map(cost,result))>min(budget,limit): return original
+        return sorted(result,key=lambda sc:sc.line)
+    except Exception:
+        # Optional optimization cannot prevent the known baseline from running.
+        return original
 
 
 def scene_catalog(batch):
@@ -1257,9 +1382,14 @@ def address_only_plan(rows,samples,names,genders):
         people=matcher.hits(body)
         turns=analysis_turns(body,matcher)
         spoken={t.speaker for t in turns if t.speaker}
+        support_cache={}
+        def pair_support(sp,li):
+            key=(sp,li)
+            if key not in support_cache: support_cache[key]=_pair_support(turns,sp,li)
+            return support_cache[key]
         for sp,li in frozen:
             if not {sp,li}<=people: continue
-            inds,_=_pair_support(turns,sp,li)
+            inds,_=pair_support(sp,li)
             for i,t in enumerate(turns):
                 if t.speaker!=sp or t.target not in (None,li): continue
                 for o in _address_only_calls(t.quote):
@@ -1276,7 +1406,7 @@ def address_only_plan(rows,samples,names,genders):
                     # two-speaker exchange may lack an immediately named reply.
                     linked=(spoken=={sp,li} and bool(inds) and not any(u.barrier for u in turns[max(0,i-1):i+2]))
                     if i not in inds and not named and not linked: continue
-                    if not named and t.target is None and any(other!=li and other!=sp and i in _pair_support(turns,sp,other)[0] for other in people): continue
+                    if not named and t.target is None and any(other!=li and other!=sp and i in pair_support(sp,other)[0] for other in people): continue
                     if t.quote.strip('。！？!?，,～~ ')==o and t.target!=li and not named: continue
                     if kind[2]: sex[li].add(kind[2])
                     if kind[3]: sex[sp].add(kind[3])
@@ -1290,7 +1420,7 @@ def address_only_plan(rows,samples,names,genders):
         # in the address itself. Restrict this to a unique supported target.
         for i,t in enumerate(turns):
             if not t.speaker: continue
-            partners={li for sp,li in frozen if sp==t.speaker and li in people and i in _pair_support(turns,sp,li)[0]}
+            partners={li for sp,li in frozen if sp==t.speaker and li in people and i in pair_support(sp,li)[0]}
             if len(partners)!=1: continue
             li=next(iter(partners))
             if re.search(r'你(?:只是|就是|是|乃是)[^，。！？]{0,20}(?:妻子|媳婦|媳妇|女子|女人|女兒|女儿)|你(?:要|想|願意|愿意)?以妻子的身份',t.quote): sex[li].add('female')

@@ -87,8 +87,9 @@ def relevant_guidance(profile, source_text: str, limit: int = 60) -> dict[str,st
     merged=dict(getattr(profile,'lexical_extra',None) or {})
     merged.update(extra)
     merged.update(data)
-    merged.update(override_pack(getattr(profile,'source_language','')))
-    curated=set(data)|set(extra)
+    overrides=override_pack(getattr(profile,'source_language',''))
+    merged.update(overrides)
+    curated=set(data)|set(extra)|set(overrides)
     data=merged
     hits=[]
     for src,target in data.items():
