@@ -4727,7 +4727,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,'말투표 자동 생성',self._speech_fail)
 
     def _sort_term_rows(self,col):
-        if col!=1 or not self.term_table.history_editable(): return
+        # Sorting is presentation-only. A running translation locks cell editing,
+        # not the user's ability to inspect the glossary in Korean order.
+        if col!=1 or not self.term_table.isEnabled(): return
         # A conflicting duplicate source uses the last row in _terms(); sorting
         # must never silently select a different translation for that source.
         if self._term_conflicts():
@@ -4741,12 +4743,16 @@ class MainWindow(QMainWindow):
         table.setUpdatesEnabled(False)
         try:
             table.sortItems(col,order)
+            self._term_seen=self._terms()
+            # Background/tooltip changes are not user edits. In particular,
+            # sorting must not turn automatically extracted terms into manual locks.
+            self._mark_suspicious_terms()
         finally:
             table.setUpdatesEnabled(updates); table.blockSignals(blocked)
         self._term_sort=(col,desc)
         th=table.horizontalHeader(); th.setSortIndicatorShown(True); th.setSortIndicator(col,order)
-        self._term_seen=self._terms()
-        self._mark_suspicious_terms(); self._save_workspace()
+        if table.history_editable():
+            self._save_workspace()
         table.record(before)
 
     def _add_term_row(self):
