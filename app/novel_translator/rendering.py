@@ -2,7 +2,8 @@ from __future__ import annotations
 import os, re, hashlib
 from pathlib import Path
 from datetime import datetime
-from .textio import directory_writable, atomic_write_text
+from .textio import directory_writable, atomic_write_text, atomic_write_owned_text
+from .result_names import result_name, translation_family, numbered_family
 from .validation import parse_tagged_translation, strip_id_residue, tidy_saved
 from .punctuation import korean_punctuation, _LETTERS
 from .hidden_marks import restore as restore_marks
@@ -131,7 +132,10 @@ def output_stem(source_path: Path) -> str:
     stem=Path(source_path).stem
     # Re-processing a prior partial result should converge back to the original book name.
     # Never overwrite the selected source file itself if the new state is still partial.
-    if stem.lower().endswith('.ko.partial'):
+    match=result_name(source_path)
+    if match and match['number'] and match['ext'].lower()=='txt' and not match['refined'] and (match['state'] or '').lower() in ('','.partial'):
+        stem=match['stem']
+    elif stem.lower().endswith('.ko.partial'):
         stem=stem[:-len('.ko.partial')]
     elif stem.lower().endswith('.ko'):
         stem=stem[:-len('.ko')]
@@ -245,35 +249,63 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
         if block:
             text=block+'\n\n'+text
     if job_db is not None and job_id is not None:
-        # Each job owns its result family. Existing unknown/external-edited files are
-        # never renamed, overwritten or deleted as a side effect of another job.
+        # Existing jobs keep their own result family (including legacy UID names).
+        # New families use readable numbers. Check/claim all three names together.
+        from . import resume_work
         row=job_db.project_by_id(job_id)
         if row is None or not row['job_uid']:
             raise ValueError('output job identity missing')
+        protected=resume_work.protected_job_uids(
+            {slot: resume_work.get(slot) for slot in resume_work.SLOTS})
         token=row['job_uid'][:12]
         stem=safe_output_filename(source_path,'',disambiguate=use_fallback,
                                   max_chars=125 if os.name=='nt' else 190)
+        prior=[]
+        for path in job_db.owned_output_paths(job_id):
+            if path.parent.resolve()!=output_dir.resolve():
+                continue
+            family=translation_family(path)
+            if family is None:
+                continue
+            base=numbered_family(stem,0)
+            if (family==base or re.fullmatch(re.escape(base)+r' \([1-9][0-9]*\)',family)
+                    or re.fullmatch(re.escape(stem+'_'+token)+r'(?:_[2-9]|_[1-9][0-9]+)?\.ko',family)):
+                if family not in prior:
+                    prior.append(family)
+        digest=hashlib.sha256(('\ufeff'+_normalized(text).replace('\n','\r\n')).encode('utf-8')).hexdigest()
         selected=None
-        for attempt in range(100):
-            extra='' if attempt==0 else '_'+token+(f'_{attempt}' if attempt>1 else '')
-            candidate_stem=stem+extra
-            group=[output_dir/(candidate_stem+tail) for tail in ('.ko.txt','.ko.partial.txt','.ko.failed.txt')]
+        for family in dict.fromkeys(prior+[numbered_family(stem,n) for n in range(10000)]):
+            group=[output_dir/(family+tail) for tail in ('.txt','.partial.txt','.failed.txt')]
             if any(p.resolve()==source_path.resolve() for p in group):
                 continue
-            if all(job_db.output_can_replace(job_id,p) for p in group):
-                selected=group
-                break
+            # If translation output is gone but another publication's refined result
+            # remains, do not choose its family for a new job and block auto-refinement.
+            if family not in prior:
+                refined=[output_dir/(family+tail) for tail in ('.refined.txt','.partial.refined.txt')]
+                auxiliaries=refined+[p.with_name(p.name+tail) for p in refined for tail in ('.review.txt','.log.txt')]
+                if any(job_db._output_state(p)!='missing' for p in auxiliaries):
+                    continue
+            target=group[1] if failed else group[0]
+            try:
+                previous=job_db.reserve_output_family(job_id,group,target,digest,
+                                                      reclaim=True,protected_uids=protected)
+            except FileExistsError:
+                continue
+            try:
+                atomic_write_owned_text(target,text,previous)
+            except FileExistsError:
+                # No bytes were published by this attempt. Protect the late arrival.
+                job_db.abandon_output_intent(job_id,target,digest)
+                continue
+            job_db.commit_output(job_id,target,digest)
+            selected=group
+            out=target
+            break
         if selected is None:
             raise FileExistsError('no safe output filename for this job')
         full_path,partial_path,failed_path=selected
-        out=partial_path if failed else full_path
-        digest=hashlib.sha256(('\ufeff'+_normalized(text).replace('\n','\r\n')).encode('utf-8')).hexdigest()
-        job_db.reserve_output(job_id,out,digest)
-        atomic_write_text(out,text)
-        job_db.commit_output(job_id,out,digest)
-        # Only retire this job's exact, still-owned previous partial after a durable full result.
-        if not failed and partial_path!=out and job_db.output_can_replace(job_id,partial_path,require_owned=True):
-            partial_path.unlink(missing_ok=True)
+        if not failed:
+            job_db.retire_partial_output(job_id,partial_path)
     else:
         owners=_load_owners(owners_root); me=_path_key(source_path); owners_changed=False
     

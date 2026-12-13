@@ -12,6 +12,7 @@ from ..profiles import ProfileManager
 from ..textio import decode_txt_bytes, atomic_write_text, directory_writable, read_txt_sample, read_source_file, ENCODING_CHOICES, saved_encoding, damaged_text_reason
 from ..source_formats import document_kind, SourceTextError, NoTextError, document_sample_text
 from ..rendering import output_stem
+from ..result_names import result_name, translation_state, translation_sibling
 from ..hidden_marks import strip as strip_marks
 from ..chunking import split_paragraphs,make_chunks,mark_translatable
 from ..secure_store import SecretStore
@@ -4424,7 +4425,8 @@ class MainWindow(QMainWindow):
         try:
             if as_doc:
                 if out.suffix.lower()!=ext:
-                    out=out.with_name((out.name[:-len('.ko.txt')] if out.name.lower().endswith('.ko.txt') else out.stem)+'.ko'+ext)
+                    match=result_name(out)
+                    out=out.with_name(match['family']+ext if match and translation_state(out)=='' else out.stem+'.ko'+ext)
                 self._save_result_document(out,stem,kind)
             else:
                 atomic_write_text(out,self._result_text); self.status.setText(f'저장했습니다: {out}')
@@ -4488,7 +4490,7 @@ class MainWindow(QMainWindow):
         out=[]
         for f in files:
             try:
-                if f and f.suffix.lower()=='.txt' and f.name!='번역_요약.txt' and not f.name.endswith('.ko.failed.txt') and f.is_file() and f not in out:
+                if f and f.suffix.lower()=='.txt' and f.name!='번역_요약.txt' and translation_state(f) != '.failed' and f.is_file() and f not in out:
                     out.append(f)
             except Exception: pass
         return out
@@ -6191,7 +6193,7 @@ class MainWindow(QMainWindow):
             label='완료' if status=='completed' else ('사용자 중지 · 부분 저장' if status=='stopped' else ('안전 일시정지 · 부분 저장' if status=='paused' else f'부분 완료 · 미완료 {failed_count}'))
             self.batch_results[str(self.source_path)]=(label,path,failed_count); self.last_result_path=Path(path); self.open_result.setEnabled(True); self.cleanreader_btn.setEnabled(True); self._refresh_job_table()
             if status!='completed':
-                legacy=Path(path).with_name(Path(path).stem.replace('.ko.partial','')+'.ko.failed.txt')
+                legacy=translation_sibling(path,'.failed') or Path(path).with_name(Path(path).stem.replace('.ko.partial','')+'.ko.failed.txt')
                 try:
                     # The worker hands over the list (no .ko.failed.txt any more); an older
                     # build's file is read only if the worker has none.

@@ -704,23 +704,23 @@ def _path_key(path) -> str:
         return str(path).casefold()
 
 
+from .result_names import translation_state, translation_sibling
+
 UNFINISHED_SUFFIX = '.ko.partial.txt'
 FINISHED_SUFFIX = '.ko.txt'
 
 
 def is_unfinished_result(path) -> bool:
     """A translation result this app saved while untranslated paragraphs were left."""
-    return Path(path).name.lower().endswith(UNFINISHED_SUFFIX)
+    return translation_state(path) == '.partial'
 
 
 def unfinished_sibling(source) -> Path | None:
     """book.ko.txt -> book.ko.partial.txt in the same folder: the unfinished result the
     translation wrote before it was finished (v2.6.7). None for any other name."""
-    source = Path(source)
-    name = source.name
-    if not name.lower().endswith(FINISHED_SUFFIX) or is_unfinished_result(source):
+    if translation_state(source) != '':
         return None
-    return source.with_name(name[:-len(FINISHED_SUFFIX)] + UNFINISHED_SUFFIX)
+    return translation_sibling(source, '.partial')
 
 
 def _carry_candidates(source: Path, checkpoint_dir: Path | None, exclude: Path, *, owner=''):

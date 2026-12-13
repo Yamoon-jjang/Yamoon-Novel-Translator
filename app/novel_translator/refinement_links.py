@@ -80,12 +80,39 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
         return False
 
 
+def _current_output_owner(path, root: Path | None):
+    """Read only the exact output row; do not reopen/migrate the translation database.
+    A reused path must not adopt a prior job's reference in the publication/link gap.
+    """
+    import os
+    import sqlite3
+    from .storage import TRANSLATION_DB_NAME
+    db_path=Path(root or DATA_DIR)/TRANSLATION_DB_NAME
+    if not db_path.is_file():
+        return None
+    con=None
+    try:
+        con=sqlite3.connect(db_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)
+        row=con.execute('SELECT p.job_uid FROM job_outputs o JOIN projects p ON p.id=o.project_id WHERE o.path_key=?',
+                        (os.path.normcase(str(Path(path).resolve())),)).fetchone()
+        return row[0] if row else None
+    except (OSError,sqlite3.Error):
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
 def find_reference(path, text: str, root: Path | None = None) -> dict | None:
     """Prefer an exact path and revision; never guess between distinct job owners."""
     links = _load(root)
     digest = text_digest(text)
     key = _path_key(path)
     exact = next((r for r in links if r.get('path') == key), None)
+    owner = _current_output_owner(path, root)
+    if owner and (exact is None or exact.get('job_uid') != owner):
+        # Do not reuse another publication's reference, even for identical text.
+        return None
     if exact is not None and exact.get('sha256') == digest:
         return exact
     if exact is not None and exact.get('job_uid'):
