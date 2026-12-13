@@ -81,6 +81,9 @@ def scene_rows(rows, terms: dict | None, source_text: str, prev_korean: str = ''
         if not r.get('address'): return False
         note=str(r.get('note') or '')
         if note.startswith('원문호칭:'):
+            from .address_evidence import source_calls
+            calls=source_calls(note,r['address'])
+            if calls: return any(o in text for o,_ in calls)
             call=note.split(' · ',1)[0].split(':',1)[1].strip()
             return bool(call and call in text)
         return True  # untagged manual address: preserve old fallback

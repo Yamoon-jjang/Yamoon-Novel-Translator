@@ -888,6 +888,7 @@ def render_instruction(rows, genders: dict | None = None, mode: str | None = Non
         '3. Preserve the meaning and order of each source paragraph, including distinct spoken replies and actions. Natural phrasing is allowed; never copy previous text or headings, or append unrelated text.'
     ]
     if rows:
+        from .address_evidence import source_calls
         body=[]
         for r in rows:
             note=str(r.get('note') or '')
@@ -895,14 +896,19 @@ def render_instruction(rows, genders: dict | None = None, mode: str | None = Non
             tagged=note.split(' · ',1)[0] if note.startswith('원문호칭:') else ''
             parts=[]
             if mode=='fixed' and r['level']!=CONTEXT_LEVEL: parts.append(r['level'])
-            if r.get('address'): parts.append('호칭 '+r['address']+(' ('+tagged+')' if tagged else ''))
+            if r.get('address'):
+                calls=source_calls(note,r['address'])
+                if calls:
+                    parts.extend('호칭 '+a+' (원문호칭:'+o+')' for o,a in calls)
+                else:
+                    parts.append('호칭 '+r['address']+(' ('+tagged+')' if tagged else ''))
             # In model mode relationship guesses and fixed levels never enter the prompt.
             if mode=='fixed' and note and not auto: parts.append(note)
             if parts: body.append(f"- {r['speaker']} → {r['listener']}: "+', '.join(parts))
         if body:
             policy.append('PAIR GUIDANCE:\n'+'\n'.join(body))
         if any(r.get('address') for r in rows):
-            policy.append('Use a listed 호칭 only for the actual speaker and addressee and matching source meaning (원문호칭 if specified). Keep it consistent; do not insert it, replace a different title or pronoun, or use it for self-reference. If the proposed call contradicts the actual relationship, translate the source naturally.')
+            policy.append('Use a listed 호칭 only for the actual speaker and addressee and matching source meaning (원문호칭 if specified). Keep it consistent; do not insert it, replace a different title or pronoun, or use it for self-reference. If the proposed call contradicts the actual relationship, period, identity, or meaning in the current scene, translate the source naturally; alternative source calls are not interchangeable.')
         roles={r['speaker'] for r in rows}|{r['listener'] for r in rows}
         if NARRATOR in roles or roles & {ko for lang,pairs in ROLE_TERMS.items() if lang!='ko' for ko,_ in pairs}:
             policy.append(f'{NARRATOR} is the first-person narrator; family roles identify people in that dialogue.')
