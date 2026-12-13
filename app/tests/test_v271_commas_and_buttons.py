@@ -132,7 +132,7 @@ def test_restart_stands_apart_and_start_width_follows_caption(qt_app, sandbox, m
         assert narrow < wide, 'the button is not one fixed width'
         fm = w.start.fontMetrics()
         assert narrow - fm.horizontalAdvance('번역 중지') <= 60, 'no wide empty margins around 번역 중지'
-        assert w.start.minimumHeight() == 40
+        assert w.start.minimumHeight() == 36
         assert bottom is not None
     finally:
         w.close()
@@ -196,7 +196,7 @@ def test_bottom_buttons_one_height_and_firmer_outline(qt_app, sandbox, monkeypat
     try:
         w.resize(1300, 900); w.show(); qt_app.processEvents()
         row = (w.open_result, w.cleanreader_btn, w.restart_btn, w.pause_btn, w.start)
-        assert len({b.height() for b in row}) == 1 and w.start.height() >= 40
+        assert len({b.height() for b in row}) == 1 and w.start.height() == 36
         assert all(b.property('bottomBar') for b in row)
         css = w.styleSheet()
         assert 'QPushButton[bottomBar="true"]{' in css and 'border:1px solid #a3abb7' in css

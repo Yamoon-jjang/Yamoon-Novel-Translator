@@ -19,6 +19,7 @@ from ..rendering import render_snapshot, html_line_breaks
 from ..punctuation import korean_punctuation
 from ..hidden_marks import strip as strip_marks, restore as restore_marks
 from ..protected_literals import stale_bracket_prose
+from ..dynamic_requests import plan_prefix, make_work, tagged_subset, split_exclusions
 from ..phase8_integrity import (paragraph_issues, explicit_missing_note, note_output,
     latin_fragments, local_repair_better, full_retry_better)
 
@@ -2186,6 +2187,8 @@ class TranslationWorker(QThread):
             self.eta_paras = self._eta_paragraphs(partial_map, kept_map) if self.eta_trouble_only else {}
             self.eta_paras_done = 0
             saved_view: list[str] = []
+            # At most one adjacent prefix is in flight; its saved PARTIAL row is durable.
+            dynamic_carry={}; dynamic_disabled=False
             for i, c in enumerate(self.chunks):
                 if c.index not in translations:
                     self._wait_if_paused(raise_on_stop=False)
@@ -2220,13 +2223,17 @@ class TranslationWorker(QThread):
                     self.style_changes.append((i+1, pending_style))
                     self.issue.emit(f'문장 스타일 변경 · 청크 {i+1}/{total}부터 '+('자연스럽게' if pending_style=='natural' else '보통')
                                     +' 적용 (이미 번역한 앞부분은 다시 번역하지 않음)')
-                partial_base=partial_map.get(c.index); work=c
+                carry=dynamic_carry.pop(c.index,None)
+                partial_base=carry['text'] if carry is not None else partial_map.get(c.index); work=c
+                if carry is not None:
+                    work=make_work(c.index,c.paragraphs[carry['n']:],self.profile.source_language)
+                    self.issue.emit(f'청크 {i+1}/{total} · 유동 묶음으로 앞 {carry["n"]}문단 저장됨 · 남은 {len(work.paragraphs)}문단 요청')
                 if partial_base is None and para_memory:
                     partial_base=self._base_from_memory(c, para_memory)
                     if partial_base is not None:
                         self._memory_chunks=getattr(self,'_memory_chunks',0)+1
                 self._extra_kept=set(); self._retry_pass=''
-                if partial_base is not None:
+                if partial_base is not None and carry is None:
                     self._chunk_label=f'청크 {i+1}/{total}'; self._chunk_prev=prev
                     self._chunk_requests=0; self._chunk_loops=0; self._fallback_chain=[]
                     kept_now=kept_map.get(c.index, ())
@@ -2267,12 +2274,65 @@ class TranslationWorker(QThread):
                     db.set_chunk_status(pid, c.index, 'REQUESTING', provider=request_provider, model=request_model, prompt_version=PROMPT_VERSION)
                 self.api_state.emit(f'{self._label(request_provider)} · {request_model} · 청크 {i+1}/{total} 요청 중')
                 self._retry_pass = prior_fail.get(c.index, '')
+                plan=None; following=None; prepared_carry=None; request_prev=prev
+                if carry is not None:
+                    request_prev=self._roll_context(prev,carry['context'],context_chars)
+                    self._chunk_prev=request_prev
+                # Local-only ordinary work. No change to fallback/retry or completed rows.
+                if (not dynamic_disabled and carry is None and partial_base is None
+                        and not self._retry_pass and c.index not in known_trouble
+                        and c.index not in self._shift_pending and not self._down and not self._benched
+                        and len(engines)==1 and engines[0][0]=='local'
+                        and getattr(self,'content_kind','novel')=='novel'
+                        and i+1<total and not self._pending_style):
+                    following=self.chunks[i+1]
+                    if (following.index not in translations and following.index not in partial_map
+                            and following.index not in known_trouble and following.index not in self._shift_pending
+                            and not (para_memory and self._base_from_memory(following,para_memory) is not None)):
+                        plan=plan_prefix(c,following,self._local_cap(),self.profile.source_language,self.max_chunk_tokens)
+                        if plan:
+                            work,n,ga,gb,after=plan
+                            self.issue.emit(f'청크 {i+1}/{total} · 유동 묶음 · 다음 청크 앞 {n}문단 포함 · 예상 일반 요청 {ga+gb}→{ga+after}회')
                 try:
-                    text, key_id, retries, used_provider, used_model, fallback_used = self._translate_with_engines(engines, work, prev)
-                    if partial_base is not None and work is not c:
+                    text, key_id, retries, used_provider, used_model, fallback_used = self._translate_with_engines(engines, work, request_prev)
+                    if plan:
+                        _,n,ga,gb,after=plan
+                        prefix=following.paragraphs[:n]
+                        ids={p.pid for p in prefix}; own={p.pid for p in c.paragraphs}
+                        parsed=parse_tagged_translation(text)
+                        all_exclusions=list(self._chunk_exclusions)
+                        for rows in (c.paragraphs,prefix):
+                            missing=[p for p in rows if not parsed.get(p.pid)]
+                            if missing:
+                                all_exclusions.append(([p.pid for p in missing],'FORMAT','문단 누락',[p.text for p in missing]))
+                        prefix_exclusions=split_exclusions(all_exclusions,ids)
+                        self._chunk_exclusions=split_exclusions(all_exclusions,own)
+                        # Each original chunk keeps its own traces and source-retention state.
+                        prefix_traces=[]; own_traces=[]
+                        for part,trail in self._pending_traces:
+                            for wanted,target,idx in ((ids,prefix_traces,following.index),(own,own_traces,c.index)):
+                                selected=[p for p in part.paragraphs if p.pid in wanted]
+                                if selected:
+                                    target.append((make_work(idx,selected,self.profile.source_language),trail))
+                        self._pending_traces=own_traces
+                        prefix_text=tagged_subset(prefix,parsed)
+                        prefix_context=prefix_text
+                        for _,_,_,bodies in prefix_exclusions:
+                            for body in bodies:
+                                if body: prefix_context=prefix_context.replace(body,'')
+                        prepared_carry={'text':tagged_subset(following.paragraphs,{p:parsed[p] for p in ids if p in parsed}),
+                                        'context':prefix_context,'n':n,'exclusions':prefix_exclusions,'traces':prefix_traces}
+                        text=tagged_subset(c.paragraphs,parsed)
+                        if all_exclusions or self._chunk_local_requests>ga:
+                            dynamic_disabled=True
+                    if carry is not None:
+                        text=self._merge_partial(c,partial_base,text)
+                        self._chunk_exclusions=carry['exclusions']+self._chunk_exclusions
+                        self._pending_traces=carry['traces']+self._pending_traces
+                    elif partial_base is not None and work is not c:
                         text=self._merge_partial(c, partial_base, text)
                         self.issue.emit(f'청크 {i+1}/{total} · 이전 번역은 그대로 쓰고 아직 번역되지 않은 {len(work.paragraphs)}문단만 요청')
-                    if partial_base is not None:
+                    if partial_base is not None and carry is None:
                         text=self._quality_retry_merge(c,partial_base,text)
                     chunk_exclusions_now=(list(self._chunk_exclusions), getattr(self,'_extra_kept',set()))
                     text=self._structure_fix(c, text, engines, prev)
@@ -2280,19 +2340,39 @@ class TranslationWorker(QThread):
                     # it cost time and did not make the speech steadier. The table and 호칭 go in
                     # every request as before.
                     self._chunk_exclusions, self._extra_kept = chunk_exclusions_now
+                    if prepared_carry is not None:
+                        # Save the borrowed prefix as a normal PARTIAL record before moving on.
+                        # An interrupted job can recover it through the existing paragraph memory.
+                        n=prepared_carry['n']; tail=following.paragraphs[n:]
+                        pending={p.pid for p in tail}
+                        pending.update(p for ids,_,_,_ in prepared_carry['exclusions'] for p in ids)
+                        kinds={'DYNAMIC_PENDING'}|{k for _,k,_,_ in prepared_carry['exclusions']}
+                        db.set_chunk_status(pid,following.index,'PARTIAL',translation=prepared_carry['text'],
+                                            provider=used_provider,model=used_model,kept_pids=','.join(map(str,sorted(pending))),
+                                            error_type='/'.join(sorted(kinds)),error_message=f'유동 묶음 · 앞 {n}문단 처리 · 남은 문단 대기',
+                                            prompt_version=PROMPT_VERSION)
+                        kept_map[following.index]=pending
+                        dynamic_carry[following.index]=prepared_carry
+                        if self._chunk_local_requests>plan[2] or self._quality_pids(c,text):
+                            dynamic_disabled=True
+                    if carry is not None and (self._chunk_exclusions or self._chunk_local_requests>-(-len(work.paragraphs)//max(1,self._local_cap()))
+                                              or self._quality_pids(c,text)):
+                        dynamic_disabled=True
                 except TranslationCancelled:
                     if partial_base is None:
                         db.set_chunk_status(pid,c.index,'PENDING',error_type=None,error_message=None)
                     self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다. 진행 중이던 API 요청의 늦은 응답은 사용하지 않습니다.',True)
                     return
                 except ProviderError as e:
+                    if plan or carry is not None:
+                        dynamic_disabled=True
                     self._emit_new_disabled_keys('gemini',keys,disabled_emitted); self._emit_new_disabled_keys('openai',openai_keys,disabled_emitted)
                     failed_provider=getattr(e,'provider_id','gemini'); failed_model=self._model_for(failed_provider)
                     if partial_base is not None:
                         # Keep the earlier partial result; never throw away translated paragraphs.
                         still=sorted(set(kept_map.get(c.index, ())) | {p.pid for p in work.paragraphs})
                         db.set_chunk_status(pid, c.index, 'PARTIAL', translation=partial_base, kept_pids=','.join(map(str,still)),
-                                            error_type=e.kind.value, error_message=str(e)[:900], prompt_version=PROMPT_VERSION)
+                                            error_type='/'.join(sorted({e.kind.value}|({k for _,k,_,_ in carry['exclusions']} if carry is not None else set()))), error_message=str(e)[:900], prompt_version=PROMPT_VERSION)
                     else:
                         db.set_chunk_status(pid, c.index, 'FAILED', provider=failed_provider, model=failed_model,
                                             error_type=e.kind.value, error_message=str(e), prompt_version=PROMPT_VERSION)

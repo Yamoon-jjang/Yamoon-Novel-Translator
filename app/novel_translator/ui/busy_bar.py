@@ -13,8 +13,8 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QSizePolicy, QWidget, QProgressBar
 
 
-PREFERRED_BAR_WIDTH = 240
-MIN_BAR_WIDTH = 135
+PREFERRED_BAR_WIDTH = 190
+MIN_BAR_WIDTH = 115
 
 
 class BottomProgressBar(QProgressBar):

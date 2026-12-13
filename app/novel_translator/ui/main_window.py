@@ -730,7 +730,8 @@ class ElidedLabel(QLabel):
         super().resizeEvent(event);self.setText(self._full_text)
 
 class BottomWidthLabel(ElidedLabel):
-    """Stable preferred width for status, bounded actual width for a running clock."""
+    """One-line readout: prefer actual text, but never force the row to wrap."""
+    PAD = 6
     def __init__(self,text='',parent=None,preferred=None,minimum=0,maximum=320):
         self._preferred_width=preferred
         self._minimum_width=minimum
@@ -749,61 +750,38 @@ class BottomWidthLabel(ElidedLabel):
         return hint
 
     def minimumSizeHint(self):
-        hint=super().minimumSizeHint(); hint.setWidth(max(self._minimum_width,self.minimumWidth())); return hint
+        hint=super().minimumSizeHint()
+        width=self._minimum_width
+        if not width and getattr(self,'_full_text',''):
+            width=min(100,self.fontMetrics().horizontalAdvance(self._full_text)+self.PAD)
+        hint.setWidth(width)
+        return hint
 
     def setText(self,text):
-        super().setText(text)
-        if self._preferred_width is None:
-            # Reserve the text, then let the whole bottom row reflow if needed.
-            width=self.fontMetrics().horizontalAdvance(str(text))+self.PAD+6 if text else 0
-            self.setMinimumWidth(max(self._minimum_width,min(self._maximum_width,width)))
+        self._full_text=str(text); self.setToolTip(self._full_text)
+        room=max(1,self.width()-self.PAD)
+        shown=self._full_text
+        if self.fontMetrics().horizontalAdvance(shown)>room:
+            compact=shown.replace('남은 예상 약 ', '남은 약 ').replace('미번역 재시도 남은 약 ', '재시도 약 ')
+            if self.fontMetrics().horizontalAdvance(compact)>room:
+                compact=compact.replace(' · 남은 약 ', ' · 남은 ').replace(' 청크 · ', ' · ')
+            shown=compact
+        QLabel.setText(self,self.fontMetrics().elidedText(shown,self._mode,room))
         self.updateGeometry()
 
 
 class ResponsiveBottomBar(QWidget):
-    """Keep both readouts and the progress bar readable. Only stack the button
-    group when the actual combined minimum widths no longer fit."""
+    """A single horizontal row at every supported window width."""
     def __init__(self,parent=None):
         super().__init__(parent)
-        from PySide6.QtCore import QSize
         self.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
         self.left=QHBoxLayout(); self.right=QHBoxLayout()
         for group in (self.left,self.right):
-            group.setContentsMargins(0,0,0,0); group.setSpacing(5)
-        self._box=QBoxLayout(QBoxLayout.LeftToRight,self)
+            group.setContentsMargins(0,0,0,0); group.setSpacing(4)
+        self._box=QHBoxLayout(self)
         self._box.setContentsMargins(0,0,0,0); self._box.setSpacing(5)
-        self._box.setSizeConstraint(QLayout.SetNoConstraint)
         self._box.addLayout(self.left,1); self._box.addLayout(self.right)
         self._box.setAlignment(self.right,Qt.AlignRight)
-        self._reflowing=False
-
-    def minimumSizeHint(self):
-        from PySide6.QtCore import QSize
-        if not hasattr(self,'_box'):
-            return super().minimumSizeHint()
-        a,b=self.left.minimumSize(),self.right.minimumSize()
-        h=(a.height()+b.height()+self._box.spacing() if self._box.direction()==QBoxLayout.TopToBottom
-           else max(a.height(),b.height()))
-        return QSize(max(a.width(),b.width()),h)
-
-    def _reflow(self):
-        if not hasattr(self,'_box') or self._reflowing: return
-        self._reflowing=True
-        try:
-            required=self.left.minimumSize().width()+self.right.minimumSize().width()+self._box.spacing()
-            direction=QBoxLayout.LeftToRight if self.width()>=required else QBoxLayout.TopToBottom
-            if self._box.direction()!=direction:
-                self._box.setDirection(direction); self.updateGeometry()
-        finally:
-            self._reflowing=False
-
-    def resizeEvent(self,event):
-        super().resizeEvent(event); self._reflow()
-
-    def event(self,event):
-        result=super().event(event)
-        if event.type() in (QEvent.LayoutRequest,QEvent.Show): self._reflow()
-        return result
 
 
 # Phase 2: bounded source coverage and unambiguous script aliases. No additional AI calls.
@@ -1589,8 +1567,8 @@ class MainWindow(QMainWindow):
         self.restart_btn.clicked.connect(self._restart_translation)
         # The width follows the caption (번역 시작 / 계속 · 번역 중지 · 작업 정리 중… …) with even
         # margins, instead of one fixed width that left 번역 중지 floating in empty space (v2.7.1).
-        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(40); self.start.setObjectName('mainStart'); self.start.clicked.connect(lambda _=False: self.start_translation(False))
-        self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(40); self.pause_btn.setEnabled(False); self._user_paused=False
+        self.start=QPushButton('번역 시작 / 계속'); self.start.setMinimumHeight(36); self.start.setObjectName('mainStart'); self.start.clicked.connect(lambda _=False: self.start_translation(False))
+        self.pause_btn=QPushButton('일시정지'); self.pause_btn.setMinimumHeight(36); self.pause_btn.setEnabled(False); self._user_paused=False
         self.pause_btn.setToolTip('진행 중이던 요청 하나를 마무리한 뒤 멈춥니다. [다시 진행]을 누르면 그 자리에서 이어서 번역합니다. (폴더 작업이면 다음 파일도 멈춘 상태로 기다립니다)')
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.time_label=BottomWidthLabel('',maximum=520); self.time_label.setStyleSheet('color:#475569;')   # v2.7.8.0: no fixed blank space when empty
@@ -1599,7 +1577,7 @@ class MainWindow(QMainWindow):
         self._clock=QTimer(self); self._clock.setInterval(1000); self._clock.timeout.connect(self._tick_clock)
         self.busy_bar=BusyBar(); self.busy_bar.hide()   # analysis steps: a calm moving bar, not a stuck 0 % (v2.7.4)
         left=self.bottom_bar.left; right=self.bottom_bar.right
-        left.addWidget(self.status); left.addWidget(self.progress,1); left.addWidget(self.busy_bar,1); left.addWidget(self.time_label); left.addStretch(1)
+        left.addWidget(self.status); left.addWidget(self.progress,1); left.addWidget(self.busy_bar,1); left.addWidget(self.time_label)
         right.addWidget(self.open_result); right.addWidget(self.cleanreader_btn); right.addWidget(self.restart_btn)
         # [처음부터 다시] stands apart from the run buttons [일시정지] [번역 시작 / 계속] (v2.7.1):
         # it throws the finished part away, so it is not read as the next step of a run.
@@ -1607,8 +1585,8 @@ class MainWindow(QMainWindow):
         # One height for the whole row and a slightly firmer outline, easier on the eyes than the
         # faint default frame (v2.7.1 보완). Only these five buttons; the rest of the window is as it was.
         for b in (self.open_result,self.cleanreader_btn,self.restart_btn,self.pause_btn,self.start):
-            b.setProperty('bottomBar',True); b.setMinimumHeight(40)
-        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton[bottomBar="true"]{background:#fbfbfc;color:#1f2937;border:1px solid #a3abb7;border-radius:5px;padding:5px 8px;} QPushButton[bottomBar="true"]:hover{background:#eef3fa;border-color:#7d8ba0;} QPushButton[bottomBar="true"]:pressed{background:#dfe7f2;} QPushButton[bottomBar="true"]:disabled{background:#f6f7f9;color:#9aa1ab;border-color:#c9ced6;} QPushButton#mainStart{padding:5px 11px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
+            b.setProperty('bottomBar',True); b.setFixedHeight(36)
+        self.setStyleSheet('QWidget{font-size:13px;} QMainWindow{background:#fff;} QPushButton{padding:5px 9px;} QPushButton[bottomBar="true"]{background:#fbfbfc;color:#1f2937;border:1px solid #a3abb7;border-radius:5px;padding:3px 6px;} QPushButton[bottomBar="true"]:hover{background:#eef3fa;border-color:#7d8ba0;} QPushButton[bottomBar="true"]:pressed{background:#dfe7f2;} QPushButton[bottomBar="true"]:disabled{background:#f6f7f9;color:#9aa1ab;border-color:#c9ced6;} QPushButton#mainStart{padding:3px 8px;} QComboBox{padding:4px;min-width:90px;} QPushButton[analysisBusy="true"]:disabled{color:#1745b5;background:#dbeafe;border:1px solid #4f83d8;font-weight:700;} QTabWidget::pane{border:1px solid #d1d5db;}')
 
     def _set_analysis_busy(self, busy: bool, caption: str = '', label: str = ''):
         """An analysis button stays visible, high-contrast, and non-clickable.
