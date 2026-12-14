@@ -34,10 +34,12 @@ def plan_prefix(current, following, cap, lang, max_tokens):
     if following.index != current.index+1:
         return None
     rows=a+b
-    if any(not p.translatable for p in rows) or any(q.pid!=p.pid+1 for p,q in zip(rows,rows[1:])):
+    # Gaps inside either original chunk are normal: non-translatable rows are
+    # restored by the render plan. Still reject repeated/reversed IDs anywhere.
+    if any(not p.translatable for p in rows) or any(q.pid<=p.pid for p,q in zip(rows,rows[1:])):
         return None
-    # Never borrow across a heading or an intervening non-translatable paragraph.
-    if _HEADING.match(b[0].text):
+    # Never borrow across the original boundary if a preserved row lies there.
+    if b[0].pid!=a[-1].pid+1 or _HEADING.match(b[0].text):
         return None
     ga,gb=count_groups(len(a),cap),count_groups(len(b),cap)
     slack=ga*cap-len(a)
@@ -49,7 +51,7 @@ def plan_prefix(current, following, cap, lang, max_tokens):
     tokens=min(max_tokens,max(sum(estimate_tokens(p.text,lang) for p in a),
                               sum(estimate_tokens(p.text,lang) for p in b)))
     for n in range(1,min(slack,len(b)-1)+1):
-        if _HEADING.match(b[n-1].text):
+        if _HEADING.match(b[n-1].text) or (n>1 and b[n-1].pid!=b[n-2].pid+1):
             break
         after=count_groups(len(b)-n,cap)
         if after>=gb:

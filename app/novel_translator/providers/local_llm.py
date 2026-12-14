@@ -38,7 +38,7 @@ class LocalLLMProvider(TranslationProvider):
     # Ollama's default context (4,096 tokens) is smaller than one translation request
     # (system rules ~3k + previous context + chunk + answer), so Ollama would silently
     # cut the prompt. A fixed value also avoids reloading the model between requests.
-    DEFAULT_NUM_CTX = 12288
+    DEFAULT_NUM_CTX = 14336
 
     def __init__(self, endpoint: str | None = None, timeout: int | None = None,
                  think: bool = False, num_ctx: int | None = None,

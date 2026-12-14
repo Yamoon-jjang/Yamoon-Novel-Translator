@@ -741,6 +741,8 @@ class RefinementRunDialog(QDialog):
         self._live_rows.clear(); self.live.clear()
         self._shutdown_summary=''
         self._run_end=('failed','작업이 결과 없이 끝났습니다')
+        self._stop_requested=False
+        self.cancel.setEnabled(True)
         # A refinement runs as long as a translation: the PC must not go to sleep meanwhile.
         set_translation_awake(_sleep_prevention_wanted())
         if not self._batch_auto:
@@ -1085,6 +1087,8 @@ class RefinementRunDialog(QDialog):
             self._refresh_guidance()      # a stopped run keeps its sample analysis
         self._fill_engines()
         self.cancel.setText('닫기')
+        self.cancel.setEnabled(True)
+        self._stop_requested=False
         self.start.setEnabled(self._can_start())
         if self._batch_auto:
             end,detail=getattr(self,'_run_end',('failed','작업이 결과 없이 끝났습니다'))
@@ -1105,11 +1109,33 @@ class RefinementRunDialog(QDialog):
             QTimer.singleShot(300,self.host._shutdown_now)
 
     def _close_or_stop(self):
-        if self.worker and self.worker.isRunning():
-            self.worker.stop()
-            self.status.setText('중지 요청됨 · 진행 중인 요청을 끊고 안전하게 중지합니다. (다듬은 문단은 저장되어 있습니다)')
+        worker=self.worker
+        if worker and worker.isRunning():
+            if getattr(self,'_stop_requested',False) or getattr(self,'_confirming_stop',False):
+                return
+            self._confirming_stop=True
+            try:
+                answer=QMessageBox.question(self,'재정비 중지 확인',
+                    '한국어 소설 재정비가 아직 완료되지 않았습니다.\\n'
+                    '지금 중지하면 처리한 문단의 복구 정보는 유지되며, 같은 TXT로 다시 실행하면 이어서 진행할 수 있습니다.\\n'
+                    '정말 안전 중지하시겠습니까?',QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
+            finally:
+                self._confirming_stop=False
+            # The worker can finish during the confirmation's nested event loop.
+            if answer==QMessageBox.Yes and self.worker is worker and worker.isRunning():
+                self._stop_requested=True
+                self.cancel.setEnabled(False)
+                worker.stop()
+                self.status.setText('중지 요청됨 · 진행 중인 요청을 끊고 안전하게 중지합니다. (다듬은 문단은 저장되어 있습니다)')
             return
         self.accept()
+
+    def closeEvent(self,event):
+        if self.worker and self.worker.isRunning():
+            self._close_or_stop()
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def reject(self):
         if self.worker and self.worker.isRunning():

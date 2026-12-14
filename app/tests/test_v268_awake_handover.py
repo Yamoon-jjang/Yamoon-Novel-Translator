@@ -229,9 +229,10 @@ def test_a_refinement_window_from_the_main_window_is_never_released_under_it(qt_
         class Dlg:
             def exec(self_):
                 w._release_awake_if_idle(False)                    # a late check while it runs
+                assert ('awake', False) not in events
                 return 0
         w._apply_sleep_prevention(True)
         w._run_refinement_window(Dlg())
-        assert ('awake', False) not in events and w._refining is False
+        assert events[-1] == ('awake', False) and w._refining is False
     finally:
         w.close()

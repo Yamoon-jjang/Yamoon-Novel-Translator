@@ -80,3 +80,29 @@ def should_continue_after_result(relation: str, status: str) -> bool:
     """
     status=(status or '').strip().lower()
     return status in {'completed','partial','file_error','skipped'}
+
+
+def preserve_file_order(discovered, previous):
+    """Keep the user's queue order for surviving paths, then append new files."""
+    paths=list(discovered)
+    by_path={str(p.resolve()):p for p in paths}
+    out=[]
+    for old in previous:
+        key=str(Path(old).resolve())
+        if key in by_path:
+            out.append(by_path.pop(key))
+    for p in paths:
+        key=str(p.resolve())
+        if key in by_path:
+            out.append(by_path.pop(key))
+    return out
+
+
+def move_pending_file(files, row: int, direction: int, first_pending: int):
+    """Return a reordered copy; the processed/current prefix cannot be moved."""
+    target=row+direction
+    if direction not in (-1,1) or not (0<=first_pending<=row<len(files) and first_pending<=target<len(files)):
+        return None
+    out=list(files)
+    out[row],out[target]=out[target],out[row]
+    return out
