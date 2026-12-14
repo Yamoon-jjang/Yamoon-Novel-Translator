@@ -665,10 +665,12 @@ class TranslationWorker(QThread):
     def _call_orch(self, orch, chunk, prev: str, recovery: bool, reason: str = 'format'):
         self._wait_if_paused()
         local=getattr(orch,'provider_id','')=='local'
+        gate=getattr(self,'_dynamic_gate',None) if local else None
         if local and self._chunk_loops >= self.MAX_LOOPS_PER_CHUNK:
+            if gate is not None:
+                gate.note(len(chunk.paragraphs),recovery,'other')
             raise ProviderError(ErrorKind.FORMAT, f'로컬 LLM 반복 루프 {self._chunk_loops}회 · 이 청크에는 더 요청하지 않음')
         wide=local and not recovery
-        gate=getattr(self,'_dynamic_gate',None) if local else None
         if local:
             self._chunk_local_requests=getattr(self,'_chunk_local_requests',0)+1   # shown on the chunk's log line (v2.7.41)
             # Diagnostic only: distinguish ordinary groups from recovery requests.
@@ -2289,6 +2291,8 @@ class TranslationWorker(QThread):
                         handled=set()
                     work=self._partial_retry_chunk(c, partial_base, kept_now, handled)
                     if work is None:
+                        if gate.state=='waiting' and (self._extra_kept or self._quality_pids(c,partial_base)):
+                            self._suspend_dynamic(unresolved=True)
                         if self._extra_kept:
                             still=sorted(self._extra_kept)
                             db.set_chunk_status(pid, c.index, 'PARTIAL', translation=partial_base, kept_pids=','.join(map(str,still)), error_type='REFUSAL',

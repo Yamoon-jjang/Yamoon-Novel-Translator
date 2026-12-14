@@ -156,12 +156,14 @@ jobs:
         # After every gate above has passed on main: if no release exists yet for the
         # version in app/novel_translator/__init__.py, create the tag and the release
         # with the tested portable folder. Existing releases are never touched, except by a
-        # manual run with refresh_release checked (same-version redeploy of a fixed build).
+        # manual run with refresh_release checked, or an explicit exact main-push commit
+        # message "Refresh release <VERSION_LABEL>". Both require every gate above to pass.
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           REFRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_release && 'true' || 'false' }}
+          REFRESH_PUSH_MESSAGE: ${{ github.event_name == 'push' && github.event.head_commit.message || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $m = Select-String -Path 'app/novel_translator/__init__.py' -Pattern "VERSION_LABEL\s*=\s*'([^']+)'"
@@ -171,8 +173,8 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP "Yamoon-Novel-Translator-$tag-Windows-Portable.zip"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            if ($env:REFRESH -ne 'true') { Write-Output "RELEASE_EXISTS=$tag (skipped)"; exit 0 }
-            # Manual run with refresh_release: same version, fixed build. Replace the zip and
+            if ($env:REFRESH -ne 'true' -and $env:REFRESH_PUSH_MESSAGE -cne "Refresh release $tag") { Write-Output "RELEASE_EXISTS=$tag (skipped)"; exit 0 }
+            # Explicit same-version refresh: replace the tested zip and
             # notes and point the tag at this commit; the release itself (URL) stays.
             if (-not (Test-Path $notes)) { throw "NO_RELEASE_NOTES=$notes" }
             Compress-Archive -Path 'app/dist/NovelTranslator' -DestinationPath $zip
