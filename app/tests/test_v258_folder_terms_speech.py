@@ -488,7 +488,8 @@ def test_continuous_files_share_the_glossary_and_add_only_new_names_and_pairs(qt
         assert ('왕창', '린위') in rows and ('린위', '왕창') in rows, 'pairs of the new character were added'
         assert world.speech_calls == ['1.txt', '2.txt'], 'file 3 has no new character: no speech request'
         assert [f for f, _ in world.term_calls] == ['1.txt', '2.txt', '3.txt']
-        assert '새 인물이 없어 폴더 말투표' in _log(w) and '이미 있던' in _log(w)
+        assert '새 인물이 없어 폴더 말투표' in _log(w)
+        assert '기존 짝 2줄 · 새 짝 4줄 (최종 6줄)' in _log(w)
         # The shared tables are the folder's: they stay after the run.
         assert w._terms() == j2 and w.workspace_store.get(w._workspace_key())['terms'] == j2
         _no_double_translation(world); assert not world.asked
