@@ -6536,12 +6536,15 @@ class MainWindow(QMainWindow):
             self.worker.wait(10000)
         self.on_worker_issue(f'번역 완료 → 한국어 소설 재정비를 자동으로 시작합니다 · {target.name} (끝나면 다음 파일로)')
         from .refinement_run_dialog import RefinementRunDialog
-        dlg=RefinementRunDialog(self, auto_source=target, auto_note=f'폴더 파일 {self.batch_index+1:,}/{len(self.batch_files):,}', batch=True)
         try:
+            dlg=RefinementRunDialog(self, auto_source=target, auto_note=f'폴더 파일 {self.batch_index+1:,}/{len(self.batch_files):,}', batch=True)
             self._run_refinement_window(dlg)
             outcome,detail=getattr(dlg,'auto_outcome',('',''))
+        except Exception as e:
+            # Continue the unattended folder run after a refinement setup failure.
+            outcome,detail='failed',f'{type(e).__name__}: {e}'
         finally:
-            self._apply_sleep_prevention(True)      # the window released it when its run ended
+            self._apply_sleep_prevention(True)      # the next file owns the awake request
         label={'completed':'완료','skipped':'건너뜀','failed':'오류','stopped':'사용자 중지'}.get(outcome,'시작하지 않음')
         self._batch_refine[str(source)]=label+(f' · {detail}' if detail and outcome!='completed' else '')
         self.on_worker_issue(f'재정비 {label} · {name}'+(f' · {detail}' if detail and outcome!='completed' else ''))
