@@ -80,3 +80,23 @@ def should_continue_after_result(relation: str, status: str) -> bool:
     """
     status=(status or '').strip().lower()
     return status in {'completed','partial','file_error','skipped'}
+
+
+def order_batch_files(files, saved_order):
+    """Only reorder files from the current scan; newly discovered files stay at the end."""
+    rank={str(p):i for i,p in enumerate(saved_order or [])}
+    return sorted(files,key=lambda p:rank.get(str(p.resolve()),len(rank)))
+
+
+def move_pending_files(files, selected, first, direction):
+    """One adjacent move of selected rows, without crossing the immutable prefix."""
+    files=list(files); selected=set(selected)
+    if direction not in (-1,1) or not selected or any(i<first or i<0 or i>=len(files) for i in selected):
+        return None
+    out=files[:]
+    for i in sorted(selected,reverse=direction==1):
+        j=i+direction
+        if first<=j<len(out) and j not in selected:
+            out[i],out[j]=out[j],out[i]
+            selected.remove(i); selected.add(j)
+    return out if out!=files else None

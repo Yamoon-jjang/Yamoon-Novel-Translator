@@ -23,7 +23,7 @@ from .api_dialog import ApiDialog, initial_engine_order, ENGINE_LABELS, LocalMod
 from .advanced_dialog import AdvancedSettingsDialog
 from ..translation_settings import canonical_kind, CONTENT_LABELS, default_settings
 from .worker import TranslationWorker
-from ..batch import discover_txt_files, output_dir_for, should_continue_after_result, SOURCE_SUFFIXES, keep_summary_aside
+from ..batch import discover_txt_files, output_dir_for, should_continue_after_result, SOURCE_SUFFIXES, keep_summary_aside, order_batch_files, move_pending_files
 from ..workspace import WorkspaceStore
 from .. import resume_work
 from ..language_options import option_spec
@@ -1164,6 +1164,7 @@ class MainWindow(QMainWindow):
         self.batch_results: dict[str,tuple[str,str,int]]={}
         self.batch_context=''
         self.batch_excluded: set[str]=set()
+        self._batch_order=[]
         self.batch_selection: list[Path]|None=None   # several TXT files dropped together (instead of a whole folder)
         # One output folder for every result of the app (not per book): saved app-wide.
         self.custom_output_dir: Path|None=self._load_output_setting()
@@ -1275,7 +1276,7 @@ class MainWindow(QMainWindow):
         # Row 2: folder options (only shown for a folder job)
         self.folder_opts_widget=QWidget(); folder_opts=QHBoxLayout(self.folder_opts_widget); folder_opts.setContentsMargins(0,0,0,0)
         self.include_sub=QCheckBox('하위 폴더 포함'); self.include_sub.stateChanged.connect(self._rescan_folder_if_needed); self.include_sub.setEnabled(False); folder_opts.addWidget(self.include_sub)
-        folder_opts.addSpacing(12); folder_opts.addWidget(QLabel('파일 관계')); self.batch_relation=FitComboBox(); self.batch_relation.setSizeAdjustPolicy(QComboBox.AdjustToContents); self.batch_relation.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed); self.batch_relation.addItem('각 파일 독립 작품 (기본)','independent'); self.batch_relation.addItem('한 작품의 연속 파일','continuous'); self.batch_relation.currentIndexChanged.connect(lambda _=None: (self._update_batch_memory_mode(), self._save_workspace())); self.batch_relation.setEnabled(False); folder_opts.addWidget(self.batch_relation); folder_opts.addStretch(1)
+        folder_opts.addSpacing(12); folder_opts.addWidget(QLabel('파일 관계')); self.batch_relation=FitComboBox(); self.batch_relation.setSizeAdjustPolicy(QComboBox.AdjustToContents); self.batch_relation.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed); self.batch_relation.addItem('각 파일 독립 작품 (기본)','independent'); self.batch_relation.addItem('한 작품의 연속 파일','continuous'); self.batch_relation.currentIndexChanged.connect(self._batch_relation_changed); self.batch_relation.setEnabled(False); folder_opts.addWidget(self.batch_relation); folder_opts.addStretch(1)
         self.folder_opts_caption=_cap('폴더 옵션')
         ib.addWidget(self.folder_opts_caption,2,0); ib.addWidget(self.folder_opts_widget,2,1)
         # Row 3: where results go
@@ -1393,6 +1394,13 @@ class MainWindow(QMainWindow):
         self.batch_rescan_btn=QPushButton('폴더 다시 스캔'); self.batch_rescan_btn.setToolTip('제외 목록을 초기화하고 폴더의 TXT·PDF·EPUB 목록을 다시 만듭니다.')
         self.batch_rescan_btn.clicked.connect(self._rescan_all_batch_files)
         self.batch_exclude_btn.setEnabled(False); self.batch_rescan_btn.setEnabled(False)
+        self.batch_up_btn=QPushButton('위로'); self.batch_down_btn=QPushButton('아래로')
+        for btn,direction in ((self.batch_up_btn,-1),(self.batch_down_btn,1)):
+            btn.setToolTip('독립 작품의 대기 파일만 이동합니다. 진행 중·완료 파일과 연속 작품 순서는 보호합니다.')
+            btn.setEnabled(False)
+            btn.clicked.connect(lambda _checked=False,d=direction:self._move_batch_files(d))
+            job_actions.addWidget(btn)
+        self.job_table.itemSelectionChanged.connect(self._update_batch_move_controls)
         job_actions.addWidget(self.batch_exclude_btn); job_actions.addWidget(self.batch_rescan_btn); job_actions.addStretch(1); jv.addLayout(job_actions)
         self.tabs.addTab(jobs,'작업 목록'); self.jobs_tab=jobs
 
@@ -2147,6 +2155,8 @@ class MainWindow(QMainWindow):
             self.batch_memory_common.setChecked(bool(entry.get('memory_common')))
             self._update_batch_memory_mode()
             self.batch_excluded={str(x) for x in (entry.get('excluded') or [])}
+            if entry.get('relation')=='independent' and entry.get('names'):
+                self._batch_order=[str(Path(x).resolve()) for x in entry['names']]
             self._scan_batch_files(); self._save_workspace(); self._update_ready_state()
             self._restore_auto_refine(entry)
             gone=info.get('gone') or []
@@ -2238,6 +2248,7 @@ class MainWindow(QMainWindow):
             self.open_result.setEnabled(False); self.cleanreader_btn.setEnabled(False)
         self.batch_context = ''
         self.batch_excluded = set()
+        self._batch_order=[]
         self._output_fallback = None
         if hasattr(self, 'include_sub'):
             self.include_sub.blockSignals(True); self.include_sub.setChecked(False); self.include_sub.blockSignals(False)
@@ -2520,7 +2531,7 @@ class MainWindow(QMainWindow):
         self._apply_profile(self.pm.active.id); self._scan_batch_files(); self._set_preview_source(''); self._update_output_label(); self._update_ready_state(); self.tabs.setCurrentWidget(self.jobs_tab)
 
     def _rescan_folder_if_needed(self):
-        if self.input_mode=='folder' and self.batch_root and not (self.worker and self.worker.isRunning()): self._scan_batch_files(); self._save_workspace(); self._update_ready_state()
+        if self.input_mode=='folder' and self.batch_root and not self._job_busy(): self._scan_batch_files(); self._save_workspace(); self._update_ready_state()
 
     def _batch_skip_root(self, root: Path) -> Path:
         """The result folder inside the batch folder that the source list leaves out."""
@@ -2543,6 +2554,8 @@ class MainWindow(QMainWindow):
         else:
             discovered=discover_txt_files(root,self.include_sub.isChecked(),excluded)
         self.batch_files=[p for p in discovered if str(p.resolve()) not in self.batch_excluded]
+        if self.batch_relation.currentData()=='independent':
+            self.batch_files=order_batch_files(self.batch_files,getattr(self,'_batch_order',[]))
         if hasattr(self,'batch_exclude_btn'):
             self.batch_exclude_btn.setEnabled(bool(self.batch_files) and not (self.worker and self.worker.isRunning()))
             self.batch_rescan_btn.setEnabled(not (self.worker and self.worker.isRunning()))
@@ -2560,7 +2573,8 @@ class MainWindow(QMainWindow):
             files=[self.source_path]; root=self.source_path.parent
         elif self.input_mode=='folder' and self.batch_root:
             files=self.batch_files; root=self.batch_root
-        else:return
+        else:
+            self._update_batch_move_controls(); return
         for p in files:
             r=self.job_table.rowCount(); self.job_table.insertRow(r)
             try: rel=str(p.relative_to(root))
@@ -2568,6 +2582,63 @@ class MainWindow(QMainWindow):
             name_item=QTableWidgetItem(rel); name_item.setData(Qt.UserRole,str(p.resolve())); self.job_table.setItem(r,0,name_item); self.job_table.setItem(r,1,QTableWidgetItem(self._safe_size(p)))
             status,result,fail=self.batch_results.get(str(p),('대기','','0'))
             self.job_table.setItem(r,2,QTableWidgetItem(status)); self.job_table.setItem(r,3,QTableWidgetItem(result))
+        self._update_batch_move_controls()
+
+    def _batch_relation_changed(self, _index=None):
+        self._update_batch_memory_mode()
+        if hasattr(self,'job_table') and self.input_mode=='folder' and self.batch_root and not self._job_busy():
+            self._scan_batch_files()
+        self._save_workspace()
+        self._update_batch_move_controls()
+
+    def _batch_move_boundary(self):
+        if self.input_mode!='folder' or self.batch_relation.currentData()!='independent':
+            return len(self.batch_files)
+        active=getattr(self,'_batch_folder',None) is not None
+        if not active and (self._job_busy() or getattr(self,'_refining',False)):
+            return len(self.batch_files)
+        if active or self.batch_results:
+            # The active file and all earlier files are immutable. In the small gap
+            # before the next file starts we conservatively protect that file too.
+            return min(len(self.batch_files),max(0,self.batch_index+1))
+        return 0
+
+    def _update_batch_move_controls(self):
+        if not hasattr(self,'batch_up_btn'):
+            return
+        first=self._batch_move_boundary()
+        selected={i.row() for i in self.job_table.selectedIndexes()}
+        for btn,d in ((self.batch_up_btn,-1),(self.batch_down_btn,1)):
+            ok=bool(selected) and move_pending_files(self.batch_files,selected,first,d) is not None
+            btn.setEnabled(ok)
+
+    def _move_batch_files(self, direction):
+        first=self._batch_move_boundary()
+        rows={i.row() for i in self.job_table.selectedIndexes()}
+        moved=move_pending_files(self.batch_files,rows,first,direction)
+        if moved is None:
+            return
+        chosen={self.batch_files[i] for i in rows}
+        self.batch_files=moved
+        self._batch_order=[str(p.resolve()) for p in moved]
+        key=self._workspace_key()
+        if key:
+            try:
+                state=self.workspace_store.get(key); state['batch_order']=list(self._batch_order)
+                self.workspace_store.put(key,state)
+            except Exception as e:
+                self._log_line('작업 순서 저장 실패 · '+str(e))
+        # Keep existing job bindings and progress; only update the list ordering.
+        if self.batch_root:
+            resume_work.update('translation',{'kind':'folder','root':str(self.batch_root),'profile':self.pm.active.id},
+                               names=[str(p) for p in self.batch_files])
+        self._refresh_job_table()
+        from PySide6.QtCore import QItemSelectionModel
+        for i,p in enumerate(self.batch_files):
+            if p in chosen:
+                self.job_table.selectionModel().select(self.job_table.model().index(i,0),
+                    QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        self._update_batch_move_controls()
 
     @staticmethod
     def _count_kinds(files) -> str:
@@ -2871,7 +2942,8 @@ class MainWindow(QMainWindow):
                 'speech_attempted': bool(getattr(self,'_speech_done_saved',False)),
                 # 한 작품의 연속 파일: the files whose names / speech pairs were already added
                 # to the folder's tables (by text), so a resumed run never analyses them again.
-                **({'batch_analysis': self._trimmed_batch_marks(),
+                **({'batch_order': list(getattr(self,'_batch_order',[])),
+                    'batch_analysis': self._trimmed_batch_marks(),
                     # glossary entries / speech pairs a 연속 run added by itself: not the user's
                     # own folder entries, so a later 독립 run does not give them to every book
                     'batch_auto_terms': sorted(getattr(self,'_batch_auto_terms',set()) or ()),
@@ -2888,6 +2960,9 @@ class MainWindow(QMainWindow):
         key=self._workspace_key()
         if not key:return
         state=self.workspace_store.get(key)
+        if self.input_mode=='folder':
+            order=state.get('batch_order')
+            self._batch_order=[str(x) for x in order] if isinstance(order,list) else []
         self._lang_chosen=bool(state.get('language_chosen')) if state else False
         self._terms_declined_saved=bool(state.get('auto_terms_declined')) if state else False
         self._speech_done_saved=bool(state.get('speech_attempted')) if state else False
@@ -2916,7 +2991,8 @@ class MainWindow(QMainWindow):
         if self.input_mode=='folder':
             self.include_sub.blockSignals(True); self.include_sub.setChecked(bool(state.get('include_subfolders',False))); self.include_sub.blockSignals(False)
             rel=state.get('batch_relation'); ridx=self.batch_relation.findData(rel) if rel else -1
-            if ridx>=0:self.batch_relation.setCurrentIndex(ridx)
+            if ridx>=0:
+                self.batch_relation.blockSignals(True); self.batch_relation.setCurrentIndex(ridx); self.batch_relation.blockSignals(False)
             self.batch_memory_common.setChecked(bool(state.get('batch_memory_common',False)))
             self._update_batch_memory_mode()
         if 'speech' in state and isinstance(state.get('speech'),list):
@@ -3635,6 +3711,7 @@ class MainWindow(QMainWindow):
     def _add_speech_row(self, r: dict):
         history_before=self.speech_table.capture() if not r and self.speech_table.history_editable() else None
         from ..speech_levels import EDITOR_LEVELS, normalize_level
+        was_filling=getattr(self,'_filling_speech',False)
         self._filling_speech=True
         try:
             i=self.speech_table.rowCount(); self.speech_table.insertRow(i)
@@ -3651,7 +3728,7 @@ class MainWindow(QMainWindow):
             self.speech_table.setItem(i,3,QTableWidgetItem(str(r.get('address',''))))
             self.speech_table.setItem(i,4,QTableWidgetItem(str(r.get('note',''))))
         finally:
-            self._filling_speech=False
+            self._filling_speech=was_filling
         if not r: self.speech_table.setCurrentCell(i,0); self.speech_table.editItem(self.speech_table.item(i,0))
         self._update_speech_tab_title()
         if history_before is not None: self.speech_table.record(history_before)
@@ -3737,8 +3814,13 @@ class MainWindow(QMainWindow):
     def _set_speech_rows(self, rows):
         from ..speech_levels import clean_rows
         if not hasattr(self,'speech_table'): return
-        self.speech_table.setRowCount(0)
-        for r in clean_rows(rows): self._add_speech_row(r)
+        was_filling=getattr(self,'_filling_speech',False)
+        self._filling_speech=True
+        try:
+            self.speech_table.setRowCount(0)
+            for r in clean_rows(rows): self._add_speech_row(r)
+        finally:
+            self._filling_speech=was_filling
         self._update_speech_tab_title()
 
     def _speech_names(self) -> dict[str,str]:
@@ -4138,13 +4220,14 @@ class MainWindow(QMainWindow):
         if rows:
             # folder file: the rows it already had stay as they are, only new pairs are added
             self._set_speech_rows(self._batch_merge_rows(rows) if batch is not None else rows); self._save_workspace()
+        applied_rows=self._speech_rows() if rows else []
         if ok and not stale:
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
             requests=info.get('requests',0); conflicts=info.get('conflicts',0)
             voted=info.get('voted',0)
             how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍 중 {voted-len(info.get("opened") or [])}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 판정이 갈려 확정 못 한 {len(info.get("opened"))}쌍은 문맥대로(호칭만 고정): '+', '.join(f"{a}→{b}"+(f" {'/'.join(c)}" if c else '') for a,b,c in info.get('opened')[:4])+(' …' if len(info.get('opened'))>4 else '') if info.get('opened') else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
-            note=(f'인물 말투표 자동 생성 · {len(rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in rows[:6])+(' …' if len(rows)>6 else '')
-                  if rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
+            note=(f'인물 말투표 자동 생성 · 실제 적용 {len(applied_rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in applied_rows[:6])+(' …' if len(applied_rows)>6 else '')
+                  if applied_rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
         else:
             hint=(' · 엔진이 대사 내용을 거부했습니다. API 설정의 용어·말투 분석 엔진을 로컬 LLM(검열 해제 모델)으로 고르면 그 엔진이 만듭니다. [말투 추가]로 직접 넣어도 됩니다.'
                   if any(k in str(res) for k in ('POLICY','SAFETY','REFUSAL')) else '')
@@ -5271,8 +5354,13 @@ class MainWindow(QMainWindow):
     def _back_to_idle(self, keep_awake: bool = False):
         """A run ended (finished, stopped, failed to start): the main button is [번역 시작 / 계속]
         again and the screen is refreshed. One place for what six places wrote out (v2.7.1 보완)."""
-        self.start.setText('번역 시작 / 계속'); self._set_running_ui(False,keep_awake=keep_awake)
-        self._force_restart=False; self._update_ready_state()
+        try:
+            self.start.setText('번역 시작 / 계속'); self._set_running_ui(False,keep_awake=keep_awake)
+            self._force_restart=False; self._update_ready_state()
+        except Exception:
+            self._job_active=False
+            self._apply_sleep_prevention(False)
+            raise
 
     def _set_running_ui(self, running: bool, keep_awake: bool = False):
         """keep_awake: the job hands straight over to the next one (a retry round, the 재정비
@@ -5292,6 +5380,7 @@ class MainWindow(QMainWindow):
                 self._user_paused=False; self.pause_btn.setText('일시정지')
         self._job_active=bool(running)
         self._apply_sleep_prevention(bool(running) or bool(keep_awake))
+        self._update_batch_move_controls()
 
     def _release_awake_if_idle(self, auto_chain: bool = False):
         """After an analysis step: let the PC go only when no part of the work holds it.
@@ -5318,6 +5407,7 @@ class MainWindow(QMainWindow):
             return dlg.exec()
         finally:
             self._refining=False
+            if not self._job_busy(): self._apply_sleep_prevention(False)
 
     @staticmethod
     def _apply_sleep_prevention(awake: bool):
@@ -5589,7 +5679,12 @@ class MainWindow(QMainWindow):
                 self.status.setText('중지 완료 · 다시 시작하면 이어서 진행')
             return
         if self.batch_index>=len(self.batch_files):
-            self._finish_batch_summary(); return
+            try:
+                self._finish_batch_summary()
+            except Exception as e:
+                self._back_to_idle()
+                self.on_worker_issue(f'폴더 번역 요약 저장/표시 오류 · {type(e).__name__}: {e}')
+            return
         p=self.batch_files[self.batch_index]
         self._note_unfinished_folder_progress()
         try:
@@ -6687,6 +6782,7 @@ class MainWindow(QMainWindow):
             self._close_after_worker=True; self._stop_batch=True; self.worker.stop(); self.start.setEnabled(False); self.status.setText('종료를 위해 현재 요청 정리 중…'); event.ignore();return
         t=getattr(self,'_local_models_thread',None)
         if t is not None and t.isRunning(): t.wait(10000)   # short local model-list request (a few seconds at most)
+        self._apply_sleep_prevention(False)
         self._stop_db_check(); self._db_guard_timer.stop()
         self._save_window_state()
         # The window goes away first (v2.5.7): shrinking a large translation record can take
