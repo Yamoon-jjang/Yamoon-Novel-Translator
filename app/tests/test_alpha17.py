@@ -279,10 +279,10 @@ def test_ollama_context_grows_for_oversized_requests():
     from novel_translator.providers.local_llm import LocalLLMProvider as L
     p=L()
     small=TranslationRequest('m','s'*12000,'中'*3000)
-    assert p.context_for(small)==12288
+    assert p.context_for(small)==L.DEFAULT_NUM_CTX==14336
     big=TranslationRequest('m','s'*12000,'中'*3000+'메'*8000)
     c=p.context_for(big)
-    assert c>12288 and c%2048==0 and c<=L.MAX_AUTO_CTX
+    assert c>L.DEFAULT_NUM_CTX and c%2048==0 and c<=L.MAX_AUTO_CTX
     assert L(num_ctx=0).context_for(big)==0
 
 
@@ -890,8 +890,8 @@ def test_ollama_context_length_only_grows():
     p=L()
     small=TranslationRequest('m','s'*12000,'中'*3000)
     big=TranslationRequest('m','s'*12000,'中'*3000+'메'*8000)
-    assert p.context_for(small)==12288
-    grown=p.context_for(big); assert grown>12288
+    assert p.context_for(small)==L.DEFAULT_NUM_CTX==14336
+    grown=p.context_for(big); assert grown>L.DEFAULT_NUM_CTX
     assert p.context_for(small)==grown, 'never shrinks back (each change reloads the model in Ollama)'
 
 

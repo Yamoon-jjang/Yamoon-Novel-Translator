@@ -1116,8 +1116,8 @@ class RefinementRunDialog(QDialog):
             self._confirming_stop=True
             try:
                 answer=QMessageBox.question(self,'재정비 중지 확인',
-                    '한국어 소설 재정비가 아직 완료되지 않았습니다.\\n'
-                    '지금 중지하면 처리한 문단의 복구 정보는 유지되며, 같은 TXT로 다시 실행하면 이어서 진행할 수 있습니다.\\n'
+                    '한국어 소설 재정비가 아직 완료되지 않았습니다.\n'
+                    '지금 중지하면 처리한 문단의 복구 정보는 유지되며, 같은 TXT로 다시 실행하면 이어서 진행할 수 있습니다.\n'
                     '정말 안전 중지하시겠습니까?',QMessageBox.Yes | QMessageBox.No,QMessageBox.No)
             finally:
                 self._confirming_stop=False
