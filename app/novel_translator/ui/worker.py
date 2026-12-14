@@ -19,7 +19,7 @@ from ..rendering import render_snapshot, html_line_breaks
 from ..punctuation import korean_punctuation
 from ..hidden_marks import strip as strip_marks, restore as restore_marks
 from ..protected_literals import stale_bracket_prose
-from ..dynamic_requests import plan_prefix, make_work, tagged_subset, split_exclusions
+from ..dynamic_requests import plan_prefix, make_work, tagged_subset, split_exclusions, DynamicRecoveryGate
 from ..phase8_integrity import (paragraph_issues, explicit_missing_note, note_output,
     latin_fragments, local_repair_better, full_retry_better)
 
@@ -655,12 +655,20 @@ class TranslationWorker(QThread):
                             f'{self._wide_misfits}회/{self._wide_requests}회 · 이 파일의 나머지는 '
                             f'{LOCAL_SAFE_PARAGRAPHS}문단씩 나눠 요청 (번역 결과는 그대로 유지)')
 
+    def _suspend_dynamic(self, unresolved=False):
+        state=self._dynamic_gate.suspend(self._local_cap(),self.local_max_paragraphs,unresolved)
+        if state=='waiting':
+            self.issue.emit(f'{self._chunk_label} · 유동 묶음 일시 중지 · 문단 위치 오류 복구 후 기존 최대 상한과 정상 요청 확인 시 자동 재개')
+        elif state=='blocked':
+            self.issue.emit(f'{self._chunk_label} · 유동 묶음 중지 · 안전 조건 미충족 (이 실행에서는 일반 묶음 유지)')
+
     def _call_orch(self, orch, chunk, prev: str, recovery: bool, reason: str = 'format'):
         self._wait_if_paused()
         local=getattr(orch,'provider_id','')=='local'
         if local and self._chunk_loops >= self.MAX_LOOPS_PER_CHUNK:
             raise ProviderError(ErrorKind.FORMAT, f'로컬 LLM 반복 루프 {self._chunk_loops}회 · 이 청크에는 더 요청하지 않음')
         wide=local and not recovery
+        gate=getattr(self,'_dynamic_gate',None) if local else None
         if local:
             self._chunk_local_requests=getattr(self,'_chunk_local_requests',0)+1   # shown on the chunk's log line (v2.7.41)
             # Diagnostic only: distinguish ordinary groups from recovery requests.
@@ -668,6 +676,8 @@ class TranslationWorker(QThread):
         try:
             result=self._call_orch_once(orch, chunk, prev, recovery, reason)
         except ProviderError as e:
+            if gate is not None:
+                gate.note(len(chunk.paragraphs),recovery,'misfit' if self._is_misfit(e) else 'other')
             if wide:
                 self._note_wide_request(chunk, e)
             if local and is_loop_error(e):
@@ -675,6 +685,8 @@ class TranslationWorker(QThread):
                 self.issue.emit(f'{self._chunk_label} · {self._part_label(chunk)} · 로컬 LLM이 같은 말을 반복해 끊음 '
                                 f'({self._chunk_loops}/{self.MAX_LOOPS_PER_CHUNK}회 · 넘으면 이 청크는 다음 엔진 또는 원문 유지)')
             raise
+        if gate is not None:
+            gate.note(len(chunk.paragraphs),recovery)
         if wide:
             self._note_wide_request(chunk)
         return result
@@ -2188,7 +2200,9 @@ class TranslationWorker(QThread):
             self.eta_paras_done = 0
             saved_view: list[str] = []
             # At most one adjacent prefix is in flight; its saved PARTIAL row is durable.
-            dynamic_carry={}; dynamic_disabled=False
+            dynamic_carry={}
+            self._dynamic_gate=DynamicRecoveryGate(self.LOCAL_ADAPT_RAISE_AFTER,LOCAL_SAFE_PARAGRAPHS)
+            gate=self._dynamic_gate
             # Restore only an unambiguously clean saved prefix. Excluded/failed
             # paragraphs still use the original partial recovery path.
             dynamic_pending={int(r['chunk_index']) for r in earlier_trouble
@@ -2248,6 +2262,7 @@ class TranslationWorker(QThread):
                     self.style_changes.append((i+1, pending_style))
                     self.issue.emit(f'문장 스타일 변경 · 청크 {i+1}/{total}부터 '+('자연스럽게' if pending_style=='natural' else '보통')
                                     +' 적용 (이미 번역한 앞부분은 다시 번역하지 않음)')
+                gate.begin_chunk()
                 carry=dynamic_carry.pop(c.index,None)
                 partial_base=carry['text'] if carry is not None else partial_map.get(c.index); work=c
                 if carry is not None:
@@ -2305,7 +2320,7 @@ class TranslationWorker(QThread):
                     request_prev=self._roll_context(prev,carry['context'],context_chars)
                     self._chunk_prev=request_prev
                 # Local-only ordinary work. No change to fallback/retry or completed rows.
-                if (not dynamic_disabled and carry is None and partial_base is None
+                if (carry is None and partial_base is None
                         and not self._retry_pass and c.index not in known_trouble
                         and c.index not in self._shift_pending and not self._down and not self._benched
                         and len(engines)==1 and engines[0][0]=='local'
@@ -2315,7 +2330,10 @@ class TranslationWorker(QThread):
                     if (following.index not in translations and following.index not in partial_map
                             and following.index not in known_trouble and following.index not in self._shift_pending
                             and not (para_memory and self._base_from_memory(following,para_memory) is not None)):
-                        plan=plan_prefix(c,following,self._local_cap(),self.profile.source_language,self.max_chunk_tokens)
+                        if gate.resume(self._local_cap(),self.local_max_paragraphs,getattr(self,'_wide_stepped_down',False)):
+                            self.issue.emit(f'청크 {i+1}/{total} · 유동 묶음 재개 · 최대 상한 {self._local_cap()}문단 회복 및 정상 요청 확인')
+                        if not gate.disabled:
+                            plan=plan_prefix(c,following,self._local_cap(),self.profile.source_language,self.max_chunk_tokens)
                         if plan:
                             work,n,ga,gb,after=plan
                             self.issue.emit(f'청크 {i+1}/{total} · 유동 묶음 · 다음 청크 앞 {n}문단 포함 · 예상 일반 요청 {ga+gb}→{ga+after}회')
@@ -2350,7 +2368,7 @@ class TranslationWorker(QThread):
                                         'context':prefix_context,'n':n,'exclusions':prefix_exclusions,'traces':prefix_traces}
                         text=tagged_subset(c.paragraphs,parsed)
                         if all_exclusions or self._chunk_local_requests>ga:
-                            dynamic_disabled=True
+                            self._suspend_dynamic(unresolved=bool(all_exclusions))
                     if carry is not None:
                         text=self._merge_partial(c,partial_base,text)
                         self._chunk_exclusions=carry['exclusions']+self._chunk_exclusions
@@ -2380,17 +2398,17 @@ class TranslationWorker(QThread):
                         kept_map[following.index]=pending
                         dynamic_carry[following.index]=prepared_carry
                         if self._chunk_local_requests>plan[2]:
-                            dynamic_disabled=True
+                            self._suspend_dynamic(unresolved=bool(prepared_carry['exclusions']))
                     if carry is not None and (self._chunk_exclusions or self._chunk_local_requests>carry_expected):
-                        dynamic_disabled=True
+                        self._suspend_dynamic(unresolved=bool(self._chunk_exclusions))
                 except TranslationCancelled:
                     if partial_base is None:
                         db.set_chunk_status(pid,c.index,'PENDING',error_type=None,error_message=None)
                     self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다. 진행 중이던 API 요청의 늦은 응답은 사용하지 않습니다.',True)
                     return
                 except ProviderError as e:
-                    if plan or carry is not None:
-                        dynamic_disabled=True
+                    if plan or carry is not None or gate.state=='waiting':
+                        self._suspend_dynamic(unresolved=True)
                     self._emit_new_disabled_keys('gemini',keys,disabled_emitted); self._emit_new_disabled_keys('openai',openai_keys,disabled_emitted)
                     failed_provider=getattr(e,'provider_id','gemini'); failed_model=self._model_for(failed_provider)
                     if partial_base is not None:
@@ -2487,8 +2505,8 @@ class TranslationWorker(QThread):
                 self._eta_note(c.index, elapsed, (partial_base is None or carry is not None) and c.index not in known_trouble)
                 local_n=getattr(self,'_chunk_local_requests',0)
                 quality_left=self._quality_pids(c,text)
-                if quality_left and (plan or carry is not None):
-                    dynamic_disabled=True
+                if (quality_left or exclusions) and (plan or carry is not None or gate.state=='waiting'):
+                    self._suspend_dynamic(unresolved=True)
                 if quality_left:
                     self.issue.emit(f'청크 {i+1}/{total} · 정비 미해결 {len(quality_left)}문단 · '+', '.join(f'P{x:06d}' for x in sorted(quality_left)[:6]))
                 self.issue.emit(f'청크 {i+1}/{total} · '+('부분 완료' if exclusions else ('번역 저장 · 정비 대기' if quality_left else '완료'))+f' · {elapsed:.1f}초'

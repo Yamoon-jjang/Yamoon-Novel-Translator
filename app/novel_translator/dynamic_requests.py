@@ -94,3 +94,56 @@ def split_exclusions(exclusions, ids):
             kept=[b for p,b in zip(pids,bodies) if p in ids] if len(pids)==len(bodies) else list(bodies)
             out.append((matching,kind,reason,kept))
     return out
+
+
+class DynamicRecoveryGate:
+    """Only a recovered ordinary position error can temporarily suspend lookahead.
+
+    Hard failures retain the old per-run disable. Count successful wide worker
+    calls separately from the adaptive cap (which also observes non-format
+    provider failures). Recovery calls, saved paragraphs and tiny calls cannot
+    earn a restart. No persistent state or translation identity is changed.
+    """
+
+    def __init__(self, clean_required: int, safe_size: int):
+        self.clean_required = clean_required
+        self.safe_size = safe_size
+        self.state = 'ready'
+        self.clean = 0
+        self.begin_chunk()
+
+    @property
+    def disabled(self):
+        return self.state != 'ready'
+
+    def begin_chunk(self):
+        self.misfit = False
+        self.other_error = False
+
+    def note(self, size, recovery, error=None):
+        if error is not None:
+            if error == 'misfit' and not recovery:
+                self.misfit = True
+            else:
+                self.other_error = True
+            self.clean = 0
+        elif self.state == 'waiting' and not recovery and size > self.safe_size:
+            self.clean = min(self.clean + 1, self.clean_required)
+
+    def suspend(self, cap, top, unresolved=False):
+        if self.state == 'blocked':
+            return ''
+        previous = self.state
+        recoverable = (not unresolved and self.misfit and not self.other_error
+                       and 20 <= cap < top <= 30)
+        self.state = 'waiting' if recoverable else 'blocked'
+        self.clean = 0
+        return self.state if self.state != previous else ''
+
+    def resume(self, cap, top, safe_mode=False):
+        if (self.state == 'waiting' and not safe_mode and 20 < top <= 30
+                and cap == top and self.clean >= self.clean_required):
+            self.state = 'ready'
+            self.clean = 0
+            return True
+        return False

@@ -140,3 +140,91 @@ def test_heading_recognizer_also_protects_dynamic_prefix(heading,offset):
     a,b=pair(40,40)
     b.paragraphs[10]=Paragraph(51,heading)
     assert plan_prefix(a,b,30,'zh',3500)[1]==10
+
+
+def _recovery_gate():
+    from novel_translator.dynamic_requests import DynamicRecoveryGate
+    return DynamicRecoveryGate(30,12)
+
+
+def test_dynamic_reactivation_requires_cap_and_clean_ordinary_calls():
+    g=_recovery_gate()
+    g.note(22,False,'misfit')
+    assert g.suspend(20,30)=='waiting'
+    for _ in range(100):
+        g.note(11,True)
+        g.note(12,False)
+    assert g.clean==0 and not g.resume(30,30)
+    for _ in range(29):
+        g.note(20,False)
+    assert not g.resume(30,30)
+    g.note(20,False)
+    for cap in (12,20,22,24,26,28):
+        assert not g.resume(cap,30)
+    assert not g.resume(30,30,True)
+    assert g.resume(30,30) and not g.disabled
+    g.begin_chunk()
+    g.note(25,False,'misfit')
+    assert g.suspend(23,30)=='waiting'
+    assert g.clean==0 and not g.resume(30,30)
+
+
+@pytest.mark.parametrize('kind,recovery,unresolved,cap,top',[
+    ('other',False,False,20,30),('misfit',True,False,20,30),
+    ('misfit',False,True,20,30),('misfit',False,False,30,30),
+    ('misfit',False,False,12,30),('misfit',False,False,20,20),
+    (None,False,False,20,30)])
+def test_dynamic_hard_disable_is_never_reactivated(kind,recovery,unresolved,cap,top):
+    g=_recovery_gate()
+    g.note(22,recovery,kind)
+    assert g.suspend(cap,top,unresolved)=='blocked'
+    for _ in range(200):
+        g.note(20,False)
+    assert not g.resume(30,30) and g.disabled
+
+
+def test_dynamic_waiting_resets_on_other_errors_and_blocks_unresolved():
+    g=_recovery_gate()
+    g.note(22,False,'misfit'); g.suspend(20,30)
+    for _ in range(29):
+        g.note(20,False)
+    g.begin_chunk(); g.note(20,False,'other')
+    g.note(20,False)
+    assert g.clean==1 and not g.resume(30,30)
+    assert g.suspend(30,30,True)=='blocked'
+    g.begin_chunk()
+    for _ in range(40):
+        g.note(30,False)
+    assert not g.resume(30,30)
+
+
+def test_worker_dynamic_resumes_after_recovered_shift(tmp_path):
+    class ShiftOnce(QuoteLocal):
+        def translate(self,request,api_key):
+            self.shift_above=12 if not self.sizes else None
+            return super().translate(request,api_key)
+    sizes=[40,34]+[40]*84
+    n=sum(sizes)
+    loc=ShiftOnce()
+    w,chunks,events=build(tmp_path,dialogue_novel(n),Gemini(),loc)
+    rows=[p for c in chunks for p in c.paragraphs]
+    assert len(rows)==n
+    w.chunks=[]; pos=0
+    for i,size in enumerate(sizes):
+        w.chunks.append(make_work(i,rows[pos:pos+size],'zh')); pos+=size
+    w._engine_order_setting=['local']
+    w.run()
+    assert loc.sizes[:5]==[22,11,11,11,11],loc.sizes[:10]
+    assert any('유동 묶음 일시 중지' in e for e in events),events[:50]
+    resumed=[i for i,e in enumerate(events) if '유동 묶음 재개' in e]
+    assert len(resumed)==1
+    assert any('최대 상한 30문단' in events[i] for i in resumed)
+    assert any('4→3회' in e for e in events[resumed[0]+1:])
+    assert not any('4→3회' in e for e in events[events.index(next(e for e in events if '유동 묶음 일시 중지' in e))+1:resumed[0]])
+    assert assert_aligned(tmp_path)==list(range(1,n+1))
+    with Database(tmp_path/'data'/TRANSLATION_DB_NAME).connect() as con:
+        saved=con.execute('SELECT chunk_index,status,source_text,translation FROM chunks ORDER BY chunk_index').fetchall()
+        assert len(saved)==len(sizes)
+        for i,row in enumerate(saved):
+            assert (row['chunk_index'],row['status'])==(i,'COMPLETED')
+            assert [p for p,_ in TAG_BLOCK.findall(row['source_text'])]==[p for p,_ in TAG_BLOCK.findall(row['translation'])]
