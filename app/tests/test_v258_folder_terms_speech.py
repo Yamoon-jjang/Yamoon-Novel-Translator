@@ -396,7 +396,7 @@ def test_independent_run_stopped_inside_a_file_resumes_without_extracting_or_tra
         _no_double_translation(world)
         log = _log(w)
         assert '완료된 파일 · 저장된 번역으로 결과를 다시 만듦' in log and '번역하던 파일 · 저장된 청크' in log
-        assert '그때 쓴 확정 용어집 2개·말투표 2줄을 그대로 씀' in log
+        assert '그때 쓴 확정 용어집 2개를 그대로 씀 (다시 추출하지 않음) · 현재 복원된 말투표 2줄' in log
         assert not world.asked
     finally:
         w.close()
@@ -925,3 +925,30 @@ def test_japanese_and_english_folders_follow_the_same_rules(qt_app, world, monke
         assert not world.asked, world.asked
     finally:
         w.close()
+
+
+def test_speech_finish_log_uses_actual_table_after_dedup_and_merge():
+    from types import SimpleNamespace
+    from novel_translator.ui.main_window import MainWindow
+    from novel_translator.speech_levels import merge_rows
+    def row(a,b): return dict(speaker=a,listener=b,level='반말',note='',address='')
+    base=[row('갑','을')]
+    incoming=[row('갑','을'),row('병','정'),row('병','정')]
+    batch=dict(notes=[],pre_rows=base,continuous=False)
+    rows=list(base)
+    noop=lambda *a,**k: None
+    w=SimpleNamespace(_speech_result=(True,dict(rows=incoming)),_term_thread=None,
+        _speech_auto=False,_speech_skip=False,_analysis_took=lambda:'1초',_analysis_lines=[],
+        _lock_inputs=noop,speech_generate=SimpleNamespace(setText=noop,setEnabled=noop),
+        _set_analysis_busy=noop,_batch_analysis=batch,_stale_batch_result=lambda *a:False,
+        _save_workspace=noop,_term_source_sha='same',_source_sha=lambda:'same',
+        _speech_rows=lambda:list(rows),_set_speech_rows=lambda r:rows.__setitem__(slice(None),r),
+        _batch_merge_rows=lambda r:merge_rows(base,r)[0],_batch_continue=noop)
+    MainWindow._extract_speech_finished(w)
+    assert len(rows)==2
+    assert '3쌍 분석 결과 · 최종 말투표 2줄' in batch['notes'][-1]
+    assert '기존 짝 1줄 · 새 짝 1줄 (최종 2줄)' in batch['notes'][-1]
+    w._speech_result=(False,'분석 실패')
+    MainWindow._extract_speech_finished(w)
+    assert '기존 말투표 2줄 유지' in batch['notes'][-1]
+    assert '말투표 없이' not in batch['notes'][-1]

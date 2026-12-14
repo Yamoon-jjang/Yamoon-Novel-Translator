@@ -4179,22 +4179,31 @@ class MainWindow(QMainWindow):
         if rows:
             # folder file: the rows it already had stay as they are, only new pairs are added
             self._set_speech_rows(self._batch_merge_rows(rows) if batch is not None else rows); self._save_workspace()
+        accepted_rows=self._speech_rows()
         if ok and not stale:
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
             requests=info.get('requests',0); conflicts=info.get('conflicts',0)
             voted=info.get('voted',0)
             how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍 중 {voted-len(info.get("opened") or [])}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 판정이 갈려 확정 못 한 {len(info.get("opened"))}쌍은 문맥대로(호칭만 고정): '+', '.join(f"{a}→{b}"+(f" {'/'.join(c)}" if c else '') for a,b,c in info.get('opened')[:4])+(' …' if len(info.get('opened'))>4 else '') if info.get('opened') else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
-            note=(f'인물 말투표 자동 생성 · {len(rows)}쌍{how} (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt): '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in rows[:6])+(' …' if len(rows)>6 else '')
-                  if rows else '인물 말투표 · 대사에서 확실한 관계를 찾지 못해 말투표 없이 번역합니다'+how)
+            if rows:
+                note=(f'인물 말투표 자동 생성 · {len(rows)}쌍 분석 결과 · 최종 말투표 {len(accepted_rows)}줄{how}'
+                      ' (인물 말투 탭에서 확인·수정할 수 있음 · 모델 원래 답: logs\\analysis_answers.txt)')
+                if accepted_rows:
+                    note+=': '+', '.join(f"{r['speaker']}→{r['listener']} {r['level']}" for r in accepted_rows[:6])+(' …' if len(accepted_rows)>6 else '')
+            else:
+                note='인물 말투표 · 대사에서 확실한 새 관계를 찾지 못함'+(f' · 기존 말투표 {len(accepted_rows)}줄 유지' if accepted_rows else ' · 말투표 없이 번역합니다')+how
         else:
             hint=(' · 엔진이 대사 내용을 거부했습니다. API 설정의 용어·말투 분석 엔진을 로컬 LLM(검열 해제 모델)으로 고르면 그 엔진이 만듭니다. [말투 추가]로 직접 넣어도 됩니다.'
                   if any(k in str(res) for k in ('POLICY','SAFETY','REFUSAL')) else '')
-            note=('인물 말투표 만들기 실패 · 말투표 없이 번역합니다 · '+str(res)[:160]+hint) if not stale else '원문이 바뀌어 말투표 결과를 쓰지 않았습니다'
+            retained=(f'기존 말투표 {len(accepted_rows)}줄 유지' if accepted_rows else '말투표 없이 번역합니다')
+            note=('인물 말투표 만들기 실패 · '+retained+' · '+str(res)[:160]+hint) if not stale else '원문이 바뀌어 말투표 결과를 쓰지 않았습니다'
         note+=f' · 걸린 시간 {took}' if took else ''
         if batch is not None:
-            kept=batch.get('speech_kept',0); new=batch.get('speech_added')
-            if rows and kept and new is not None:
-                note+=f' · 이미 있던 {kept}줄은 그대로 두고 새 짝 {new}줄만 더함 (지금 {len(self._speech_rows())}줄)'
+            if rows:
+                before_pairs={(r['speaker'],r['listener']) for r in batch.get('pre_rows') or []}
+                final_pairs={(r['speaker'],r['listener']) for r in accepted_rows}
+                kept=len(before_pairs & final_pairs); new=len(final_pairs-before_pairs)
+                note+=f' · 기존 짝 {kept}줄 · 새 짝 {new}줄 (최종 {len(accepted_rows)}줄)'
             batch['notes']+=lines+[note]
             if batch['continuous']:
                 before={(r['speaker'],r['listener']) for r in batch.get('pre_rows') or []}
@@ -4209,9 +4218,9 @@ class MainWindow(QMainWindow):
             return
         self.on_worker_issue(note)
         self._update_ready_state(); self.status.setText(note[:120])
-        if ok and rows:
+        if ok and rows and accepted_rows:
             self.tabs.setCurrentWidget(self.speech_tab)
-            QMessageBox.information(self,'말투표 자동 생성',f'{len(rows)}쌍의 말투를 정했습니다. 틀린 줄이 있으면 고치거나 지우세요.')
+            QMessageBox.information(self,'말투표 자동 생성',f'최종 말투표 {len(accepted_rows)}줄을 적용했습니다. 틀린 줄이 있으면 고치거나 지우세요.')
         else:
             QMessageBox.warning(self,'말투표 자동 생성',note)
 
@@ -5873,7 +5882,7 @@ class MainWindow(QMainWindow):
             what=('완료된 파일 · 저장된 번역으로 결과를 다시 만듦' if total and done>=total
                   else f'번역하던 파일 · 저장된 청크 {done:,}/{total:,}개에서 이어 번역')
             if prior:
-                used=f'그때 쓴 확정 용어집 {len(prior)}개'+(f'·말투표 {rows}줄을' if rows else '를')+' 그대로 씀 (다시 추출하지 않음)'
+                used=f'그때 쓴 확정 용어집 {len(prior)}개를 그대로 씀 (다시 추출하지 않음)'+(f' · 현재 복원된 말투표 {rows}줄' if rows else ' · 현재 말투표 없음')
                 # The folder's glossary (shared, or the user's entries for every file) now says
                 # something else for this file: say so, it applies from the next new file.
                 folder=self._terms() if continuous else ((getattr(self,'_batch_folder',None) or {}).get('base_terms') or {})
@@ -5886,7 +5895,7 @@ class MainWindow(QMainWindow):
             else:
                 used='용어집 없이 번역하던 파일이라 그대로 이어 감 (지금 용어집을 넣으면 처음부터 다시 번역하게 되므로 넣지 않음)'+(f' · 말투표 {rows}줄' if rows else '')
             self.on_worker_issue(f'용어·말투 · {what} · {used}')
-            self._batch_note(p,('완료' if total and done>=total else '이어 번역')+f' · 저장된 용어집 {len(prior)}개 사용')
+            self._batch_note(p,('완료' if total and done>=total else '이어 번역')+f' · 저장된 용어집 {len(prior)}개 사용 · 현재 말투표 {rows}줄')
             return False
         text_sha=self._source_sha()
         mark=self._batch_marks.get(text_sha,{}) if continuous else {}
