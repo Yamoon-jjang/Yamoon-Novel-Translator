@@ -23,7 +23,7 @@ import re
 SCAN_MAX = 40          # translatable paragraphs looked at before the first chapter heading
 TITLE_MAX = {'cjk': 40, 'latin': 100}
 
-_NUM = r'[0-9０-９零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟]+'
+_NUM = r'[0-9０-９零〇一二三四五六七八九十百千万萬两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+'
 _HEADING = re.compile(
     r'^\s*(?:第\s*' + _NUM + r'\s*[章回节節卷集话話幕部篇]|序章|序幕|楔子|引子|序言|前言|番外|尾声|終章|终章|'
     r'プロローグ|エピローグ|[0-9０-９]{1,4}\s*$|'

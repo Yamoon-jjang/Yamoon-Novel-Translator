@@ -207,3 +207,31 @@ def test_a_model_slip_is_corrected_every_time():
         out = w._speech_fix(c, text, [], '')
         assert '어디 가세요' in out and len(calls) == 2 * (n + 1)
     assert not getattr(w, '_speech_held', set())
+
+def test_traditional_heading_and_original_line_separators(tmp_path):
+    from novel_translator.front_matter import is_heading, front_labels, apply, is_marked_line
+    from novel_translator.chunking import split_paragraphs, mark_translatable
+    from novel_translator.dynamic_requests import make_work
+    from novel_translator.rendering import render_snapshot
+    for src,ko in [('第兩卷 雨夜','제2권 비 오는 밤'),('第貳章 歸來','제2장 귀환'),
+                   ('第一萬章 歸來','제10000장 귀환'),('第陸回 山谷','제6회 산골짜기')]:
+        assert is_heading(src)
+        marked=apply('heading',src,ko)
+        assert marked==f'{ko}({src})'
+        assert is_marked_line(marked,5000)
+    assert not is_heading('他翻到第兩卷。')
+    text='\n第兩卷 雨夜\n\n\n他回來了。\n\n……\n她笑了。\n'
+    paras=mark_translatable(split_paragraphs(text),'zh')
+    translated=[p for p in paras if p.translatable]
+    assert len(translated)==3
+    work=make_work(0,translated,'zh')
+    values=['제2권 비 오는 밤','그가 돌아왔다.','그녀가 웃었다.']
+    stored='\n\n'.join(f'<P{p.pid:06d}>\n{v}' for p,v in zip(translated,values))
+    rows=[{'chunk_index':0,'source_text':work.source_text,'status':'COMPLETED',
+           'translation':stored,'error_type':None,'error_message':None}]
+    src=tmp_path/'book.txt'; src.write_text(text,encoding='utf-8')
+    out,failed,*_=render_snapshot([work],rows,src,tmp_path,tmp_path,paras,
+                                  korean_punct=False,front=front_labels(paras))
+    assert not failed
+    assert Path(out).read_text(encoding='utf-8-sig')=='\n제2권 비 오는 밤(第兩卷 雨夜)\n\n\n그가 돌아왔다.\n\n……\n그녀가 웃었다.\n'
+    assert '第兩卷' not in stored
