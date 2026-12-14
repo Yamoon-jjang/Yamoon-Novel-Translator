@@ -3,7 +3,7 @@ import random
 import re, time, threading
 from dataclasses import dataclass, replace
 from .providers.base import *
-from .prompting import build_system_prompt, build_user_prompt, REPAIR_SYSTEM, build_repair_prompt, SKIP_MARKER, relevant_terms
+from .prompting import build_translation_system_prompt, build_user_prompt, REPAIR_SYSTEM, build_repair_prompt, SKIP_MARKER, relevant_terms
 from .validation import TAG_RE, validate_translation, normalize_translation_output, id_forms, skipped_paragraph_ids, parse_tagged_translation, leftover_script, _is_refusal, meta_leak, dialogue_shift_run, SHIFT_RUN_MIN, LOCAL_SAFE_PARAGRAPHS, length_shift_suspect, structure_shift_suspect, allowed_terms
 from .protected_literals import protect_literals, restore_literals, bracket_prose
 from .lexical_guidance import relevant_guidance
@@ -312,7 +312,7 @@ class TranslationOrchestrator:
                         book_memory: str = '', language_options: dict | None = None,
                         recovery_reason: str = 'format') -> tuple[str, str, int]:
         self.last_excluded=[]
-        system_prompt = build_system_prompt(profile,self.content_kind,getattr(self,'sentence_style','normal'))
+        system_prompt = build_translation_system_prompt(profile,self.content_kind,getattr(self,'sentence_style','normal'))
         protected=protect_literals(chunk_text)
         guidance=relevant_guidance(profile,chunk_text) if self.content_kind=='novel' else {}
         reason = recovery_reason if recovery_mode else 'format'

@@ -196,6 +196,15 @@ def build_system_prompt(profile: LanguageProfile, content_kind: str = 'novel', s
     return prompt
 
 
+NARRATION_CONTINUITY = '작품 전체에서 서술체와 종결어미의 일관성을 유지한다. 특히 1인칭 서술은 화자의 나이, 지적 수준, 성격 및 사고방식에 어울리는 어휘와 표현을 사용한다. 단, 원작의 의도적인 문체 변화는 보존한다.'
+
+
+def build_translation_system_prompt(profile: LanguageProfile, content_kind: str = 'novel', sentence_style: str = 'normal') -> str:
+    """Runtime-only prose guidance, like editable user guidelines: keep saved job identity stable."""
+    prompt=build_system_prompt(profile,content_kind,sentence_style)
+    return prompt+'\n\n'+NARRATION_CONTINUITY if content_kind=='novel' else prompt
+
+
 # A long book's glossary can hold hundreds of confirmed terms. Sent whole with every
 # request, it makes each prompt thousands of tokens longer, so a local LLM's context
 # (num_ctx) is raised for good and every request gets slower. Above this size a request

@@ -159,3 +159,29 @@ def test_refinement_stop_confirmation_and_finished_race(qt_app,monkeypatch,tmp_p
     finally:
         d.worker=None
         d.close()
+
+
+@pytest.mark.parametrize('profile_id',['zh-ko','ja-ko','en-ko'])
+@pytest.mark.parametrize('style',['normal','natural'])
+def test_novel_prompt_only_appends_approved_text(profile_id,style):
+    from novel_translator.prompting import build_system_prompt, build_translation_system_prompt, NARRATION_CONTINUITY
+    from novel_translator.profiles import ProfileManager
+    p=ProfileManager().set_active(profile_id)
+    original=build_system_prompt(p,'novel',style)
+    assert NARRATION_CONTINUITY not in original
+    assert build_translation_system_prompt(p,'novel',style)==original+'\n\n'+NARRATION_CONTINUITY
+    assert build_translation_system_prompt(p,'document',style)==build_system_prompt(p,'document',style)
+    assert build_translation_system_prompt(p,'novel',style).count(NARRATION_CONTINUITY)==1
+
+
+def test_real_orchestrator_sends_instruction_once():
+    from novel_translator.orchestrator import TranslationOrchestrator, KeyState
+    from novel_translator.prompting import build_translation_system_prompt
+    from novel_translator.profiles import ProfileManager
+    from test_refusal_recovery import ScriptedProvider
+    p=ProfileManager().set_active('zh-ko')
+    provider=ScriptedProvider()
+    orch=TranslationOrchestrator(provider,[KeyState('T','fake','test',True)],'m',target_rpm=1e9,min_rpm=1e9,max_rpm=1e9)
+    orch.translate_chunk(p,'<P000001>\n春天来了。',{})
+    assert len(provider.requests)==1
+    assert provider.requests[0].system_prompt==build_translation_system_prompt(p)
