@@ -127,3 +127,16 @@ def test_bottom_row_remains_horizontal_with_long_eta(qt_app,sandbox,monkeypatch)
             assert w.time_label.toolTip()=='경과 12:34:56 · 남은 예상 약 123:45:56'
     finally:
         w.close()
+
+
+@pytest.mark.parametrize('heading', ['第貳章 歸來', '第陸回 山谷', '第 兩 卷 雨夜',
+                                    '第3話 出会い', 'Chapter IV', '番外 夜雨', '序章'])
+@pytest.mark.parametrize('offset', [0, 5])
+def test_heading_recognizer_also_protects_dynamic_prefix(heading,offset):
+    a,b=pair(40,40)
+    b.paragraphs[offset]=Paragraph(41+offset,heading)
+    assert plan_prefix(a,b,30,'zh',3500) is None
+    # A heading outside the borrowed prefix does not prevent the safe optimization.
+    a,b=pair(40,40)
+    b.paragraphs[10]=Paragraph(51,heading)
+    assert plan_prefix(a,b,30,'zh',3500)[1]==10

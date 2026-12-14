@@ -2,8 +2,14 @@
 from __future__ import annotations
 import re
 from .chunking import Chunk, estimate_tokens
+from .front_matter import is_heading
 
 _HEADING = re.compile(r'^\s*(?:第[零〇一二三四五六七八九十百千万萬兩两0-9０-９]+[章节節回卷部]|(?:chapter|part|volume)\s+\d+|제\s*\d+\s*[장화회])', re.I)
+
+
+def _heading(text):
+    # Never weaken the existing guard; also honor the result heading recognizer.
+    return bool(_HEADING.match(text)) or is_heading(text)
 
 
 def make_work(index, paras, lang):
@@ -39,7 +45,7 @@ def plan_prefix(current, following, cap, lang, max_tokens):
     if any(not p.translatable for p in rows) or any(q.pid<=p.pid for p,q in zip(rows,rows[1:])):
         return None
     # Never borrow across the original boundary if a preserved row lies there.
-    if b[0].pid!=a[-1].pid+1 or _HEADING.match(b[0].text):
+    if b[0].pid!=a[-1].pid+1 or _heading(b[0].text):
         return None
     ga,gb=count_groups(len(a),cap),count_groups(len(b),cap)
     slack=ga*cap-len(a)
@@ -51,7 +57,7 @@ def plan_prefix(current, following, cap, lang, max_tokens):
     tokens=min(max_tokens,max(sum(estimate_tokens(p.text,lang) for p in a),
                               sum(estimate_tokens(p.text,lang) for p in b)))
     for n in range(1,min(slack,len(b)-1)+1):
-        if _HEADING.match(b[n-1].text) or (n>1 and b[n-1].pid!=b[n-2].pid+1):
+        if _heading(b[n-1].text) or (n>1 and b[n-1].pid!=b[n-2].pid+1):
             break
         after=count_groups(len(b)-n,cap)
         if after>=gb:
