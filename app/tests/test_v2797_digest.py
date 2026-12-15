@@ -85,7 +85,9 @@ def test_prompt_fits_the_local_context_and_asks_for_no_ending(monkeypatch):
     p = bd.plan(_book(per=30), 'zh')
     system, user = bd.fit_samples(p, {'虞清嫵': '우청무'}, 'zh', L.estimate_tokens, 9000)
     assert L.estimate_tokens(system) + L.estimate_tokens(user) + bd.ANSWER_TOKENS + 512 <= 9000
-    assert 'Never tell the ending' in user and '虞清嫵 = 우청무' in user
+    assert 'Never tell the ending' in user and '虞清嫵 = 우청무' in user and 'PLOT' in user
+    _, user2 = bd.fit_samples(p, {}, 'zh', L.estimate_tokens, 0, '이미 쓴 소개다.')
+    assert '이미 쓴 소개다.' in user2 and 'do not repeat it' in user2
 
 
 def test_parse_answer():
@@ -98,17 +100,34 @@ def test_parse_answer():
 
 
 # ---------------------------------------------------------------- result block · refinement
-def test_summary_block_heads_with_the_file_name_and_shows_the_digest():
+def test_result_boxes_intro_with_file_lines_then_the_plot():
     from novel_translator.book_overview import summary_block, is_info_line, BODY_MAX
     ov = '무협 소설이다.\n\n인물 성별: 가(남)'
     b = summary_block(ov, '원문 정보 · 총 10자', source_name='여섯 번의 생, 한 번의 파계_快穿_誘他破戒.txt')
-    assert b.startswith('[간략 요약]\n여섯 번의 생, 한 번의 파계_快穿_誘他破戒.txt\n\n무협 소설이다.')
+    assert b == ('[작품 소개]\n무협 소설이다.\n\n파일 이름 · 여섯 번의 생, 한 번의 파계_快穿_誘他破戒.txt\n'
+                 '원문 정보 · 총 10자\n[소개 끝]')                          # no plot yet: [작품 소개] alone
     long = ('가나다라마바사. ' * 400).strip()
-    d = summary_block(ov, '', source_name='a.txt', digest=long)
-    assert '무협 소설이다' not in d and len(d) > BODY_MAX + 100          # the digest has its own, larger limit
-    assert is_info_line('여섯 번의 생, 한 번의 파계_快穿_誘他破戒.txt') and is_info_line('book.EPUB')
+    d = summary_block(ov, '원문 정보 · 총 10자', source_name='a.txt', digest=long)
+    intro, plot = d.split('\n\n[간략 요약]\n')
+    assert intro.startswith('[작품 소개]\n무협 소설이다.') and intro.endswith('원문 정보 · 총 10자\n[소개 끝]')
+    assert plot.endswith('\n[요약 끝]') and len(plot) > BODY_MAX + 100       # the plot has its own, larger limit
+    assert is_info_line('파일 이름 · 여섯 번의 생, 한 번의 파계_快穿_誘他破戒.txt') and not is_info_line('파일 이름 · ')
     assert not is_info_line('그는 파일을 열었다.')
-    assert summary_block('', '', source_name='a.txt') == ''              # no overview: no block, as before
+    assert summary_block('', '', source_name='a.txt') == ''              # no overview: no box, as before
+
+
+def test_old_results_with_one_summary_box_are_still_recognised():
+    from novel_translator.book_overview import strip_summary, summary_pids, summary_block
+    from novel_translator.chunking import split_paragraphs
+    old = '[간략 요약]\n옛 개요다.\n\n원문 정보 · 총 10자\n[요약 끝]\n\n제1장\n\n그가 왔다.'
+    assert strip_summary(old) == '제1장\n\n그가 왔다.'
+    new = summary_block('개요다.', '원문 정보 · 총 1자', source_name='a.txt', digest='줄거리다. 둘째다.') + '\n\n제1장\n\n그가 왔다.'
+    assert strip_summary(new) == '제1장\n\n그가 왔다.'
+    for text in (old, new):
+        ps = split_paragraphs(text)
+        boxed = summary_pids(ps)
+        assert boxed and all(p.pid in boxed for p in ps if p.text.startswith('[')) and \
+            not any(p.pid in boxed for p in ps if p.text in ('제1장', '그가 왔다.'))
 
 
 def test_the_refinement_keeps_every_line_of_the_summary_block():
@@ -170,11 +189,12 @@ def test_translation_requests_are_byte_for_byte_the_same_with_the_digest(tmp_pat
     assert len(engine.calls) == 1 and engine.calls[0].purpose == 'analysis'
     assert DIGEST[:20] not in ''.join(x for pair in b for x in pair)
     # result: the file name first, the digest instead of the 작품 개요; the book unchanged
-    assert text1.startswith('[간략 요약]\nnovel.txt\n\n이 책은 비 오는 날의')
-    assert '비 오는 날의 소설이다' in text0 and '비 오는 날의 소설이다' not in text1
+    assert text1.startswith('[작품 소개]\n비 오는 날의 소설이다.') and '\n파일 이름 · novel.txt\n' in text1
+    assert '[소개 끝]\n\n[간략 요약]\n이 책은 비 오는 날의' in text1              # the plot under the intro
+    assert text0.startswith('[작품 소개]\n비 오는 날의 소설이다.') and '[간략 요약]' not in text0
     from novel_translator.book_overview import strip_summary
     assert strip_summary(text0) == strip_summary(text1)
-    assert any('간략 요약 만드는 중' in e for e in events) and any('간략 요약 완료' in e for e in events)
+    assert any('간략 요약(줄거리) 만드는 중' in e for e in events) and any('간략 요약 완료' in e for e in events)
 
 
 def test_the_saved_digest_is_reused_and_a_failure_keeps_the_overview(tmp_path, monkeypatch):
@@ -193,20 +213,20 @@ def test_the_saved_digest_is_reused_and_a_failure_keeps_the_overview(tmp_path, m
     assert w._make_digest() and not again.calls and w._digest_text.startswith('이 책은')
     # an engine that fails: the job still finishes, with the 작품 개요 in the result
     _, text, events = _run(tmp_path / 'c', monkeypatch, [('local', 'local', 'm', 'http://x', {})], DigestEngine(fail=True))
-    assert '비 오는 날의 소설이다' in text and any('간략 요약을 만들지 못함' in e for e in events)
+    assert text.startswith('[작품 소개]') and '[간략 요약]' not in text and any('간략 요약을 만들지 못함' in e for e in events)
 
 
 def test_no_digest_without_engines_overview_or_for_a_short_book(tmp_path, monkeypatch):
     engine = DigestEngine()
     _, text, events = _run(tmp_path / 'a', monkeypatch, [], engine)
-    assert not engine.calls and not any('간략 요약' in e for e in events)
-    _, text, _ = _run(tmp_path / 'b', monkeypatch, [('local', 'local', 'm', 'http://x', {})], engine, overview='')
-    assert not engine.calls and not text.startswith('[간략 요약]')
+    assert not engine.calls and any('간략 요약 건너뜀' in e for e in events) and '[간략 요약]' not in text
+    _, text, events = _run(tmp_path / 'b', monkeypatch, [('local', 'local', 'm', 'http://x', {})], engine, overview='')
+    assert not engine.calls and not text.startswith('[') and not any('간략 요약' in e for e in events)   # 개요 off: no box, no note
     monkeypatch.setattr(bd, 'MIN_CHARS', 10 ** 9)
     (tmp_path / 'c').mkdir(exist_ok=True)
-    w, _, _ = make_worker(tmp_path / 'c', JA, ScriptedProvider(), chunk_limits=(200, 20, 400))
+    w, _, events = make_worker(tmp_path / 'c', JA, ScriptedProvider(), chunk_limits=(200, 20, 400))
     w.book_overview = '개요다.'; w.digest_engines = [('local', 'local', 'm', 'http://x', {})]
-    assert not w._make_digest() and not engine.calls
+    assert not w._make_digest() and not engine.calls and any('짧음' in e for e in events)
 
 
 def test_a_stop_during_the_digest_still_finishes_the_book(tmp_path, monkeypatch):

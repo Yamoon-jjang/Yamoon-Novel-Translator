@@ -503,8 +503,8 @@ def test_the_result_starts_with_a_short_summary_when_the_overview_is_on(tmp_path
     overview = '무협 소설이다. 육침성이 강호에 나간다.\n\n인물 성별: 육침성(남)'
     out, *_ = render_snapshot([], rows, src, tmp_path / 'o', tmp_path / 'x', ps, owners_root=tmp_path, summary=overview)
     got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
-    assert got.startswith('[간략 요약]\nb.txt\n\n무협 소설이다.\n육침성이 강호에 나간다.\n\n번역 결과 · 파일 크기 ')   # the source file's name first (v2.7.9.7); no source line given; one sentence a line (v2.7.51)
-    assert '\n[요약 끝]\n\n제1장 시작' in got
+    assert got.startswith('[작품 소개]\n무협 소설이다.\n육침성이 강호에 나간다.\n\n파일 이름 · b.txt\n번역 결과 · 파일 크기 ')   # [작품 소개] and the file name line (v2.7.9.7); no source line given; one sentence a line (v2.7.51)
+    assert '\n[소개 끝]\n\n제1장 시작' in got
     assert '인물 성별' not in got
     assert strip_summary(got).startswith('제1장 시작') and strip_summary('제1장 시작') == '제1장 시작'
     # the same book with an edited, new or removed summary is still the same book (no .bak)
@@ -745,7 +745,7 @@ def test_a_finished_result_shows_its_own_size_and_length_under_the_summary(tmp_p
     got = Path(out).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
     line = [ln for ln in got.split('\n') if ln.startswith('번역 결과 · ')][0]
     assert f'파일 크기 {_size_label(Path(out).stat().st_size)}' in line      # the real size of this file
-    body = got.split('[요약 끝]\n\n', 1)[1]
+    body = got.split('[소개 끝]\n\n', 1)[1]
     solid = len(''.join(body.split()))
     assert f'공백 제외 {solid:,}자' in line and '단어 6개' in line
     assert RESULT_PENDING not in got
@@ -753,12 +753,12 @@ def test_a_finished_result_shows_its_own_size_and_length_under_the_summary(tmp_p
     out3, *_ = render_snapshot([], rows(3), tmp_path / 'd.txt', tmp_path / 'o3', tmp_path / 'x', ps, owners_root=tmp_path,
                                summary='무협 소설이다.', source_info='원문 정보 · 파일 크기 20B · 총 10자(공백 제외 9자) · 문단 3개')
     got3 = Path(out3).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
-    assert '\n\n원문 정보 · 파일 크기 20B' in got3 and '문단 3개\n번역 결과 · 파일 크기 ' in got3
+    assert '\n\n파일 이름 · d.txt\n원문 정보 · 파일 크기 20B' in got3 and '문단 3개\n번역 결과 · 파일 크기 ' in got3
     # not finished: the source's line and the note, no result line
     out2, failed2, *_ = render_snapshot([], rows(1), tmp_path / 'c.txt', tmp_path / 'o2', tmp_path / 'x', ps,
                                         owners_root=tmp_path, summary='무협 소설이다.', source_info='원문 정보 · 파일 크기 20B')
     got2 = Path(out2).read_text(encoding='utf-8-sig').replace('\r\n', '\n')
-    assert failed2 and '번역 결과 · ' not in got2 and '원문 정보 · 파일 크기 20B\n' + RESULT_PENDING + '\n[요약 끝]' in got2
+    assert failed2 and '번역 결과 · ' not in got2 and '원문 정보 · 파일 크기 20B\n' + RESULT_PENDING + '\n[소개 끝]' in got2
     from novel_translator.refinement_runtime import paragraph_guard
     assert paragraph_guard('번역 결과 · 파일 크기 1.23MB · 총 3자(공백 제외 3자)', '번역 결과는 1.23MB') != ''
     assert paragraph_guard(RESULT_PENDING, '번역이 끝나면 표시됩니다.') != ''

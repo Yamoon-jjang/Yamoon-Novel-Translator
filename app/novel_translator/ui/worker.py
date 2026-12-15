@@ -1803,7 +1803,10 @@ class TranslationWorker(QThread):
         translated, for the result file only. True when a summary is ready to be written.
         Never stops or pauses the job: a failure, a time-out or a stop keeps the result that
         is already saved with the 작품 개요."""
-        if getattr(self,'content_kind','novel')!='novel' or not self.book_overview or not self.digest_engines:
+        if getattr(self,'content_kind','novel')!='novel' or not self.book_overview:
+            return False          # a document, or 작품 개요 off / not made: no boxes at all
+        if not self.digest_engines:
+            self.issue.emit('간략 요약 건너뜀 · 한 작품의 연속 파일이거나 분석 엔진이 없음 · 결과 맨 위에는 [작품 소개]만')
             return False
         try:
             import hashlib, time as _time
@@ -1816,16 +1819,23 @@ class TranslationWorker(QThread):
             saved=store.get(key)
             if saved:
                 self._digest_text=saved
+                self.issue.emit(f'간략 요약 · 이 원문으로 만들어 둔 줄거리 사용 ({len(saved):,}자) · 새로 요청하지 않음')
                 return True
             text='\n'.join(str(getattr(p,'text','') or '') for p in (self.all_paragraphs or []))
             plan=bd.plan(text,lang)
             if plan is None:
-                return False      # short book or another language: the 작품 개요 stays
+                # short book or another language: [작품 소개] alone
+                size=sum(len(str(getattr(p,'text','') or '').strip()) for p in (self.all_paragraphs or []))
+                why=(f'원문이 {bd.MIN_CHARS:,}자보다 짧음 ({size:,}자 · 작품 개요가 이미 책 대부분을 읽음)' if lang in bd.SAMPLE_CHARS
+                     else '중국어·일본어·영어 원문에서만 만듦')
+                self.issue.emit(f'간략 요약 건너뜀 · {why} · 결과 맨 위에는 [작품 소개]만')
+                return False
             total=len(self.chunks) or 1
-            self.progress.emit(total,total,'간략 요약 만드는 중… (번역은 끝남 · 결과 맨 위 요약만 새로 씀)')
+            self.progress.emit(total,total,'간략 요약(줄거리) 만드는 중… (번역은 끝남 · 결과 맨 위에만 넣음)')
             self.api_state.emit('간략 요약 만드는 중 (번역은 끝남)')
-            self.issue.emit('간략 요약 만드는 중 · 번역은 모두 끝남 · 결과 파일 맨 위의 요약만 책 전체(결말 제외)로 새로 씀'
-                            +(f' · 결말 시작으로 본 장: {plan["cut_title"][:30]}' if plan.get('cut_title') else ''))
+            self.issue.emit('간략 요약(줄거리) 만드는 중 · 번역은 모두 끝남 · 결말 직전까지 읽어 결과 파일 [간략 요약] 칸에 넣음'
+                            +(f' · 결말 시작으로 본 장: {plan["cut_title"][:30]}' if plan.get('cut_title') else ' · 결말 표시 장이 없어 마지막 5%는 읽지 않음')
+                            +' · 엔진 '+', '.join(str(e[0]) for e in self.digest_engines))
             from ..providers.base import TranslationRequest
             from .main_window import _make_provider, _call_until_cancelled
             from ..providers.local_llm import LocalLLMProvider
@@ -1839,7 +1849,8 @@ class TranslationWorker(QThread):
                 try:
                     provider=_make_provider(provider_id,endpoint,opts)
                     num_ctx=int(getattr(provider,'num_ctx',0) or 0) if provider_id=='local' else 0
-                    system,user=bd.fit_samples(plan,names,lang,LocalLLMProvider.estimate_tokens,num_ctx)
+                    from ..book_overview import split as _split_overview
+                    system,user=bd.fit_samples(plan,names,lang,LocalLLMProvider.estimate_tokens,num_ctx,_split_overview(self.book_overview)[0])
                     resp=_call_until_cancelled(provider,TranslationRequest(model,system,user,timeout=120,purpose='analysis',
                                                cancel=cancelled,max_output=bd.ANSWER_TOKENS,partial_ok=True),secret,cancelled)
                     body=bd.parse_answer(resp.text)
@@ -1849,12 +1860,12 @@ class TranslationWorker(QThread):
                 if body:
                     store.put(key,body)
                     self._digest_text=body
-                    self.issue.emit(f'간략 요약 완료 · {len(body):,}자 · 결과 파일 맨 위에 넣음 (번역 내용은 그대로)')
+                    self.issue.emit(f'간략 요약 완료 · 줄거리 {len(body):,}자 · 결과 파일 [작품 소개] 아래 [간략 요약] 칸에 넣음 (번역 내용은 그대로)')
                     return True
                 why='쓸 수 있는 답 없음'
-            self.issue.emit(f'간략 요약을 만들지 못함 · {why or "엔진 없음"} · 결과는 작품 개요로 저장된 그대로 (번역 내용은 그대로)')
+            self.issue.emit(f'간략 요약을 만들지 못함 · {why or "엔진 없음"} · 결과 맨 위에는 [작품 소개]만 (번역 내용은 그대로)')
         except Exception as e:
-            self.issue.emit(f'간략 요약을 만들지 못함 · {type(e).__name__} · 결과는 작품 개요로 저장된 그대로'[:200])
+            self.issue.emit(f'간략 요약을 만들지 못함 · {type(e).__name__} · 결과 맨 위에는 [작품 소개]만'[:200])
         return False
 
     def _write_snapshot(self, db, project_id: int):
@@ -2599,6 +2610,8 @@ class TranslationWorker(QThread):
                 self.chunk_translated.emit(total, total, ''.join(x for x in saved_view if x.strip()))
                 saved_view=[]
             out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
+            if failed and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
+                self.issue.emit(f'간략 요약은 미완료 청크 {len(failed):,}개가 모두 번역된 뒤에 만듦 (이어 번역 · 자동 재시도로 끝나면 만들어짐)')
             if not failed and self._make_digest():
                 # The finished file is already saved with the 작품 개요; it is written once
                 # more with the 요약집 at its top (v2.7.9.7).
