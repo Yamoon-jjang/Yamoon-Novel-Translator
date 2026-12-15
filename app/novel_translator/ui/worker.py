@@ -1759,8 +1759,11 @@ class TranslationWorker(QThread):
             if p.pid in front:
                 from ..front_matter import apply as front_apply
                 body=front_apply(front[p.pid],p.text,body)
-            out.append(body)
-        return '\n'.join(out)
+            # v2.7.9.6: keep the source's own gap after each paragraph (one line break, or a
+            # blank line) like the saved file, instead of one line break for everything.
+            gap='\n'*max(1,min(2,(p.separator_after or '').count('\n'))) if p.separator_after else '\n'
+            out.append(body+gap)
+        return ''.join(out)
 
     def _front_labels(self) -> dict:
         """The book's title / author lines shown with their original (v2.7.4): novels only,
@@ -2245,7 +2248,7 @@ class TranslationWorker(QThread):
                         pass
                     continue
                 if saved_view:
-                    self.chunk_translated.emit(i, total, '\n\n'.join(x for x in saved_view if x.strip()))
+                    self.chunk_translated.emit(i, total, ''.join(x for x in saved_view if x.strip()))
                     saved_view=[]
                 pending_style=self._pending_style
                 if pending_style and pending_style!=self.sentence_style and c.index not in dynamic_carry:
@@ -2529,7 +2532,7 @@ class TranslationWorker(QThread):
                 self._pause_with_snapshot(db,pid,'사용자가 번역을 중지했습니다. 완료된 번역을 저장했습니다.',True)
                 return
             if saved_view:   # saved chunks after the last new one: shown before the full result replaces the view
-                self.chunk_translated.emit(total, total, '\n\n'.join(x for x in saved_view if x.strip()))
+                self.chunk_translated.emit(total, total, ''.join(x for x in saved_view if x.strip()))
                 saved_view=[]
             out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
             fallback_note='' if output_dir==preferred_dir else f'\n원본 폴더에 쓸 수 없어 안전 저장 폴더를 사용했습니다: {output_dir}'

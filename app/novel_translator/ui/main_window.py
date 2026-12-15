@@ -558,6 +558,7 @@ class TermExtractThread(QThread):
                     result=self._repair(provider,model,secret,result,rep)
                     if self._cancelled():
                         self.done.emit(False,'사용자 취소'); return
+                if not self.parse and isinstance(result,dict): result=self._local_checks(result,rep)
                 self.report=dict(rep,engine=ENGINE_LABELS.get(provider_id,provider_id))
                 if rep and rep.get('kept',0)<rep.get('answer',0):
                     _save_analysis_answer('인명·용어 추출', f"모델 답 {rep.get('answer',0)}개 중 {rep.get('kept',0)}개 사용", ENGINE_LABELS.get(provider_id,provider_id), model, resp.text)
@@ -649,6 +650,7 @@ class TermExtractThread(QThread):
             from ..phase3_detection import drop_attached_narration
             kept=drop_attached_narration(kept,self.known,self.expanded_source)
         totals['phrase']=totals.get('phrase',0)+len(out)-len(kept)
+        kept=self._local_checks(kept,totals)
         totals['kept']=len(kept)
         self.report=dict(totals,engine=' / '.join(used),requests=requests,failed_batches=failed,batches=len(batches))
         self.stage.emit(f'인명·용어 추출 완료 · {len(kept)}개 · AI 요청 {requests}회'+(f' · 실패 묶음 {len(failed)}개' if failed else ''))
@@ -656,6 +658,25 @@ class TermExtractThread(QThread):
             self.done.emit(True,kept)
         else:
             self.done.emit(False,'유효한 인명·용어 없음'+(f' · 실패 묶음 {len(failed)}/{len(batches)}' if failed else ''))
+
+    def _local_checks(self, result, rep):
+        """v2.7.9.6: leave out pieces of longer words (龍號 in 天龍號) and renderings that keep
+        the plain reading of a word the language pack translates by meaning (喪屍領主 →
+        상시령주, pack 喪屍 = 좀비). Local and fast; Chinese/Japanese only."""
+        try:
+            from ..term_checks import filter_terms
+            kept,frag,raw=filter_terms(result,getattr(self,'check_source','') or '',self.lang,
+                                       getattr(self,'check_pack',{}) or {},set(self.known or {}))
+        except Exception:
+            return result
+        if frag:
+            rep['fragment']=rep.get('fragment',0)+len(frag)
+            rep.setdefault('fragment_examples',{}).update(frag)
+        if raw:
+            rep['raw_reading']=rep.get('raw_reading',0)+len(raw)
+            rep.setdefault('raw_examples',{}).update(raw)
+        if 'kept' in rep: rep['kept']=max(0,rep['kept']-len(frag)-len(raw))
+        return kept
 
     def _repair(self, provider, model, secret, result, rep):
         """English: one more short request for names that came back half converted (엠ily)
@@ -915,6 +936,15 @@ class _TableHistoryDelegate(QStyledItemDelegate):
         super().__init__(table); self.table=table
 
     def setModelData(self,editor,model,index):
+        # v2.7.9.6: a source typed by hand that another row of the 확정 용어집 already has is
+        # not committed; the user is shown the existing row and can fix that one instead.
+        if self.table.kind=='terms' and index.column()==0:
+            try:
+                typed=(editor.text() if hasattr(editor,'text') else '').strip()
+                old=(index.data() or '').strip()
+                if typed and typed!=old and self.table.owner._term_source_taken(index.row(),typed): return
+            except Exception:
+                pass
         before=self.table.capture() if self.table.history_editable() else None
         super().setModelData(editor,model,index)
         # This replaces the original commitData->rename connection, preserving one
@@ -3242,6 +3272,13 @@ class MainWindow(QMainWindow):
             self._term_thread.expanded_batches=expanded_batches
             self._term_thread.expanded_source=source
         self._term_thread.engines=analysis_engines
+        self._term_thread.check_source=source
+        try:
+            from ..lexical_guidance import extra_pack, override_pack
+            pack=dict(extra_pack(lang)); pack.update(getattr(self.pm.active,'lexical_guidance',{}) or {}); pack.update(override_pack(lang))
+            self._term_thread.check_pack=pack
+        except Exception:
+            self._term_thread.check_pack={}
         self._connect_stage(self._term_thread)
         self._term_result=(False,'추출이 종료되었습니다.')
         self._term_thread.done.connect(lambda ok,res:setattr(self,'_term_result',(ok,res)))
@@ -3280,11 +3317,14 @@ class MainWindow(QMainWindow):
             # so "the glossary did not grow" is never a mystery).
             reasons=[(report.get('not_candidate',0),'후보 목록에 없는 원문'),(report.get('bad_rendering',0),'한국어 표기 문제(한자·가나 남음 등)'),
                      (report.get('common_word',0),'일반 낱말·호칭(Sister·Dear 등)'),(report.get('phrase',0),'이름+조사 구절'),
-                     (report.get('single',0),'한 글자')]
+                     (report.get('single',0),'한 글자'),(report.get('fragment',0),'더 긴 낱말의 조각(天龍號의 龍號 등)'),
+                     (report.get('raw_reading',0),'용어팩 뜻 대신 한자음 그대로(喪屍 → 상시 등)')]
             fix=report.get('repair') or {}
             left=' · '.join(f'{t} {n}개' for n,t in reasons if n)
             self._analysis_log(f"인명·용어 추출 · {report.get('engine','')} 답에 든 항목 {report['answer']}개 중 {report.get('kept',0)}개 사용"
                                +(f' · 걸러 냄: {left} (원래 답: logs\\analysis_answers.txt)' if left else '')
+                               +(' · 조각: '+', '.join(f'{a}({b})' for a,b in list((report.get('fragment_examples') or {}).items())[:6]) if report.get('fragment_examples') else '')
+                               +(' · 한자음: '+', '.join(f'{a} → {b}' for a,b in list((report.get('raw_examples') or {}).items())[:6]) if report.get('raw_examples') else '')
                                +(f" · 호칭(姐·哥 등)을 뗀 이름만 확정 {report['address']}개 (누나/언니는 문맥으로)" if report.get('address') else '')
                                +(f" · 호칭이라 넣지 않음 {report['address_only']}개 (老姨·李哥 등, 부르는 사람에 따라 번역)" if report.get('address_only') else '')
                                +(f" · 반쪽 변환 표기(엠ily 등) {fix['half']}개 다시 요청 → {fix['half_fixed']}개 고침" if fix.get('half') else '')
@@ -3550,7 +3590,72 @@ class MainWindow(QMainWindow):
                 a=table.item(r,0).text() if table.item(r,0) else ''; b=table.item(r,1).text() if table.item(r,1) else ''
                 table.setRowHidden(r, bool(t) and t not in a and t not in b)
         find.textChanged.connect(apply_filter)
-        row=QHBoxLayout(); dele=QPushButton('선택 삭제'); row.addWidget(dele)
+        # v2.7.9.6: 한국어 머리글을 누르면 가나다순 정렬 · 한 번 더 누르면 반대 순서 (one-shot
+        # sortItems; the table never sorts by itself, so [지금 추가]/[용어 추가] rows stay put).
+        hh=table.horizontalHeader(); hh.setSectionsClickable(True)
+        table.horizontalHeaderItem(1).setToolTip('누르면 가나다순 정렬 · 한 번 더 누르면 반대 순서')
+        sort_state={'asc':False}
+        def sort_korean(col):
+            if col!=1: return
+            sort_state['asc']=not sort_state['asc']
+            table.sortItems(1, Qt.AscendingOrder if sort_state['asc'] else Qt.DescendingOrder)
+            apply_filter(find.text())
+        hh.sectionClicked.connect(sort_korean)
+        row=QHBoxLayout(); add_one=QPushButton('용어 추가'); row.addWidget(add_one); dele=QPushButton('선택 삭제'); row.addWidget(dele)
+        add_one.setToolTip('공용 용어집에 항목 하나를 직접 넣습니다. [저장]을 눌러야 쌓입니다.')
+        def add_entry():
+            from PySide6.QtWidgets import QFormLayout
+            from ..term_extraction import is_not_name, split_address, is_address_term
+            f=QDialog(d); f.setWindowTitle('공용 용어집 · 용어 추가'); fl=QFormLayout(f)
+            ea=QLineEdit(); eb=QLineEdit(); fl.addRow('원문',ea); fl.addRow('한국어',eb)
+            fb=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel); fb.button(QDialogButtonBox.Ok).setText('추가'); fb.button(QDialogButtonBox.Cancel).setText('취소')
+            fb.accepted.connect(f.accept); fb.rejected.connect(f.reject); fl.addRow(fb)
+            self._common_add_form=(f,ea,eb)
+            if not f.exec(): return
+            a=ea.text().strip(); b=eb.text().strip()
+            if not a or not b: return
+            for r in range(table.rowCount()):
+                it=table.item(r,0)
+                if it and it.text().strip()==a:
+                    cur=table.item(r,1).text() if table.item(r,1) else ''
+                    box=QMessageBox(QMessageBox.Information,'이미 있는 원문',f"'{a}'은(는) 공용 용어집에 이미 있습니다.\n\n   {a} → {cur}\n\n기존 줄의 한국어를 고칠까요?",parent=d)
+                    fix=box.addButton('기존 줄 고치기',QMessageBox.AcceptRole); box.addButton('취소',QMessageBox.RejectRole); box.setDefaultButton(fix)
+                    self._common_dup_box=box; box.exec()
+                    if box.clickedButton() is fix:
+                        find.clear(); table.setRowHidden(r,False); table.clearSelection()
+                        table.scrollToItem(table.item(r,1)); table.setCurrentItem(table.item(r,1)); table.editItem(table.item(r,1))
+                    return
+            why=('원문은 두 글자 이상이어야 합니다.' if len(a)<2 else
+                 '한국어 표기에 한글이 있어야 합니다.' if not re.search(r'[가-힣]',b) else
+                 '한국어 표기가 너무 깁니다(30자 이하).' if len(b)>30 else
+                 '원문과 한국어가 같습니다.' if a==b else
+                 '말하는 사람에 따라 달라지는 호칭이라 공용으로 쓸 수 없습니다.' if split_address(a,b) is not None or is_address_term(a) else '')
+            if why:
+                QMessageBox.information(d,'추가할 수 없음',why); return
+            if is_not_name(a) and QMessageBox.question(d,'일반 단어',
+                    f"'{a}'은(는) 보통 이름이 아닌 일반 단어입니다.\n공용 용어집에 넣으면 앞으로 모든 책에서 이 표기를 따르게 됩니다.\n\n그래도 넣을까요?")!=QMessageBox.Yes:
+                return
+            r=table.rowCount(); table.insertRow(r); table.setItem(r,0,QTableWidgetItem(a)); table.setItem(r,1,QTableWidgetItem(b)); table.setItem(r,2,date_item('새 항목'))
+            table.scrollToItem(table.item(r,0)); table.selectRow(r)
+            plabel.setText(f'{a} → {b} 를 목록에 넣었습니다. [저장]을 누르면 쌓입니다.')
+            # The open book has it but the 확정 용어집 does not: this book only follows the
+            # 확정 용어집 for sure, so offer to put it there too.
+            text=getattr(self,'source_text','') or ''
+            if text and a in text and a not in self._terms() and self.term_table.history_editable():
+                n=text.count(a)
+                if QMessageBox.question(d,'확정 용어집에도 넣기',
+                        f"지금 열린 책의 원문에 '{a}'이(가) {n:,}번 나옵니다.\n공용 용어집은 다음 책부터 확실히 쓰이고, 이 책은 확정 용어집을 따릅니다.\n\n이 책의 확정 용어집에도 {a} → {b} 를 넣을까요?")==QMessageBox.Yes:
+                    before=self.term_table.capture()
+                    self._term_internal_edit=True
+                    try:
+                        tr=self.term_table.rowCount(); self.term_table.insertRow(tr)
+                        self.term_table.setItem(tr,0,QTableWidgetItem(a)); self.term_table.setItem(tr,1,QTableWidgetItem(b))
+                    finally:
+                        self._term_internal_edit=False
+                    self._term_locks[a]=b
+                    self.term_table.record(before); self._save_workspace()
+                    plabel.setText(f'{a} → {b} 를 목록에 넣고, 이 책의 확정 용어집에도 넣었습니다. [저장]을 누르면 공용 용어집에 쌓입니다.')
+        add_one.clicked.connect(add_entry)
         old_btn=QPushButton('오래 안 쓴 항목 고르기'); row.addWidget(old_btn); row.addStretch(1)
         old_btn.setToolTip('정한 기간보다 오래 어떤 책에도 쓰이지 않은 항목을 모두 골라 줍니다.\n확인한 뒤 [선택 삭제] → [저장]을 누르면 지워집니다.')
         def pick_old():
@@ -4899,6 +5004,41 @@ class MainWindow(QMainWindow):
         finally:
             self._marking_terms=False
 
+    def _term_source_taken(self, row: int, typed: str) -> bool:
+        """A hand-typed source already in another 확정 용어집 row: show that row and offer to
+        fix it there (True = the typed text is not committed). A source that only the 공용
+        용어집 has is committed with a short note (v2.7.9.6)."""
+        hit=None
+        for r in range(self.term_table.rowCount()):
+            if r==row: continue
+            a=self.term_table.item(r,0)
+            if a and a.text().strip()==typed: hit=r; break
+        if hit is None:
+            try:
+                from .. import common_terms
+                known=common_terms.load(self.pm.active.source_language, DATA_DIR).get(typed)
+                if known: self.status.setText(f'공용 용어집에도 있는 원문입니다: {typed} → {known} (이 책에서는 확정 용어집의 표기를 씁니다)')
+            except Exception:
+                pass
+            return False
+        b=self.term_table.item(hit,1); dst=b.text().strip() if b else ''
+        box=QMessageBox(QMessageBox.Information,'이미 있는 원문',
+                        f"'{typed}'은(는) 확정 용어집 {hit+1}번째 줄에 이미 있습니다.\n\n"
+                        f"   {typed} → {dst or '(한국어 비어 있음)'}\n\n"
+                        '같은 원문이 두 줄이면 번역 시작이 막히므로, 이 줄에는 넣지 않았습니다.\n'
+                        '기존 줄의 한국어를 고칠까요?',parent=self)
+        fix=box.addButton('기존 줄 고치기',QMessageBox.AcceptRole); box.addButton('취소',QMessageBox.RejectRole)
+        box.setDefaultButton(fix)
+        self._term_dup_box=box
+        box.exec()
+        if box.clickedButton() is fix:
+            def go():
+                t=self.term_table; item=t.item(hit,1)
+                if item is None: return
+                t.clearSelection(); t.scrollToItem(item); t.setCurrentItem(item); t.editItem(item)
+            QTimer.singleShot(0,go)
+        return True
+
     def _terms(self):
         out={}
         for r in range(self.term_table.rowCount()):
@@ -6176,8 +6316,14 @@ class MainWindow(QMainWindow):
 
     def on_chunk_translated(self, position: int, total: int, text: str):
         """Show each finished chunk's Korean right away under 번역 결과 (진행 중)."""
-        block=(text or '').strip()
+        raw=text or ''
+        block=raw.strip()
         if not block: return
+        # v2.7.9.6: the gap before this chunk is the one the previous chunk ended with
+        # (one line break or a blank line, as in the source); the first chunk gets a blank line.
+        gap=getattr(self,'_live_gap',2) if getattr(self,'_live_started',False) else 2
+        tail=raw[len(raw.rstrip('\n')):] if raw.endswith('\n') else ''
+        self._live_gap=max(1,min(2,tail.count('\n'))) if tail else 2
         if not getattr(self,'_live_started',False):
             self._live_started=True
             head=self.LIVE_HEADER+(f'\n── {self.source_path.name} ──' if self.input_mode=='folder' and self.source_path else '')
@@ -6198,12 +6344,12 @@ class MainWindow(QMainWindow):
                 self._result_text=head
             if self._preview_mode=='result':
                 self._preview_loading=True; self.preview.setPlainText(self._result_text); self._preview_loading=False
-        self._result_text+='\n\n'+block
+        self._result_text+='\n'*gap+block
         self.view_result_btn.setEnabled(True); self.result_copy_btn.setEnabled(True)
         self.view_result_btn.setText('번역 결과 (진행 중)')
         if self._preview_mode=='result':
             sb=self.preview.verticalScrollBar(); follow=sb.value()>=sb.maximum()-4
-            self._preview_loading=True; self.preview.appendPlainText('\n'+block); self._preview_loading=False
+            self._preview_loading=True; self.preview.appendPlainText('\n'*(gap-1)+block); self._preview_loading=False
             if follow: sb.setValue(sb.maximum())
         elif self.input_mode=='folder' and self.tabs.currentWidget() is self.preview_tab and not getattr(self,'_batch_live_shown',False):
             # Once per run the live translation comes up by itself; after that [원문] / [번역 결과]

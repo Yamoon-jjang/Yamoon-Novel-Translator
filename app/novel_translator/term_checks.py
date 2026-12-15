@@ -1,0 +1,172 @@
+"""Checks on the names/terms an extraction returned, before they go into the 확정 용어집 (v2.7.9.6).
+
+Two general rules, both local (no request) and fast:
+
+1. 조각 (fragment): a Chinese/Japanese candidate that in this book is only ever a piece of a
+   longer word - 龍號 always inside 天龍號 / 巨龍號, 萬大軍 always after a numeral
+   (二十萬大軍), 陳東說 = the name 陳東 + "said". Fixing such a piece would force one
+   rendering into every longer word, so it is left out and the translation decides.
+2. 한자음 그대로 (raw reading): the Korean keeps the plain Sino-Korean reading of a word the
+   built-in language pack translates by meaning - 喪屍領主 → 상시령주 while the pack says
+   喪屍 = 좀비. Left out, so the pack hint (좀비) applies in the translation instead of a
+   wrong fixed rendering. Only words whose pack meaning does not allow that reading count.
+
+Nothing is changed in the translation request; only extraction results are filtered.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+
+
+_HAN = re.compile(r'[一-鿿]')
+_NUMERALS = set('一二三四五六七八九十百千萬万兩两數数幾几零')
+_MEASURES = set('支個个名位隻只頭头條条艘輛辆架座群批件張张塊块')
+# Characters that follow a name in a sentence (陳東說, 陳東這, 陳東沒) or precede one (向林凡):
+# a candidate ending with one is "name + word"; a name merely preceded by one is still a name.
+_FUNCTION = set('這这那沒没的了說说在是和也就都把被給给又還还卻却便才再對对向從从跟與与而著着過过叫讓让')
+
+_READINGS: dict[str, str] | None = None
+
+
+def _readings() -> dict[str, str]:
+    global _READINGS
+    if _READINGS is None:
+        try:
+            from .config import CONFIG_DIR
+            d = json.loads((CONFIG_DIR / 'hanja_readings.json').read_text(encoding='utf-8'))
+            _READINGS = dict(zip(d.get('chars', ''), d.get('readings', '')))
+        except Exception:
+            _READINGS = {}
+    return _READINGS
+
+
+def _split(s):
+    c = ord(s) - 0xAC00
+    return c // 588, (c % 588) // 28, c % 28
+
+
+def _join(a, b, c):
+    return chr(0xAC00 + a * 588 + b * 28 + c)
+
+
+def _variants(syl: str) -> set[str]:
+    """두음 법칙 forms of a reading's first syllable (령 → 영 · 녕, 녀 → 여)."""
+    if not ('가' <= syl <= '힣'):
+        return {syl}
+    a, b, c = _split(syl)
+    out = {syl}
+    if a == 5:
+        out |= {_join(2, b, c), _join(11, b, c)}
+    if a == 2:
+        out.add(_join(11, b, c))
+    return out
+
+
+def _has(word: str, text: str) -> bool:
+    if not word:
+        return False
+    if any(v + word[1:] in text for v in _variants(word[0])):
+        return True
+    a, b, c = _split(word[0]) if '가' <= word[0] <= '힣' else (None, 0, 0)
+    return a in (2, 11) and _join(5, b, c) + word[1:] in text     # 영주 written 령주 inside 설수령주
+
+
+def _alternatives(gloss: str) -> list[str]:
+    g = re.sub(r'\([^)]*\)', '', gloss)
+    out = []
+    for part in re.split(r'\s*/\s*|·|;|,', g):
+        out += [w.replace(' ', '') for w in re.findall(r'[가-힣]+(?:\s[가-힣]+)?', part)]
+    return [w for w in out if w]
+
+
+def _reading(word: str) -> str | None:
+    r = _readings()
+    out = ''
+    for ch in word:
+        x = r.get(ch)
+        if not x:
+            return None
+        out += x
+    return out
+
+
+def raw_reading(source: str, korean: str, pack: dict[str, str]) -> tuple[str, str, str] | None:
+    """(pack word, its reading, pack meaning) when `korean` spells a pack word by its plain
+    reading although the pack translates it by meaning; None otherwise."""
+    if not source or not korean or not pack or not _HAN.search(source):
+        return None
+    ko = korean.replace(' ', '')
+    found = []
+    for key, gloss in pack.items():
+        if len(key) < 2 or key not in source or not re.fullmatch(r'[一-鿿]+', key):
+            continue
+        gloss = str(gloss or '')
+        alts = _alternatives(gloss)
+        if not alts or any(_has(a, ko) for a in alts):
+            continue
+        rd = _reading(key)
+        if not rd or rd in alts or rd in gloss.replace(' ', ''):
+            continue                       # the pack itself allows that reading (異能 = 이능)
+        if len(key) >= 4 and len(gloss.split()) >= 2:
+            continue                       # an idiom explained in words: its reading is fine
+        if not _has(rd, ko):
+            continue
+        found.append((key, rd, alts[0]))
+    if not found:
+        return None
+    # A longer pack word that the Korean renders correctly covers the shorter one inside it.
+    found.sort(key=lambda f: -len(f[0]))
+    return found[0]
+
+
+def fragment(term: str, text: str, names=()) -> str:
+    """Why a Chinese/Japanese candidate is only a piece of a longer word in this book, or ''."""
+    if not re.fullmatch(r'[一-鿿]{2,}', term or ''):
+        return ''
+    occ = [m.start() for m in re.finditer(re.escape(term), text)]
+    c = len(occ)
+    if c == 0:
+        return ''
+    if term[-1] in _FUNCTION:
+        base = term[:-1]
+        if len(base) >= 2 and base in names and text.count(base) >= 5 * c:
+            return f'{base} + {term[-1]}'
+    if c < 3:
+        return ''
+    prev = [text[i - 1] if i > 0 else '' for i in occ]
+    han = [p for p in prev if p and _HAN.match(p)]
+    if len(han) < 0.9 * c:
+        return ''
+    if sum(p in _NUMERALS or (p in _MEASURES and term[0] in _MEASURES) for p in han) >= 0.9 * c:
+        return '수사 + ' + term
+    top = Counter(han).most_common(3)
+    if (len(set(han)) <= 3 and sum(n for _, n in top) >= 0.9 * c and all(n >= 2 for _, n in top)
+            and not all(ch in _FUNCTION for ch, _ in top)):
+        return '/'.join(ch + term for ch, _ in top)
+    return ''
+
+
+def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, str],
+                 known=()) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """(kept, fragments {term: why}, raw readings {term: why}). Only Chinese/Japanese
+    sources are checked; English and anything else passes unchanged."""
+    if lang not in ('zh', 'ja') or not terms:
+        return dict(terms or {}), {}, {}
+    names = set(terms) | set(known or ())
+    kept, frag, raw = {}, {}, {}
+    for a, b in terms.items():
+        try:
+            why = fragment(a, text, names) if text else ''
+            if why:
+                frag[a] = why
+                continue
+            hit = raw_reading(a, b, pack)
+            if hit:
+                raw[a] = f'{b}: {hit[0]}={hit[2]}'
+                continue
+        except Exception:
+            pass
+        kept[a] = b
+    return kept, frag, raw
