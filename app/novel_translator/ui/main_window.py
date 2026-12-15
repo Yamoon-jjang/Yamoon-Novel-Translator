@@ -6251,7 +6251,17 @@ class MainWindow(QMainWindow):
     def _make_worker(self,p,raw,chunks,key_records,model):
         seed_context=self.batch_context if self.input_mode=='folder' and self.batch_relation.currentData()=='continuous' else ''
         terms=self._batch_job_terms if (self.input_mode=='folder' and getattr(self,'_batch_job_terms',None) is not None) else self._terms()
-        return TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value(),book_overview=self._overview_for_job(),digest_engines=self._digest_engines_for_job())
+        w=TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value(),book_overview=self._overview_for_job(),digest_engines=self._digest_engines_for_job())
+        # v2.7.9.9: the worker knows whether an automatic retry round will follow, so the
+        # 간략 요약 is made once, after the last round (same rule as _worker_thread_finished).
+        try:
+            if self.input_mode=='folder':
+                key=str(p); w.retry_state=(self._batch_rounds.get(key,0),self._batch_prev.get(key),self.AUTO_RETRY_ROUNDS)
+            else:
+                w.retry_state=(self._retry_rounds,getattr(self,'_retry_prev_remaining',None),self.AUTO_RETRY_ROUNDS)
+        except Exception:
+            w.retry_state=None
+        return w
 
     def _confirm_identity_change(self, keys, model) -> bool:
         """Single file, user present: an earlier job on this source holds translation that the

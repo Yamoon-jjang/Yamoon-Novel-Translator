@@ -1768,9 +1768,21 @@ class TranslationWorker(QThread):
             # v2.7.9.6: keep the source's own gap after each paragraph (one line break, or a
             # blank line) like the saved file, instead of one line break for everything.
             # v2.7.9.8: up to two blank lines (between chapters), as in the saved file.
-            gap='\n'*max(1,min(3,(p.separator_after or '').count('\n'))) if p.separator_after else '\n'
+            sep=self._chapter_gaps().get(p.pid,p.separator_after)   # v2.7.9.9: as the saved file
+            gap='\n'*max(1,min(3,(sep or '').count('\n'))) if sep else '\n'
             out.append(body+gap)
         return ''.join(out)
+
+    def _chapter_gaps(self) -> dict:
+        """Gaps around chapter headings, the same as the saved file (v2.7.9.9), worked out once."""
+        if getattr(self,'_gaps',None) is None:
+            try:
+                from ..front_matter import chapter_gaps
+                paras=list(self.all_paragraphs) if getattr(self,'all_paragraphs',None) is not None else [p for c in self.chunks for p in c.paragraphs]
+                self._gaps=chapter_gaps(paras,self._front_labels())
+            except Exception:
+                self._gaps={}
+        return self._gaps
 
     def _front_labels(self) -> dict:
         """The book's title / author lines shown with their original (v2.7.4): novels only,
@@ -1799,6 +1811,18 @@ class TranslationWorker(QThread):
             except Exception:
                 self._source_info=''
         return self._source_info
+
+    # (retry rounds already started, what was left before this round, most rounds) — set by the
+    # window before the job starts; None when no automatic retry can follow (v2.7.9.9).
+    retry_state = None
+
+    def _retry_follows(self, remaining: int) -> bool:
+        """True when the window will start another automatic retry round after this job,
+        by its own rule: something left, rounds remaining, and fewer left than last time."""
+        st=self.retry_state
+        if not st or not remaining: return False
+        rounds,prev,most=st
+        return rounds<most and (prev is None or remaining<prev)
 
     def _make_digest(self) -> bool:
         """간략 요약 요약집 (v2.7.9.7): one request to the 용어·말투 분석 engine after the whole book is
@@ -2624,7 +2648,16 @@ class TranslationWorker(QThread):
             if failed and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
                 self._digest_note='간략 요약: 미완료 청크가 모두 번역된 뒤에 만듦'
                 self.issue.emit(f'간략 요약은 미완료 청크 {len(failed):,}개가 모두 번역된 뒤에 만듦 (이어 번역 · 자동 재시도로 끝나면 만들어짐)')
-            if not failed and self._make_digest():
+            # v2.7.9.9: what is still left decides whether an automatic retry round follows
+            # (the window's rule, handed over as retry_state); the 간략 요약 waits for the last round.
+            left=[p for c in self.chunks if c.index in translations for p in sorted(self._quality_pids(c,translations[c.index]))]
+            shifts=getattr(self,'_phase8_shift_pending',{})
+            self.leftover_count=len(set(left))+len(shifts)  # bounded UI automatic retry contract
+            if not failed and self.leftover_count and self._retry_follows(self.leftover_count) \
+                    and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
+                self._digest_note='간략 요약: 자동 재시도가 모두 끝난 뒤에 만듦'
+                self.issue.emit(f'간략 요약은 자동 재시도가 모두 끝난 뒤에 만듦 (정비 미해결 {self.leftover_count}항목을 먼저 다시 번역)')
+            elif not failed and self._make_digest():
                 # The finished file is already saved with the 작품 개요; it is written once
                 # more with the 요약집 at its top (v2.7.9.7).
                 try:
@@ -2636,9 +2669,6 @@ class TranslationWorker(QThread):
             summary=self.run_summary()
             if summary:
                 self.issue.emit('작업 요약 · '+summary.replace('\n',' · '))
-            left=[p for c in self.chunks if c.index in translations for p in sorted(self._quality_pids(c,translations[c.index]))]
-            shifts=getattr(self,'_phase8_shift_pending',{})
-            self.leftover_count=len(set(left))+len(shifts)  # bounded UI automatic retry contract
             self.leftover_report=self._leftover_report(translations,set(left)) if left else ''
             if shifts:
                 self.leftover_report+='\n문단 자리 정비 미해결 청크 (추정 위치 · 정상 번역 보존)\n'+'\n'.join(f'청크 {i+1}\t{why}' for i,why in sorted(shifts.items())[:300])+'\n'

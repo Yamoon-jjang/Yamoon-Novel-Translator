@@ -96,10 +96,11 @@ def _same_book(existing: Path, new_text: str) -> bool:
     try:
         with existing.open('rb') as f:
             raw = f.read(SAME_BOOK_PREFIX * 4 + 16)
-        old = _normalized(raw.decode('utf-8-sig', 'ignore'))[:SAME_BOOK_PREFIX]
+        # Blank lines do not tell books apart (v2.7.9.9 sets chapter gaps of its own).
+        old = re.sub(r'\n[ \t\u3000]*(?:\n[ \t\u3000]*)+', '\n\n', _normalized(raw.decode('utf-8-sig', 'ignore')))[:SAME_BOOK_PREFIX]
     except OSError:
         return True    # unreadable: leave it to the atomic replace as before
-    new = _normalized(new_text)[:SAME_BOOK_PREFIX]
+    new = re.sub(r'\n[ \t\u3000]*(?:\n[ \t\u3000]*)+', '\n\n', _normalized(new_text))[:SAME_BOOK_PREFIX]
     # A 간략 요약 at the top (v2.7.4) may be new, edited or gone: the book is what follows it.
     from .book_overview import strip_summary
     old, new = strip_summary(old), strip_summary(new)
@@ -209,6 +210,11 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
     else:
         paragraphs=list(all_paragraphs)
     rendered=[]
+    # v2.7.9.9: chapter headings set apart (two blank lines before, one after), novels only.
+    gaps={}
+    if front:
+        from .front_matter import chapter_gaps
+        gaps=chapter_gaps(paragraphs,front)
     for paragraph in paragraphs:
         if not getattr(paragraph,'translatable',True):
             body=html_line_breaks(paragraph.text)
@@ -230,7 +236,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             # Never create a hole in the readable output. The raw source is safer
             # than a missing scene and enables DB-less mixed-language retry later.
             body=html_line_breaks(paragraph.text)
-        rendered.append(paragraph.prefix_before+body+paragraph.separator_after)
+        rendered.append(paragraph.prefix_before+body+gaps.get(paragraph.pid,paragraph.separator_after))
     text=''.join(rendered)
     if (summary or digest) and text.strip():
         # 작품 개요 on (v2.7.4): a short summary above the book, in the result only.

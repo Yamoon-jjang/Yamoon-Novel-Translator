@@ -445,8 +445,11 @@ class Database:
         own = row is not None and row['project_id'] == project_id
         state = self._output_state(path)
         if state == 'missing':
-            allowed = not require_owned and (row is None or own or
-                       (reclaim and self._released_output(con, row, protected_uids)))
+            # v2.7.9.9: a result name goes by the files that really exist. A name whose file
+            # is gone is free for a new job even if an older job (unfinished, kept in the
+            # 이전 작업 list, or interrupted mid-write) once wrote it; that older job, if
+            # resumed, takes the next free name. Existing files are never taken over.
+            allowed = not require_owned and (row is None or own or reclaim)
             return allowed, None, row
         if state != 'file' or not own:
             return False, None, row
