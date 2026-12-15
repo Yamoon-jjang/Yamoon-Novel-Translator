@@ -233,5 +233,6 @@ def test_traditional_heading_and_original_line_separators(tmp_path):
     out,failed,*_=render_snapshot([work],rows,src,tmp_path,tmp_path,paras,
                                   korean_punct=False,front=front_labels(paras))
     assert not failed
-    assert Path(out).read_text(encoding='utf-8-sig')=='\n제2권 비 오는 밤(第兩卷 雨夜)\n\n\n그가 돌아왔다.\n\n……\n그녀가 웃었다.\n'
+    # v2.7.9.9: one blank line after a chapter heading, whatever the source had (\n\n\n here)
+    assert Path(out).read_text(encoding='utf-8-sig')=='\n제2권 비 오는 밤(第兩卷 雨夜)\n\n그가 돌아왔다.\n\n……\n그녀가 웃었다.\n'
     assert '第兩卷' not in stored
