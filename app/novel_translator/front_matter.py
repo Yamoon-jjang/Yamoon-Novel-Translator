@@ -47,17 +47,181 @@ _BRACKETS = '《》〈〉『』「」【】<>"“”'
 _WEAK_UNIT = re.compile(r'^\s*第\s*' + _NUM + r'\s*[卷部集节節篇幕]')
 _WEAK_HEADING = re.compile(r'^\s*第\s*' + _NUM + r'\s*[卷部集节節篇幕](?=\s|[｜|:：·・、\-—–]|$)')
 _STRONG_UNIT = re.compile(r'^\s*第\s*' + _NUM + r'\s*[章回话話]')
+# v2.7.9.8: "Part 2 of the plan failed." · "Book I bought …" are sentences: after Part / Book /
+# Volume and its number a heading has no lowercase word (Part Two: The Return, Book 3 stay).
+_EN_SENTENCE = re.compile(r'^\s*(?:part|book|volume)\s+(?:[0-9]+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)\s+[a-z]', re.I)
+_LOWER_AFTER = re.compile(r'^\s*\S+\s+\S+\s+[a-z]')
+
+
+# v2.7.9.8: more heading forms, from 야문 클린리더's [목차] rule (main.cpp IsChapterLineMore):
+# 尾聲 · 後記 · あとがき · 幕間 · 間章, 1話 はじまり · 3章 再会 (no 第), a decorated or bracketed heading
+# (【第三章】 · ◆第3章 夜 · # Chapter 1 · ［番外］…), Ch. 12 · Episode 3 · Chapter Twenty-One ·
+# Interlude · Afterword · Side Story. A word or unit counts only when the line ends, or a space or a
+# mark follows it (TocEdge), so 後記得… · 尾聲音… · 3章節… · Part 2 of the plan stay sentences.
+_INVIS = re.compile('[\u200b\u200c\u200d\ufeff\u2060\u00ad\u180e\u200e\u200f\u202a-\u202e\u2061-\u2064\u2066-\u2069\ufe00-\ufe0f]')
+_TSPACE = ' \t\u3000\u00a0'
+_TEDGE = set(_TSPACE) | set('.:：．。、,，-–—―~～·・!！?？)）]］】>＞〉》」』〕"“”\'‘’|/_*＊')
+_LEAD = set('[［【<＜〈《「『(（〔◆◇■□●○◎★☆※▶▷►◀◁▣◈♠♣♥♦♡♤♧•·・*＊=＝-–—―~～_')
+_HANNUM = set('零〇○一二两兩三四五六七八九十百千万萬壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅')
+_WORDS = ('序章', '序幕', '序言', '楔子', '引子', '尾声', '尾聲', '后记', '後記', '番外', '终章', '終章',
+          '间章', '間章', '幕间', '幕間', 'プロローグ', 'エピローグ', 'あとがき', '番外編')
+_EN_WORDS = ('prologue', 'epilogue', 'interlude', 'afterword', 'side story')
+_EN_KEYS = ('chapter', 'chap.', 'ch.', 'part', 'episode', 'ep.', 'ep', 'volume', 'vol.', 'book')
+_NUM_WORDS = ('seventeen', 'thirteen', 'fourteen', 'eighteen', 'nineteen', 'fifteen', 'sixteen', 'hundred',
+              'eleven', 'twelve', 'twenty', 'thirty', 'seventy', 'forty', 'fifty', 'sixty', 'eighty', 'ninety',
+              'three', 'seven', 'eight', 'four', 'five', 'nine', 'one', 'two', 'six', 'ten')
+
+
+def _dig(c: str) -> bool:
+    return '0' <= c <= '9' or '０' <= c <= '９'
+
+
+def _edge(t: str, j: int) -> bool:
+    return j >= len(t) or t[j] in _TEDGE or _dig(t[j])
+
+
+def _number_word(t: str, j: int) -> int:
+    """End of an English number word (One, Twenty-One) at j, or -1."""
+    found = -1
+    while True:
+        low = t[j:j + 12].lower()
+        for w in _NUM_WORDS:
+            if low.startswith(w) and not (j + len(w) < len(t) and t[j + len(w)].isascii() and t[j + len(w)].isalpha()):
+                j += len(w); found = j; break
+        else:
+            return found
+        if j + 1 < len(t) and t[j] == '-' and t[j + 1].isascii() and t[j + 1].isalpha():
+            j += 1; continue
+        return found
+
+
+def _more_heading(text: str) -> bool:
+    t = _INVIS.sub('', text or '').strip(_TSPACE + '\r')
+    n = len(t)
+    if not n or n > 80:
+        return False
+    i = k = 0
+    hashed = False
+    while i < n and k < 6:
+        c = t[i]
+        if c in _TSPACE:
+            i += 1; continue
+        if c in '#＃':
+            hashed = True
+        elif c not in _LEAD:
+            break
+        i += 1; k += 1
+    while i < n and t[i] in _TSPACE:
+        i += 1
+    if i >= n:
+        return False
+    # 1) 머리말·맺음말 낱말
+    if n <= 40:
+        for w in _WORDS:
+            if t.startswith(w, i) and _edge(t, i + len(w)):
+                return True
+        low = t[i:i + 12].lower()
+        for w in _EN_WORDS:
+            if low.startswith(w) and _edge(t, i + len(w)):
+                return True
+    # 2) Chapter / Part / Episode / Volume … + 숫자·로마 숫자·영어 숫자 낱말
+    low = t[i:i + 8].lower()
+    for kk, w in enumerate(_EN_KEYS):
+        if not low.startswith(w):
+            continue
+        j = i + len(w)
+        if not w.endswith('.') and j < n and t[j] not in _TSPACE and not _dig(t[j]) and t[j] not in '.#':
+            continue         # party, chapters, epic
+        while j < n and (t[j] in _TSPACE or t[j] in '.#'):
+            j += 1
+        if j >= n:
+            continue
+        d = j
+        while j < n and _dig(t[j]):
+            j += 1
+        word = False
+        if j == d:
+            while j < n and t[j] in 'IVXLCDM':
+                j += 1
+            if not (j > d and j - d <= 8):
+                j = _number_word(t, d)
+                if j < 0:
+                    continue
+            word = True
+        if not _edge(t, j):
+            continue
+        # Chapter·Ch.: a title may follow after a space. Part·Book·Vol.·Episode, Roman numerals and
+        # number words: only the end of the line or a mark (Part 2 of the plan…, Book I bought…).
+        if (kk > 2 or word) and j < n and t[j] in _TSPACE:
+            m = j
+            while m < n and t[m] in _TSPACE:
+                m += 1
+            if m < n and t[m] not in ':：-–—―.．|/)）]】':
+                continue
+        return n <= 60
+    # 3) 第 + 숫자(아라비아·한자) + 단위, or a number + 話/回/章 with no 第 (3章 再会 · 12話)
+    je = t[i] == '第'
+    j = i + (1 if je else 0)
+    while j < n and t[j] in _TSPACE:
+        j += 1
+    d = j
+    while j < n and _dig(t[j]):
+        j += 1
+    if j == d and je:
+        while j < n and t[j] in _HANNUM:
+            j += 1
+    if j == d:
+        return False
+    if hashed and not je and _edge(t, j) and (j >= n or not _dig(t[j])):
+        return n <= 40     # #12
+    while j < n and t[j] in _TSPACE:
+        j += 1
+    if j >= n:
+        return False
+    u = t[j]
+    edge = _edge(t, j + 1)
+    if n > 40:
+        q = j + 1
+        while q < n and t[q] in ')）]］】>＞〉》」』〕':
+            q += 1
+        if q < n and t[q] not in _TSPACE and t[q] not in ':：-–—―~～|':
+            return False
+        edge = True
+    if not je:
+        return u in '話回章话' and edge and n <= 60
+    if u in '章話话':
+        return True
+    if u in '卷巻幕回节節集部篇季':
+        return edge
+    return False
 
 
 def is_heading(text: str) -> bool:
     t = (text or '').strip()
-    if len(t) > 80 or not _HEADING.match(t):
+    if len(t) > 80:
+        return False
+    if not _HEADING.match(t) and not _more_heading(t):
         return False
     if '。' in t:
         return False
+    if _EN_SENTENCE.match(t) and _LOWER_AFTER.match(t):
+        return False
     if _WEAK_UNIT.match(t) and not _STRONG_UNIT.match(t) and not _WEAK_HEADING.match(t):
         return False
+    from .chapter_series import end_marker
+    if end_marker(t):
+        return False       # （第一卷【古代修真】・完）: the end of a volume, not a heading (v2.7.9.8)
     return True
+
+
+def heading_set(texts) -> set[int]:
+    """Indices of the chapter headings among `texts` (the lines or paragraphs of one book, in
+    order): is_heading, and the repeated numbered shapes of the book (【古代修真】01 · 01｜제목 ·
+    ［番外］3), found with one pass over the whole text (chapter_series, v2.7.9.8)."""
+    from .chapter_series import detect
+    texts = [str(x or '') for x in (texts or [])]
+    series = detect(texts)
+    return {i for i, x in enumerate(texts) if is_heading(x) or (series and '。' not in x and series.match(x))}
 
 
 def author_name(text: str) -> str:
@@ -88,7 +252,8 @@ def front_labels(paragraphs) -> dict[int, str]:
     out: dict[int, str] = {}
     if not items:
         return out
-    heading_at = next((i for i, p in enumerate(items[:SCAN_MAX]) if is_heading(p.text)), None)
+    heads = heading_set([p.text for p in items])
+    heading_at = next((i for i in range(min(SCAN_MAX, len(items))) if i in heads), None)
     front = items[:heading_at] if heading_at is not None else items[:4]
     authors = [i for i, p in enumerate(front[:6]) if author_name(p.text)]
     for i in authors[:1]:
@@ -100,8 +265,8 @@ def front_labels(paragraphs) -> dict[int, str]:
         if marked:
             out[first.pid] = 'title'
     # v2.7.7.0: every chapter heading of the book (第一章 归来, Chapter 3, プロローグ).
-    for p in items:
-        if p.pid not in out and is_heading(p.text):
+    for i, p in enumerate(items):
+        if p.pid not in out and i in heads:
             out[p.pid] = 'heading'
     return out
 
@@ -158,8 +323,10 @@ def is_marked_line(text: str, pid: int) -> bool:
     if len(t0) <= 140:
         m = _MARKED_TITLE.match(t0)
         orig = m.group('o') if m else None
-        if orig and is_heading(orig) and _LETTER.search(orig) and not re.search(r'[가-힣]', orig):
-            return True
+        if orig and _LETTER.search(orig) and not re.search(r'[가-힣]', orig):
+            from .chapter_series import line_shape
+            if is_heading(orig) or line_shape(orig):
+                return True   # v2.7.9.8: 【고대수진】01(【古代修真】01) · 01｜…(01｜雪落他肩頭) too
     if pid > SCAN_MAX + 5:
         return False
     t = (text or '').strip()
