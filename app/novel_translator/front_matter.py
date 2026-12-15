@@ -271,6 +271,26 @@ def front_labels(paragraphs) -> dict[int, str]:
     return out
 
 
+def chapter_gaps(paragraphs, labels) -> dict[int, str]:
+    """{pid: the gap written after that paragraph} that sets every chapter heading apart in
+    the result (v2.7.9.9): two blank lines before the heading, one blank line after it,
+    whatever gaps the source had. A heading made of two lines in a row (【古代修真】01 /
+    01｜제목) keeps its own gap between them. Layout only: the text is not touched."""
+    heads = {pid for pid, label in (labels or {}).items() if label == 'heading'}
+    items = list(paragraphs or [])
+    out: dict[int, str] = {}
+    if not heads:
+        return out
+    for i, p in enumerate(items):
+        if p.pid not in heads:
+            continue
+        if i > 0 and items[i - 1].pid not in heads:
+            out[items[i - 1].pid] = '\n\n\n'
+        if i + 1 < len(items) and items[i + 1].pid not in heads:
+            out[p.pid] = '\n\n'
+    return out
+
+
 def _plain(text: str) -> str:
     # Invisible marks are already put back into the Korean (hidden_marks): the original shown
     # after it must not carry them a second time (v2.7.7.0).

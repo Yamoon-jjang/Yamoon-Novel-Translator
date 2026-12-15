@@ -69,7 +69,8 @@ def test_existing_output_number_then_resume_keeps_family(setup_book):
 
 
 @pytest.mark.parametrize('protected,pending,done',[(True,False,True),(False,True,True),(False,False,False)])
-def test_protected_absent_foreign_path_is_not_reclaimed(setup_book,protected,pending,done):
+def test_absent_foreign_path_is_reused_v2799(setup_book,protected,pending,done):
+    # v2.7.9.9: no file of that name, so no number — whatever older job once wrote it.
     db,src,out=setup_book
     a,ac=job(db,src,done)
     p=save(db,a,ac,src,out)
@@ -79,7 +80,14 @@ def test_protected_absent_foreign_path_is_not_reclaimed(setup_book,protected,pen
     if pending:
         db.reserve_output(a,p,sha256(b'next').hexdigest())
     b,bc=job(db,src)
-    assert save(db,b,bc,src,out).name=='book.ko (1).txt'
+    q=save(db,b,bc,src,out)
+    assert q.name=='book.ko.txt'
+    if done and not protected and not pending:
+        return
+    # the older job, resumed later, never overwrites the new file: it takes the next name
+    finish(db,a,ac)
+    r=save(db,a,ac,src,out)
+    assert r.name=='book.ko (1).txt' and q.exists() and q.read_bytes()!=b''
 
 
 def test_missing_old_partial_record_and_moved_result(setup_book):
