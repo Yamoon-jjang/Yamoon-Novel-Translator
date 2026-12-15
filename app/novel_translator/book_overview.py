@@ -402,7 +402,31 @@ RESULT_PENDING = '※ 번역이 끝나면 번역문의 용량과 글자 수가 �
 def is_info_line(text: str) -> bool:
     """A 원문 정보 / 번역 결과 / pending line of the 간략 요약 (the refinement keeps it as it is)."""
     t = str(text or '').strip()
-    return t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+    return (t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+            or is_source_name_line(t))
+
+
+# The source file's name on the block's first line (v2.7.9.7): one line ending in the
+# extension of a file the app reads.
+_SOURCE_NAME = re.compile(r'^[^\n]{1,200}\.(?:txt|epub|pdf)$', re.I)
+
+
+def is_source_name_line(text: str) -> bool:
+    return bool(_SOURCE_NAME.match(str(text or '').strip()))
+
+
+def summary_pids(paragraphs) -> set[int]:
+    """pids of the paragraphs inside a 간략 요약 block at the top of a result text (v2.7.9.7):
+    the refinement keeps them as they are."""
+    paras = list(paragraphs or [])
+    if not paras or not str(getattr(paras[0], 'text', '')).lstrip('﻿').strip().startswith(SUMMARY_HEAD):
+        return set()
+    out = set()
+    for p in paras[:400]:
+        out.add(p.pid)
+        if SUMMARY_TAIL in str(getattr(p, 'text', '')):
+            return out
+    return set()
 
 
 def result_info(size_bytes: int, body: str) -> str:
@@ -470,15 +494,23 @@ def sentence_lines(body: str) -> str:
     return '\n\n'.join('\n'.join(_sentences(p)) for p in paras)
 
 
-def summary_block(text: str, info: str = '') -> str:
+def summary_block(text: str, info: str = '', source_name: str = '', digest: str = '') -> str:
     """The block written above the translation ('' when there is no overview).
-    `info` (원문 정보, then 번역 결과 once the book is finished) goes at its bottom."""
-    body = split(text)[0].strip()
+    `info` (원문 정보, then 번역 결과 once the book is finished) goes at its bottom.
+    v2.7.9.7: `source_name` (the source file's name WITH its extension, so it reads as a
+    file name, not a title) is its first line, and `digest` (the 간략 요약 요약집 of the
+    finished book, book_digest) is shown instead of the 작품 개요 when there is one. Both
+    are for the result only: the 작품 개요 sent with translation requests is unchanged."""
+    from .book_digest import DISPLAY_MAX
+    digest = str(digest or '').strip()
+    body = digest[:DISPLAY_MAX] if digest else split(text)[0].strip()[:BODY_MAX]
     if not body:
         return ''
     info = '\n'.join(ln.strip() for ln in str(info or '').splitlines() if ln.strip()
                      and SUMMARY_HEAD not in ln and SUMMARY_TAIL not in ln)
-    return f'{SUMMARY_HEAD}\n{sentence_lines(body[:BODY_MAX])}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
+    name = re.sub(r'[\r\n]+', ' ', str(source_name or '')).strip()
+    head = f'{SUMMARY_HEAD}\n' + (f'{name}\n\n' if name else '')
+    return f'{head}{sentence_lines(body)}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
 
 
 def strip_summary(text: str) -> str:
