@@ -4544,6 +4544,56 @@ class MainWindow(QMainWindow):
         self.view_result_btn.setEnabled(has); self.result_copy_btn.setEnabled(has); self.result_save_btn.setEnabled(has)
         if not has and self._preview_mode=='result':
             self._show_preview('source')
+        elif has and self._preview_mode=='result':
+            self._refresh_result_view()
+
+    def _refresh_result_view(self):
+        """v2.7.9.8: the result view already open shows the new result text (the saved file with
+        its [간략 요약], in place of the live text and its "번역 중" line). The place read stays."""
+        if self.preview.toPlainText()==self._result_text:
+            return
+        sb=self.preview.verticalScrollBar(); pos=sb.value(); end=pos>=sb.maximum()-4
+        self._preview_loading=True
+        try:
+            self.preview.setPlainText(self._result_text)
+        finally:
+            self._preview_loading=False
+        sb.setValue(sb.maximum() if end else min(pos,sb.maximum()))
+
+    def _folder_result_head(self, path) -> bool:
+        """v2.7.9.8 (folder run): the boxes at the top of this file's part of the live result
+        ([작품 소개] with "번역 중" line) are replaced by those of the saved file ([작품 소개] with the
+        번역 결과 line, and its [간략 요약]). Only what is shown changes."""
+        try:
+            from ..book_overview import strip_summary, INTRO_HEAD, SUMMARY_HEAD, SUMMARY_TAIL, INTRO_TAIL
+            saved=Path(path).read_text(encoding='utf-8-sig').replace('\r\n','\n')
+            body=strip_summary(saved)
+            new_head=saved[:len(saved)-len(body)].rstrip()
+            if not new_head or not self.source_path:
+                return False
+            text=self._result_text
+            mark=f'── {self.source_path.name} ──'
+            at=text.rfind(mark)
+            if at<0:
+                return False
+            start=text.find(INTRO_HEAD,at)
+            if start<0:
+                start=text.find(SUMMARY_HEAD,at)
+            if start<0 or start-at>len(mark)+4:
+                return False
+            end=text.find(INTRO_TAIL,start)
+            if end<0:
+                return False
+            end+=len(INTRO_TAIL)
+            after=text[end:]
+            if after.lstrip('\n').startswith(SUMMARY_HEAD):
+                tail=after.find(SUMMARY_TAIL)
+                if tail>=0:
+                    end+=tail+len(SUMMARY_TAIL)
+            self._result_text=text[:start]+new_head+text[end:]
+            return True
+        except Exception:
+            return False
 
     def _show_preview(self, mode: str):
         if mode=='result' and not self._result_text.strip():
@@ -6334,7 +6384,7 @@ class MainWindow(QMainWindow):
         # (one line break or a blank line, as in the source); the first chunk gets a blank line.
         gap=getattr(self,'_live_gap',2) if getattr(self,'_live_started',False) else 2
         tail=raw[len(raw.rstrip('\n')):] if raw.endswith('\n') else ''
-        self._live_gap=max(1,min(2,tail.count('\n'))) if tail else 2
+        self._live_gap=max(1,min(3,tail.count('\n'))) if tail else 2   # v2.7.9.8: up to two blank lines, as saved
         if not getattr(self,'_live_started',False):
             self._live_started=True
             head=self.LIVE_HEADER+(f'\n── {self.source_path.name} ──' if self.input_mode=='folder' and self.source_path else '')
@@ -6406,6 +6456,9 @@ class MainWindow(QMainWindow):
                 self._batch_left[key]=(self._last_failed,self._last_leftover,rounds,stalled)
             else:
                 self._batch_left.pop(key,None)
+        if self.input_mode=='folder' and path and status in ('completed','partial'):
+            if self._folder_result_head(path) and self._preview_mode=='result':
+                self._refresh_result_view()
         if self.input_mode=='single' and path:
             try:
                 self._set_result(Path(path).read_text(encoding='utf-8-sig'))

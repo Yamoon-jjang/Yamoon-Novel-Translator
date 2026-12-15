@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .front_matter import is_heading
+from .front_matter import heading_set
 
 STORE_FILE = 'book_digests.json'
 # The shortest source that gets a 줄거리, by language: about the same amount of story (a short
@@ -56,7 +56,7 @@ def heading_indices(lines: list[str]) -> list[int]:
     """Indices of the chapter-title lines: the app's own heading rule (第一章, 楔子, Chapter 3)
     and, when a book uses one shape many times, short lines of that shape
     (【古代修真】01 · 01｜雪落他肩頭)."""
-    marked = {i for i, ln in enumerate(lines) if is_heading(ln)}
+    marked = heading_set(lines)      # v2.7.9.8: the app's own rule, repeated numbered shapes included
     for shape in (_BRACKET_TITLE, _NUMBER_TITLE):
         hits = [i for i, ln in enumerate(lines) if _title_like(ln) and shape.match(ln.strip())]
         if len(hits) >= 5:

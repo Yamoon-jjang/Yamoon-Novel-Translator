@@ -62,6 +62,7 @@ class TranslationWorker(QThread):
         # once the whole book is translated. Never part of a translation request or the job.
         self.digest_engines = list(digest_engines or [])
         self._digest_text = ''
+        self._digest_note = ''      # 간략 요약 결과 한 줄 (완료 안내 창, v2.7.9.8)
         # 문장 스타일: like the guidelines, NOT part of the job identity (switching it does not restart a book),
         # but part of the translation-memory key so the two styles are never mixed by reuse.
         self.sentence_style = 'natural' if sentence_style == 'natural' else 'normal'
@@ -1766,7 +1767,8 @@ class TranslationWorker(QThread):
                 body=front_apply(front[p.pid],p.text,body)
             # v2.7.9.6: keep the source's own gap after each paragraph (one line break, or a
             # blank line) like the saved file, instead of one line break for everything.
-            gap='\n'*max(1,min(2,(p.separator_after or '').count('\n'))) if p.separator_after else '\n'
+            # v2.7.9.8: up to two blank lines (between chapters), as in the saved file.
+            gap='\n'*max(1,min(3,(p.separator_after or '').count('\n'))) if p.separator_after else '\n'
             out.append(body+gap)
         return ''.join(out)
 
@@ -1803,9 +1805,11 @@ class TranslationWorker(QThread):
         translated, for the result file only. True when a summary is ready to be written.
         Never stops or pauses the job: a failure, a time-out or a stop keeps the result that
         is already saved with the 작품 개요."""
+        self._digest_note=''
         if getattr(self,'content_kind','novel')!='novel' or not self.book_overview:
             return False          # a document, or 작품 개요 off / not made: no boxes at all
         if not self.digest_engines:
+            self._digest_note='간략 요약: 건너뜀 (한 작품의 연속 파일이거나 분석 엔진이 없음)'
             self.issue.emit('간략 요약 건너뜀 · 한 작품의 연속 파일이거나 분석 엔진이 없음 · 결과 맨 위에는 [작품 소개]만')
             return False
         try:
@@ -1819,6 +1823,7 @@ class TranslationWorker(QThread):
             saved=store.get(key)
             if saved:
                 self._digest_text=saved
+                self._digest_note=f'간략 요약: 추출 완료 (이 원문으로 만들어 둔 줄거리 {len(saved):,}자 사용)'
                 self.issue.emit(f'간략 요약 · 이 원문으로 만들어 둔 줄거리 사용 ({len(saved):,}자) · 새로 요청하지 않음')
                 return True
             text='\n'.join(str(getattr(p,'text','') or '') for p in (self.all_paragraphs or []))
@@ -1829,6 +1834,7 @@ class TranslationWorker(QThread):
                 lang_name={'zh':'중국어','ja':'일본어','en':'영어'}.get(lang,lang)
                 why=(f'원문이 {lang_name} 기준 {bd.MIN_CHARS.get(lang,0):,}자보다 짧음 ({size:,}자 · 단편)' if lang in bd.SAMPLE_CHARS
                      else '중국어·일본어·영어 원문에서만 만듦')
+                self._digest_note=f'간략 요약: 건너뜀 ({why})'
                 self.issue.emit(f'간략 요약 건너뜀 · {why} · 결과 맨 위에는 [작품 소개]만')
                 return False
             total=len(self.chunks) or 1
@@ -1861,11 +1867,14 @@ class TranslationWorker(QThread):
                 if body:
                     store.put(key,body)
                     self._digest_text=body
+                    self._digest_note=f'간략 요약: 추출 완료 (줄거리 {len(body):,}자)'
                     self.issue.emit(f'간략 요약 완료 · 줄거리 {len(body):,}자 · 결과 파일 [작품 소개] 아래 [간략 요약] 칸에 넣음 (번역 내용은 그대로)')
                     return True
                 why='쓸 수 있는 답 없음'
+            self._digest_note=f'간략 요약: 만들지 못함 ({why or "엔진 없음"}) · 결과 맨 위에는 [작품 소개]만'
             self.issue.emit(f'간략 요약을 만들지 못함 · {why or "엔진 없음"} · 결과 맨 위에는 [작품 소개]만 (번역 내용은 그대로)')
         except Exception as e:
+            self._digest_note=f'간략 요약: 만들지 못함 ({type(e).__name__}) · 결과 맨 위에는 [작품 소개]만'
             self.issue.emit(f'간략 요약을 만들지 못함 · {type(e).__name__} · 결과 맨 위에는 [작품 소개]만'[:200])
         return False
 
@@ -2611,7 +2620,9 @@ class TranslationWorker(QThread):
                 self.chunk_translated.emit(total, total, ''.join(x for x in saved_view if x.strip()))
                 saved_view=[]
             out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
+            self._digest_note=''
             if failed and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
+                self._digest_note='간략 요약: 미완료 청크가 모두 번역된 뒤에 만듦'
                 self.issue.emit(f'간략 요약은 미완료 청크 {len(failed):,}개가 모두 번역된 뒤에 만듦 (이어 번역 · 자동 재시도로 끝나면 만들어짐)')
             if not failed and self._make_digest():
                 # The finished file is already saved with the 작품 개요; it is written once
@@ -2619,6 +2630,7 @@ class TranslationWorker(QThread):
                 try:
                     out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
                 except Exception as e:
+                    self._digest_note='간략 요약: 결과에 넣지 못함 (작품 개요로 저장된 결과 유지)'
                     self.issue.emit(f'간략 요약 요약집을 결과에 넣지 못함 · 작품 개요로 저장된 결과 유지 · {e}'[:200])
             fallback_note='' if output_dir==preferred_dir else f'\n원본 폴더에 쓸 수 없어 안전 저장 폴더를 사용했습니다: {output_dir}'
             summary=self.run_summary()
@@ -2633,12 +2645,14 @@ class TranslationWorker(QThread):
             if self.leftover_count:
                 self.issue.emit(f'번역 정비 미해결 · 문단 {len(set(left))}개 · 문단 자리 의심 청크 {len(shifts)}개 · 목록은 미완료 목록 탭')
                 fallback_note += '\n'+summary
+            # v2.7.9.8: the 간략 요약 result goes into the completion window too.
+            digest_line=('\n'+self._digest_note) if getattr(self,'_digest_note','') else ''
             if failed:
                 self.result_ready.emit('partial',str(out),len(failed))
-                self.finished_ok.emit(f'{out}\n미완료 청크: {len(failed)} · 자세한 목록은 미완료 목록 탭{fallback_note}')
+                self.finished_ok.emit(f'{out}\n미완료 청크: {len(failed)} · 자세한 목록은 미완료 목록 탭{digest_line}{fallback_note}')
             else:
                 self.result_ready.emit('completed',str(out),0)
                 state='모든 청크 번역 완료' if not self.leftover_count else f'모든 청크 번역 저장 · 정비 미해결 {self.leftover_count}항목'
-                self.finished_ok.emit(f'{out}\n{state}{fallback_note}')
+                self.finished_ok.emit(f'{out}\n{state}{digest_line}{fallback_note}')
         except Exception as e:
             self.failed.emit(str(e))
