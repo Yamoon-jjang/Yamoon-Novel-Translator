@@ -961,7 +961,14 @@ def guard_paragraphs(parts, bodies, book=None) -> dict:
     `book` (all paragraphs, pid n at index n-1) lets the content check (v2.7.2) see the
     paragraphs around each one, so an edit that copied one of them in is caught."""
     held = {}
+    # v2.7.9.7: every line of the 간략 요약 block at the top (summary, file name, 원문 정보)
+    # is kept as it is: it is not the book.
+    from .book_overview import summary_pids
+    boxed = summary_pids(book) if book else set()
     for p, b in zip(parts, bodies):
+        if p.pid in boxed and not same_result(p.text, b):
+            held[p.pid] = '간략 요약'
+            continue
         why = paragraph_guard(p.text, b, p.pid)
         if not why:
             others = ()

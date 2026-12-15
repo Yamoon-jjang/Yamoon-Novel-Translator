@@ -56,7 +56,7 @@ def test_the_summary_puts_each_sentence_on_its_own_line():
     assert sentence_lines('마침표 없는 한 문장') == '마침표 없는 한 문장'
     # the result block: one sentence a line, the size lines right below without a gap between them
     block = summary_block('가는 소설이다. 나는 인물이다.\n\n인물 성별: 가(남)', '원문 정보 · 파일 크기 1KB\n번역 결과 · 파일 크기 2KB')
-    assert block == '[간략 요약]\n가는 소설이다.\n나는 인물이다.\n\n원문 정보 · 파일 크기 1KB\n번역 결과 · 파일 크기 2KB\n[요약 끝]'
+    assert block == '[작품 소개]\n가는 소설이다.\n나는 인물이다.\n\n원문 정보 · 파일 크기 1KB\n번역 결과 · 파일 크기 2KB\n[소개 끝]'   # v2.7.9.7: [작품 소개]
 
 
 def test_the_saved_overview_and_the_request_are_not_reshaped():

@@ -3989,6 +3989,17 @@ class MainWindow(QMainWindow):
             text=getattr(self,'_batch_overview_last','') or ''
         return text
 
+    def _digest_engines_for_job(self) -> list:
+        """간략 요약 요약집 (v2.7.9.7): the 용어·말투 분석 engines the job uses for the result file's
+        summary once the book is translated ([] = none: a document, 작품 개요 off, or the
+        continuous files of one work, which keep the 작품 개요)."""
+        try:
+            if self.content_kind!='novel' or not self._overview_enabled(): return []
+            if self.input_mode=='folder' and self.batch_relation.currentData()=='continuous': return []
+            return list(self._extraction_engines() or [])
+        except Exception:
+            return []
+
     def _overview_request(self, source: str, names: dict, lang: str, force: bool = False, roles=()):
         """The 작품 개요 question for the analysis thread, or None when the book has one
         already (or is a document, or 한 작품의 연속 파일 already made one)."""
@@ -6190,7 +6201,7 @@ class MainWindow(QMainWindow):
     def _make_worker(self,p,raw,chunks,key_records,model):
         seed_context=self.batch_context if self.input_mode=='folder' and self.batch_relation.currentData()=='continuous' else ''
         terms=self._batch_job_terms if (self.input_mode=='folder' and getattr(self,'_batch_job_terms',None) is not None) else self._terms()
-        return TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value(),book_overview=self._overview_for_job())
+        return TranslationWorker(p,raw,self.pm.active,chunks,model,[r.to_dict() for r in key_records],dict(terms),self.mode.currentData() or 'balanced',self._output_dir_for(p),self._effective_book_memory(),self._language_options(),seed_context,restart_existing=self._force_restart,openai_settings=self._openai_worker_settings(),all_paragraphs=self.paragraphs,parent=self,local_settings=self._local_worker_settings(),engine_order=self._engine_order(),speech_table=self._speech_rows(),common_terms=self._common_terms_for_job(),sentence_style=self._sentence_style_value(),book_overview=self._overview_for_job(),digest_engines=self._digest_engines_for_job())
 
     def _confirm_identity_change(self, keys, model) -> bool:
         """Single file, user present: an earlier job on this source holds translation that the
@@ -6333,7 +6344,7 @@ class MainWindow(QMainWindow):
                 from ..book_overview import RESULT_PENDING
                 wk=self.worker
                 src_s=wk.source_info() if hasattr(wk,'source_info') else ''
-                block_s=(summary_block(getattr(wk,'book_overview','') or '',(src_s+'\n' if src_s else '')+RESULT_PENDING)
+                block_s=(summary_block(getattr(wk,'book_overview','') or '',(src_s+'\n' if src_s else '')+RESULT_PENDING,source_name=(wk.source_path.name if getattr(wk,'source_path',None) else ''))
                          if getattr(wk,'content_kind','novel')=='novel' else '')
             except Exception:
                 block_s=''

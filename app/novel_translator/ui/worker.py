@@ -47,7 +47,8 @@ class TranslationWorker(QThread):
                  api_keys, terms: dict[str, str], mode_id: str = 'balanced', output_dir: Path | None = None,
                  book_memory: str = '', language_options: dict | None = None, initial_context: str = '', restart_existing: bool = False,
                  openai_settings: dict | None = None, all_paragraphs=None, parent=None, local_settings: dict | None = None,
-                 engine_order: list[str] | None = None, speech_table=None, common_terms=None, sentence_style: str = 'normal', book_overview: str = ''):
+                 engine_order: list[str] | None = None, speech_table=None, common_terms=None, sentence_style: str = 'normal', book_overview: str = '',
+                 digest_engines=None):
         super().__init__(parent)
         if common_terms:
             # Shared-glossary hints ride on a copy of the profile; the job identity reads only
@@ -57,6 +58,10 @@ class TranslationWorker(QThread):
         from ..speech_levels import clean_rows
         self.speech_table = clean_rows(speech_table)   # per book; like the guidelines, NOT part of the job identity
         self.book_overview = str(book_overview or '').strip()   # 작품 개요 (v2.7.4): reference only, NOT part of the job identity
+        # 간략 요약 요약집 (v2.7.9.7): the 용어·말투 분석 engines for the result file's summary, made
+        # once the whole book is translated. Never part of a translation request or the job.
+        self.digest_engines = list(digest_engines or [])
+        self._digest_text = ''
         # 문장 스타일: like the guidelines, NOT part of the job identity (switching it does not restart a book),
         # but part of the translation-memory key so the two styles are never mixed by reuse.
         self.sentence_style = 'natural' if sentence_style == 'natural' else 'normal'
@@ -1793,11 +1798,82 @@ class TranslationWorker(QThread):
                 self._source_info=''
         return self._source_info
 
+    def _make_digest(self) -> bool:
+        """간략 요약 요약집 (v2.7.9.7): one request to the 용어·말투 분석 engine after the whole book is
+        translated, for the result file only. True when a summary is ready to be written.
+        Never stops or pauses the job: a failure, a time-out or a stop keeps the result that
+        is already saved with the 작품 개요."""
+        if getattr(self,'content_kind','novel')!='novel' or not self.book_overview:
+            return False          # a document, or 작품 개요 off / not made: no boxes at all
+        if not self.digest_engines:
+            self.issue.emit('간략 요약 건너뜀 · 한 작품의 연속 파일이거나 분석 엔진이 없음 · 결과 맨 위에는 [작품 소개]만')
+            return False
+        try:
+            import hashlib, time as _time
+            from .. import book_digest as bd
+            lang=str(getattr(self.profile,'source_language','') or '')
+            store=bd.DigestStore(DATA_DIR)
+            key=hashlib.sha256(self.source_bytes or b'').hexdigest() if self.source_bytes else ''
+            if not key:
+                return False
+            saved=store.get(key)
+            if saved:
+                self._digest_text=saved
+                self.issue.emit(f'간략 요약 · 이 원문으로 만들어 둔 줄거리 사용 ({len(saved):,}자) · 새로 요청하지 않음')
+                return True
+            text='\n'.join(str(getattr(p,'text','') or '') for p in (self.all_paragraphs or []))
+            plan=bd.plan(text,lang)
+            if plan is None:
+                # short book or another language: [작품 소개] alone
+                size=sum(len(str(getattr(p,'text','') or '').strip()) for p in (self.all_paragraphs or []))
+                lang_name={'zh':'중국어','ja':'일본어','en':'영어'}.get(lang,lang)
+                why=(f'원문이 {lang_name} 기준 {bd.MIN_CHARS.get(lang,0):,}자보다 짧음 ({size:,}자 · 단편)' if lang in bd.SAMPLE_CHARS
+                     else '중국어·일본어·영어 원문에서만 만듦')
+                self.issue.emit(f'간략 요약 건너뜀 · {why} · 결과 맨 위에는 [작품 소개]만')
+                return False
+            total=len(self.chunks) or 1
+            self.progress.emit(total,total,'간략 요약(줄거리) 만드는 중… (번역은 끝남 · 결과 맨 위에만 넣음)')
+            self.api_state.emit('간략 요약 만드는 중 (번역은 끝남)')
+            self.issue.emit('간략 요약(줄거리) 만드는 중 · 번역은 모두 끝남 · 결말 직전까지 읽어 결과 파일 [간략 요약] 칸에 넣음'
+                            +(f' · 결말 시작으로 본 장: {plan["cut_title"][:30]}' if plan.get('cut_title') else ' · 결말 표시 장이 없어 마지막 5%는 읽지 않음')
+                            +' · 엔진 '+', '.join(str(e[0]) for e in self.digest_engines))
+            from ..providers.base import TranslationRequest
+            from .main_window import _make_provider, _call_until_cancelled
+            from ..providers.local_llm import LocalLLMProvider
+            deadline=_time.monotonic()+bd.TIME_LIMIT
+            cancelled=lambda: bool(self._stop) or _time.monotonic()>deadline
+            names=dict(list((self.terms or {}).items())[:60])
+            why=''
+            for provider_id,secret,model,endpoint,opts in self.digest_engines:
+                if cancelled():
+                    why='중지' if self._stop else '시간 초과'; break
+                try:
+                    provider=_make_provider(provider_id,endpoint,opts)
+                    num_ctx=int(getattr(provider,'num_ctx',0) or 0) if provider_id=='local' else 0
+                    from ..book_overview import split as _split_overview
+                    system,user=bd.fit_samples(plan,names,lang,LocalLLMProvider.estimate_tokens,num_ctx,_split_overview(self.book_overview)[0])
+                    resp=_call_until_cancelled(provider,TranslationRequest(model,system,user,timeout=120,purpose='analysis',
+                                               cancel=cancelled,max_output=bd.ANSWER_TOKENS,partial_ok=True),secret,cancelled)
+                    body=bd.parse_answer(resp.text)
+                except Exception as e:
+                    why=('중지' if self._stop else '시간 초과') if cancelled() else (getattr(getattr(e,'kind',None),'value','') or type(e).__name__)
+                    continue
+                if body:
+                    store.put(key,body)
+                    self._digest_text=body
+                    self.issue.emit(f'간략 요약 완료 · 줄거리 {len(body):,}자 · 결과 파일 [작품 소개] 아래 [간략 요약] 칸에 넣음 (번역 내용은 그대로)')
+                    return True
+                why='쓸 수 있는 답 없음'
+            self.issue.emit(f'간략 요약을 만들지 못함 · {why or "엔진 없음"} · 결과 맨 위에는 [작품 소개]만 (번역 내용은 그대로)')
+        except Exception as e:
+            self.issue.emit(f'간략 요약을 만들지 못함 · {type(e).__name__} · 결과 맨 위에는 [작품 소개]만'[:200])
+        return False
+
     def _write_snapshot(self, db, project_id: int):
         rows=db.all_chunks(project_id)
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id)
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id,digest=self._digest_text if getattr(self,'content_kind','novel')=='novel' else '')
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started
         unstarted=sum(1 for r in failed if not_started(r))
@@ -2535,6 +2611,15 @@ class TranslationWorker(QThread):
                 self.chunk_translated.emit(total, total, ''.join(x for x in saved_view if x.strip()))
                 saved_view=[]
             out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
+            if failed and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
+                self.issue.emit(f'간략 요약은 미완료 청크 {len(failed):,}개가 모두 번역된 뒤에 만듦 (이어 번역 · 자동 재시도로 끝나면 만들어짐)')
+            if not failed and self._make_digest():
+                # The finished file is already saved with the 작품 개요; it is written once
+                # more with the 요약집 at its top (v2.7.9.7).
+                try:
+                    out,failed,report,output_dir,preferred_dir=self._write_snapshot(db,pid)
+                except Exception as e:
+                    self.issue.emit(f'간략 요약 요약집을 결과에 넣지 못함 · 작품 개요로 저장된 결과 유지 · {e}'[:200])
             fallback_note='' if output_dir==preferred_dir else f'\n원본 폴더에 쓸 수 없어 안전 저장 폴더를 사용했습니다: {output_dir}'
             summary=self.run_summary()
             if summary:

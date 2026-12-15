@@ -40,9 +40,24 @@ _LETTER = re.compile(r'[A-Za-z぀-ヿ㐀-鿿豈-﫿]')
 _BRACKETS = '《》〈〉『』「」【】<>"“”'
 
 
+# v2.7.9.7: 卷 · 部 · 集 · 節 · 篇 · 幕 are also ordinary words in a sentence (第二節下課…
+# "second period", 第一部電影 "the first film", 第一卷今天發完了 an author's note), so a line
+# that starts with one is a heading only when a space, a separator or the end of the line
+# follows. 章 · 回 · 話 are kept as before. A line with 。 is a sentence, never a heading.
+_WEAK_UNIT = re.compile(r'^\s*第\s*' + _NUM + r'\s*[卷部集节節篇幕]')
+_WEAK_HEADING = re.compile(r'^\s*第\s*' + _NUM + r'\s*[卷部集节節篇幕](?=\s|[｜|:：·・、\-—–]|$)')
+_STRONG_UNIT = re.compile(r'^\s*第\s*' + _NUM + r'\s*[章回话話]')
+
+
 def is_heading(text: str) -> bool:
     t = (text or '').strip()
-    return len(t) <= 80 and bool(_HEADING.match(t))
+    if len(t) > 80 or not _HEADING.match(t):
+        return False
+    if '。' in t:
+        return False
+    if _WEAK_UNIT.match(t) and not _STRONG_UNIT.match(t) and not _WEAK_HEADING.match(t):
+        return False
+    return True
 
 
 def author_name(text: str) -> str:

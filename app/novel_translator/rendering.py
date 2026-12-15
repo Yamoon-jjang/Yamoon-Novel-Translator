@@ -166,7 +166,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = ''):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -232,21 +232,25 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             body=html_line_breaks(paragraph.text)
         rendered.append(paragraph.prefix_before+body+paragraph.separator_after)
     text=''.join(rendered)
-    if summary and text.strip():
+    if (summary or digest) and text.strip():
         # 작품 개요 on (v2.7.4): a short summary above the book, in the result only.
+        # v2.7.9.7: the source file's name heads it, and the finished book's 요약집 (digest)
+        # is shown in place of the 작품 개요 when there is one (result only).
         from .book_overview import summary_block, result_info, file_size, RESULT_PENDING
         src_line=(source_info or '').strip()
-        block=summary_block(summary,(src_line+'\n' if src_line else '')+RESULT_PENDING)
+        name=Path(source_path).name if source_path else ''
+        def make(info_text): return summary_block(summary,info_text,source_name=name,digest=digest)
+        block=make((src_line+'\n' if src_line else '')+RESULT_PENDING)
         if block and not failed:
             # Finished book: the size and length of THIS result file go under the source's
             # (the line itself is part of the file, so the size is settled in a few passes).
             def info(size): return (src_line+'\n' if src_line else '')+result_info(size,text)
             size=0
             for _ in range(4):
-                new_size=file_size(summary_block(summary,info(size))+'\n\n'+text)
+                new_size=file_size(make(info(size))+'\n\n'+text)
                 if new_size==size: break
                 size=new_size
-            block=summary_block(summary,info(size))
+            block=make(info(size))
         if block:
             text=block+'\n\n'+text
     if job_db is not None and job_id is not None:

@@ -340,11 +340,24 @@ class OverviewStore:
 # ---------------------------------------------------------------- result file (v2.7.4)
 # With 작품 개요 on, the result TXT starts with the overview as a short summary for the
 # reader. Only the result shows it: the translation record and the job are not changed.
+# v2.7.9.7: two boxes. [작품 소개] holds the 작품 개요 (made before the translation) and the
+# file lines (파일 이름 · 원문 정보 · 번역 결과); [간략 요약] below it holds the 줄거리 made
+# after the whole book is translated (book_digest). A result written before v2.7.9.7 starts
+# with one [간략 요약] … [요약 끝] box; it is still recognised everywhere.
+INTRO_HEAD = '[작품 소개]'
+INTRO_TAIL = '[소개 끝]'
 SUMMARY_HEAD = '[간략 요약]'
 SUMMARY_TAIL = '[요약 끝]'
-_SUMMARY_AT_START = re.compile(r'^﻿?' + re.escape(SUMMARY_HEAD) + r'[^\n]*\n.*?' + re.escape(SUMMARY_TAIL) + r'[^\n]*(?:\n[ \t　]*)*',
-                               re.S)
+HEADS = (INTRO_HEAD, SUMMARY_HEAD)
+TAILS = (INTRO_TAIL, SUMMARY_TAIL)
 
+
+def _box_re(head: str, tail: str):
+    return re.compile(r'^\ufeff?' + re.escape(head) + r'[^\n]*\n.*?' + re.escape(tail) + r'[^\n]*(?:\n[ \t\u3000]*)*', re.S)
+
+
+_INTRO_AT_START = _box_re(INTRO_HEAD, INTRO_TAIL)
+_SUMMARY_AT_START = _box_re(SUMMARY_HEAD, SUMMARY_TAIL)
 
 def _size_label(size: int) -> str:
     size = max(0, int(size or 0))
@@ -399,10 +412,38 @@ def source_info(size_bytes: int, texts) -> str:
 RESULT_PENDING = '※ 번역이 끝나면 번역문의 용량과 글자 수가 함께 표시됩니다.'
 
 
+SOURCE_NAME_LABEL = '파일 이름 · '
+
+
 def is_info_line(text: str) -> bool:
-    """A 원문 정보 / 번역 결과 / pending line of the 간략 요약 (the refinement keeps it as it is)."""
+    """A 파일 이름 / 원문 정보 / 번역 결과 / pending line of the [작품 소개] box (the refinement
+    keeps it as it is)."""
     t = str(text or '').strip()
-    return t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+    return (t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+            or (t.startswith(SOURCE_NAME_LABEL) and len(t) > len(SOURCE_NAME_LABEL)))
+
+
+def summary_pids(paragraphs) -> set[int]:
+    """pids of the paragraphs inside the boxes at the top of a result text — [작품 소개] and
+    the [간략 요약] right after it, or the one [간략 요약] box of an older result (v2.7.9.7):
+    the refinement keeps them as they are."""
+    paras = list(paragraphs or [])
+    out, i = set(), 0
+    for head, tail in ((INTRO_HEAD, INTRO_TAIL), (SUMMARY_HEAD, SUMMARY_TAIL)):
+        if i >= len(paras) or not str(getattr(paras[i], 'text', '')).lstrip('\ufeff').strip().startswith(head):
+            continue
+        box, j, closed = set(), i, False
+        while j < min(len(paras), i + 400):
+            box.add(paras[j].pid)
+            if tail in str(getattr(paras[j], 'text', '')):
+                closed = True
+                break
+            j += 1
+        if not closed:
+            return out            # no end mark: not a box
+        out |= box
+        i = j + 1
+    return out
 
 
 def result_info(size_bytes: int, body: str) -> str:
@@ -470,18 +511,37 @@ def sentence_lines(body: str) -> str:
     return '\n\n'.join('\n'.join(_sentences(p)) for p in paras)
 
 
-def summary_block(text: str, info: str = '') -> str:
-    """The block written above the translation ('' when there is no overview).
-    `info` (원문 정보, then 번역 결과 once the book is finished) goes at its bottom."""
-    body = split(text)[0].strip()
+def summary_block(text: str, info: str = '', source_name: str = '', digest: str = '') -> str:
+    """The boxes written above the translation ('' when there is no overview).
+
+    [작품 소개] — the 작품 개요 (as before: the reference made before the translation), then
+    the file lines: 파일 이름 (the source file's name WITH its extension, so it reads as a file
+    name and not a title, v2.7.9.7) and `info` (원문 정보, then 번역 결과 once the book is done).
+    [간략 요약] — only when `digest` (the 줄거리 of the finished book, book_digest, v2.7.9.7)
+    is given. Both are for the result only: the 작품 개요 sent with translation requests is
+    unchanged."""
+    from .book_digest import DISPLAY_MAX
+    body = split(text)[0].strip()[:BODY_MAX]
     if not body:
         return ''
-    info = '\n'.join(ln.strip() for ln in str(info or '').splitlines() if ln.strip()
-                     and SUMMARY_HEAD not in ln and SUMMARY_TAIL not in ln)
-    return f'{SUMMARY_HEAD}\n{sentence_lines(body[:BODY_MAX])}\n' + (f'\n{info}\n' if info else '') + SUMMARY_TAIL
+    marks = HEADS + TAILS
+    lines = [ln.strip() for ln in str(info or '').splitlines() if ln.strip() and not any(m in ln for m in marks)]
+    name = re.sub(r'[\r\n]+', ' ', str(source_name or '')).strip()
+    if name:
+        lines.insert(0, SOURCE_NAME_LABEL + name)
+    out = f'{INTRO_HEAD}\n{sentence_lines(body)}\n' + ('\n' + '\n'.join(lines) + '\n' if lines else '') + INTRO_TAIL
+    digest = str(digest or '').strip()[:DISPLAY_MAX]
+    if digest:
+        out += f'\n\n{SUMMARY_HEAD}\n{sentence_lines(digest)}\n{SUMMARY_TAIL}'
+    return out
 
 
 def strip_summary(text: str) -> str:
-    """The result text without a leading 간략 요약 block (to compare two results of a book)."""
+    """The result text without the boxes at its top (to compare two results of a book):
+    [작품 소개] and its [간략 요약], or the one [간략 요약] box of a result written before
+    v2.7.9.7."""
     t = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    t2 = _INTRO_AT_START.sub('', t, count=1)
+    if t2 != t:
+        return _SUMMARY_AT_START.sub('', t2, count=1)
     return _SUMMARY_AT_START.sub('', t, count=1)
