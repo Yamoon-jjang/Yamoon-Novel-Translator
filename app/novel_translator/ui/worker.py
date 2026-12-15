@@ -1826,7 +1826,8 @@ class TranslationWorker(QThread):
             if plan is None:
                 # short book or another language: [작품 소개] alone
                 size=sum(len(str(getattr(p,'text','') or '').strip()) for p in (self.all_paragraphs or []))
-                why=(f'원문이 {bd.MIN_CHARS:,}자보다 짧음 ({size:,}자 · 작품 개요가 이미 책 대부분을 읽음)' if lang in bd.SAMPLE_CHARS
+                lang_name={'zh':'중국어','ja':'일본어','en':'영어'}.get(lang,lang)
+                why=(f'원문이 {lang_name} 기준 {bd.MIN_CHARS.get(lang,0):,}자보다 짧음 ({size:,}자 · 단편)' if lang in bd.SAMPLE_CHARS
                      else '중국어·일본어·영어 원문에서만 만듦')
                 self.issue.emit(f'간략 요약 건너뜀 · {why} · 결과 맨 위에는 [작품 소개]만')
                 return False

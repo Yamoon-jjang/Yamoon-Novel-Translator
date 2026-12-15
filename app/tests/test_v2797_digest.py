@@ -41,7 +41,7 @@ def _book(arcs=('古代修真', '古代宅鬥', '現代校園'), per=12, ending=
 
 
 def test_plan_reads_up_to_the_ending_and_sends_the_table_of_contents(monkeypatch):
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     p = bd.plan(_book(), 'zh')
     assert p['cut_title'] == '【六世歸一】（全書完）'
     assert '大結局的內容' not in p['samples'] and '番外的內容' not in p['samples']
@@ -55,8 +55,9 @@ def test_plan_reads_up_to_the_ending_and_sends_the_table_of_contents(monkeypatch
 
 def test_plan_without_a_marked_ending_skips_the_last_part_and_short_books(monkeypatch):
     text = _book(ending='')
-    assert bd.plan(text, 'zh') is None                       # shorter than MIN_CHARS: the 작품 개요 stays
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 10 ** 9, 'ja': 10 ** 9, 'en': 10 ** 9})
+    assert bd.plan(text, 'zh') is None                       # shorter than MIN_CHARS: [작품 소개] alone
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     p = bd.plan(text, 'zh')
     last = [ln for ln in text.splitlines() if ln.strip()][-1]
     assert last not in p['samples']
@@ -64,7 +65,7 @@ def test_plan_without_a_marked_ending_skips_the_last_part_and_short_books(monkey
 
 
 def test_a_weak_end_mark_counts_only_at_the_very_end(monkeypatch):
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     lines = [ln for ln in _book(ending='').splitlines() if ln.strip()]
     lines[len(lines) // 2] = '【古代宅鬥】06 （完）'              # an arc's own end in the middle: read on
     heads = bd.heading_indices(lines)
@@ -81,13 +82,21 @@ def test_table_of_contents_is_thinned_but_keeps_every_arc():
 
 def test_prompt_fits_the_local_context_and_asks_for_no_ending(monkeypatch):
     from novel_translator.providers.local_llm import LocalLLMProvider as L
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     p = bd.plan(_book(per=30), 'zh')
     system, user = bd.fit_samples(p, {'虞清嫵': '우청무'}, 'zh', L.estimate_tokens, 9000)
     assert L.estimate_tokens(system) + L.estimate_tokens(user) + bd.ANSWER_TOKENS + 512 <= 9000
     assert 'Never tell the ending' in user and '虞清嫵 = 우청무' in user and 'PLOT' in user
     _, user2 = bd.fit_samples(p, {}, 'zh', L.estimate_tokens, 0, '이미 쓴 소개다.')
     assert '이미 쓴 소개다.' in user2 and 'do not repeat it' in user2
+
+
+def test_the_shortest_book_with_a_plot_depends_on_the_language():
+    # about the same amount of story: Chinese packs the most into a character, English the least
+    assert bd.MIN_CHARS == {'zh': 30_000, 'ja': 40_000, 'en': 90_000}
+    zh = '\n'.join(['第%d章 標題' % n + '\n' + '他走進房間，看見她坐在窗邊。' * 20 for n in range(1, 130)])
+    assert 30_000 < sum(len(x.strip()) for x in zh.splitlines()) < 40_000
+    assert bd.plan(zh, 'zh') is not None and bd.plan(zh, 'ja') is None and bd.plan(zh, 'en') is None
 
 
 def test_parse_answer():
@@ -163,7 +172,7 @@ class DigestEngine:
 
 
 def _run(tmp: Path, monkeypatch, engines, engine=None, overview='비 오는 날의 소설이다. 주인공이 창밖을 본다.'):
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     from novel_translator.ui import main_window as mw
     if engine is not None:
         monkeypatch.setattr(mw, '_make_provider', lambda *a, **k: engine)
@@ -222,7 +231,7 @@ def test_no_digest_without_engines_overview_or_for_a_short_book(tmp_path, monkey
     assert not engine.calls and any('간략 요약 건너뜀' in e for e in events) and '[간략 요약]' not in text
     _, text, events = _run(tmp_path / 'b', monkeypatch, [('local', 'local', 'm', 'http://x', {})], engine, overview='')
     assert not engine.calls and not text.startswith('[') and not any('간략 요약' in e for e in events)   # 개요 off: no box, no note
-    monkeypatch.setattr(bd, 'MIN_CHARS', 10 ** 9)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 10 ** 9, 'ja': 10 ** 9, 'en': 10 ** 9})
     (tmp_path / 'c').mkdir(exist_ok=True)
     w, _, events = make_worker(tmp_path / 'c', JA, ScriptedProvider(), chunk_limits=(200, 20, 400))
     w.book_overview = '개요다.'; w.digest_engines = [('local', 'local', 'm', 'http://x', {})]
@@ -241,7 +250,7 @@ def test_a_stop_during_the_digest_still_finishes_the_book(tmp_path, monkeypatch)
                 time.sleep(0.01)
             return TranslationResponse(DIGEST, 'STOP', {})
     engine = Slow()
-    monkeypatch.setattr(bd, 'MIN_CHARS', 0)
+    monkeypatch.setattr(bd, 'MIN_CHARS', {'zh': 0, 'ja': 0, 'en': 0})
     from novel_translator.ui import main_window as mw
     monkeypatch.setattr(mw, '_make_provider', lambda *a, **k: engine)
     w, _, events = make_worker(tmp_path, JA, ScriptedProvider(), chunk_limits=(200, 20, 400))

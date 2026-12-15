@@ -21,7 +21,10 @@ from pathlib import Path
 from .front_matter import is_heading
 
 STORE_FILE = 'book_digests.json'
-MIN_CHARS = 150_000        # a shorter book: the 작품 개요 already reads most of it
+# The shortest source that gets a 줄거리, by language: about the same amount of story (a short
+# novella and up). Chinese packs the most into one character, Japanese a little less (kana),
+# English about three times less (letters and spaces). A shorter work is a short story.
+MIN_CHARS = {'zh': 30_000, 'ja': 40_000, 'en': 90_000}
 ANSWER_TOKENS = 4608
 TIME_LIMIT = 180           # seconds for the whole request; then the 작품 개요 is kept
 TOC_MAX = 1200             # characters of chapter titles sent
@@ -124,7 +127,7 @@ def plan(text: str, lang: str) -> dict | None:
         return None
     lines = [ln.strip() for ln in (text or '').splitlines() if ln.strip()]
     chars = sum(len(x) for x in lines)
-    if chars < MIN_CHARS or len(lines) < 20:
+    if chars < MIN_CHARS.get(lang, 10 ** 9) or len(lines) < 20:
         return None
     heads = heading_indices(lines)
     cut = ending_cut(lines, heads)
