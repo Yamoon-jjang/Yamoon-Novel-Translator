@@ -148,6 +148,90 @@ def fragment(term: str, text: str, names=()) -> str:
     return ''
 
 
+# Titles, jobs and places after a surname (蘇經理, 郭老師, 汝陽王府): the bare word is used for
+# anyone with that title or names a place, so it is never one person's given name.
+TITLE_END = re.compile(
+    r'(?:老師|老师|經理|经理|將軍|将军|校醫|校医|醫生|医生|大夫|先生|小姐|太太|夫人|姑娘|公子|少爺|少爷|'
+    r'總裁|总裁|總監|总监|老闆|老板|主任|校長|校长|院長|院长|教授|博士|同學|同学|學長|学长|學姐|学姐|'
+    r'律師|律师|護士|护士|秘書|秘书|助理|隊長|队长|部長|部长|局長|局长|班長|班长|社長|社长|組長|组长|'
+    r'仙尊|真人|宗主|長老|长老|師尊|师尊|尊者|聖女|圣女|聖子|圣子|'
+    r'警官|師父|师父|師兄|师兄|師姐|师姐|掌門|掌门|大人|殿下|陛下|王爺|王爷|公主|皇子|太子|老爺|老爷|'
+    r'[府宗門门派城峰殿宮宫樓楼閣阁山谷國国族])$')
+_SPEECH_AFTER = '說|说|道|問|问|答|笑|喊|叫|嘆|叹|哼|點頭|点头|搖頭|摇头|開口|开口'
+_BOUNDARY = r'(?:^|(?<=[」”"』。！？!?，,；;：:…\s]))'
+GIVEN_MIN_CALLS = 3
+
+
+def given_name_owners(names) -> dict[str, str]:
+    """{given name: full name} for 3-character Chinese person names (surname + 2-character
+    given name) whose given name belongs to exactly one name and is not a title, job,
+    place or form of address. Nothing is read from a book; only the names themselves."""
+    from .term_extraction import is_address_term, is_doubtful_term
+    names = {str(k): str(v or '') for k, v in dict(names or {}).items()}
+    claims: dict[str, set] = {}
+    for full, ko in names.items():
+        if not re.fullmatch(r'[一-鿿]{3}', full) or not re.fullmatch(r'[가-힣]{3}', ko):
+            continue          # a transliterated name (普斐德 = 푸페이드) does not split
+        given = full[1:]
+        if TITLE_END.search(full) or is_address_term(given) or is_doubtful_term(given):
+            continue
+        r = _reading(full[0])
+        if r and ko[0] not in _variants(r):
+            continue          # the Korean does not start with the surname's reading
+        claims.setdefault(given, set()).add(full)
+    out = {}
+    for given, fulls in claims.items():
+        if len(fulls) != 1:
+            continue          # two people share the given name: never guess
+        full = next(iter(fulls))
+        if any(given in k and k not in (given, full) for k in names):
+            continue          # also part of another entry
+        out[given] = full
+    return out
+
+
+def name_calls(given: str, text: str) -> int:
+    """How often `given` stands where a name stands: called in a quote (「知曉，…」 「…，知曉。」)
+    or as the speaker of a quote (知曉說：「…」 · 「…」知曉笑道). An ordinary word that happens
+    to be a given name (明白 · 自然 · 長安) almost never does."""
+    g = re.escape(given)
+    verb = r'(?:' + _SPEECH_AFTER + r')'
+    pat = re.compile(r'[「“"『]' + g + r'[，,、！!？?…~～]'
+                     r'|[，,、]\s*' + g + r'[。！？!?…~～]*[」”"』]'
+                     r'|' + _BOUNDARY + g + verb + r'[道著着]?[：:，,]\s*[「“"『]'
+                     r'|[」”"』]\s*' + g + verb, re.M)
+    return len(pat.findall(text or ''))
+
+
+def given_name_entries(terms: dict[str, str], text: str, lang: str, known=None) -> dict[str, str]:
+    """v2.8.0.0: {given name: Korean} to add next to a Chinese full name when this book mostly
+    calls the person by the given name (薛知曉 = 설지효 -> 知曉 = 지효). The Korean is the full
+    name's Korean without the surname, so both forms read the same. Entries the glossary
+    already has are never changed."""
+    if lang != 'zh' or not text:
+        return {}
+    known = dict(known or {})
+    allnames = {**known, **dict(terms or {})}
+    out = {}
+    for given, full in given_name_owners(allnames).items():
+        if given in allnames or name_calls(given, text) < GIVEN_MIN_CALLS:
+            continue
+        out[given] = allnames[full][1:]
+    return out
+
+
+def same_person_names(names) -> dict[str, str]:
+    """For the speech table only: a given-name entry that the glossary already has (知曉 next
+    to 薛知曉, 硯白 next to 蘇硯白) is read as the full name's person, so a scene that only
+    says 知曉 still shows 설지효. The glossary itself is not changed."""
+    names = dict(names or {})
+    out = dict(names)
+    for given, full in given_name_owners(names).items():
+        if given in names:
+            out[given] = names[full]
+    return out
+
+
 def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, str],
                  known=()) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """(kept, fragments {term: why}, raw readings {term: why}). Only Chinese/Japanese

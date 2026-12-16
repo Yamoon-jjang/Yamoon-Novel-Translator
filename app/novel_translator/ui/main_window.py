@@ -651,7 +651,7 @@ class TermExtractThread(QThread):
             kept=drop_attached_narration(kept,self.known,self.expanded_source)
         totals['phrase']=totals.get('phrase',0)+len(out)-len(kept)
         kept=self._local_checks(kept,totals)
-        totals['kept']=len(kept)
+        totals['kept']=len(kept)-totals.get('given',0)
         self.report=dict(totals,engine=' / '.join(used),requests=requests,failed_batches=failed,batches=len(batches))
         self.stage.emit(f'인명·용어 추출 완료 · {len(kept)}개 · AI 요청 {requests}회'+(f' · 실패 묶음 {len(failed)}개' if failed else ''))
         if kept:
@@ -676,6 +676,17 @@ class TermExtractThread(QThread):
             rep['raw_reading']=rep.get('raw_reading',0)+len(raw)
             rep.setdefault('raw_examples',{}).update(raw)
         if 'kept' in rep: rep['kept']=max(0,rep['kept']-len(frag)-len(raw))
+        try:
+            # v2.8.0.0: a person this book mostly calls by the given name (薛知曉 -> 知曉) also
+            # gets that name as an entry, read the same way (설지효 -> 지효).
+            from ..term_checks import given_name_entries
+            given=given_name_entries(kept,getattr(self,'check_source','') or '',self.lang,self.known)
+        except Exception:
+            given={}
+        if given:
+            kept=dict(kept); kept.update(given)
+            rep['given']=rep.get('given',0)+len(given)
+            rep.setdefault('given_examples',{}).update(given)
         return kept
 
     def _repair(self, provider, model, secret, result, rep):
@@ -3325,6 +3336,7 @@ class MainWindow(QMainWindow):
                                +(f' · 걸러 냄: {left} (원래 답: logs\\analysis_answers.txt)' if left else '')
                                +(' · 조각: '+', '.join(f'{a}({b})' for a,b in list((report.get('fragment_examples') or {}).items())[:6]) if report.get('fragment_examples') else '')
                                +(' · 한자음: '+', '.join(f'{a} → {b}' for a,b in list((report.get('raw_examples') or {}).items())[:6]) if report.get('raw_examples') else '')
+                               +(' · 이름만 부르는 인물의 이름 항목 '+str(report['given'])+'개 추가: '+', '.join(f'{a}→{b}' for a,b in list((report.get('given_examples') or {}).items())[:6]) if report.get('given') else '')
                                +(f" · 호칭(姐·哥 등)을 뗀 이름만 확정 {report['address']}개 (누나/언니는 문맥으로)" if report.get('address') else '')
                                +(f" · 호칭이라 넣지 않음 {report['address_only']}개 (老姨·李哥 등, 부르는 사람에 따라 번역)" if report.get('address_only') else '')
                                +(f" · 반쪽 변환 표기(엠ily 등) {fix['half']}개 다시 요청 → {fix['half_fixed']}개 고침" if fix.get('half') else '')
@@ -4148,6 +4160,10 @@ class MainWindow(QMainWindow):
         from ..lexical_guidance import extra_pack
         self._speech_fail=''
         names=self._speech_names(); source=self._speech_source(); lang=self.pm.active.source_language
+        if lang=='zh':
+            # v2.8.0.0: 知曉 next to 薛知曉 in the glossary is one person (설지효) in the table.
+            from ..term_checks import same_person_names
+            names=same_person_names(names)
         key=self._source_sha() or hashlib.sha256(source.encode('utf-8')).hexdigest(); self._speech_tried.add(key); self._speech_key=key
         cues=[c for c in list(getattr(self.pm.active,'lexical_guidance',{}) or {})+list(extra_pack(lang)) if 0<len(c)<=(12 if lang=='en' else 4)]
         # The characters shown to the model: the first-person narrator and family roles when the
@@ -4214,7 +4230,7 @@ class MainWindow(QMainWindow):
             return asks
         self._speech_auto=auto; self._term_source_sha=self._source_sha()
         self._analysis_kind='인물 말투표'; self._analysis_is_auto=auto; self._analysis_lines=[]
-        self._analysis_log(('번역 전 ' if auto else '')+f'인물 말투표 만들기 시작 · 용어집 {len(names)}개 중 대사에 많이 나오는 인물 {len(roster)-len(roles)}명'
+        self._analysis_log(('번역 전 ' if auto else '')+f'인물 말투표 만들기 시작 · 용어집 {len(names)}개 중 대사에 많이 나오는 인물 {len({v for k,v in roster.items() if k not in roles})}명'
                            +(f' + 화자·가족 호칭 {len(roles)}개' if roles else '')
                            +(' ('+', '.join(list(roster.values())[:8])+(' …' if len(roster)>8 else '')+')' if roster else '')
                            +f' · 대사 표본 {len(samples):,}자'+(f'({len(main)}묶음)' if len(main)>1 else '')
