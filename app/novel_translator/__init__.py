@@ -1,5 +1,5 @@
-__version__ = '2.7.9.9'
+__version__ = '2.8.0.0'
 APP_NAME = '야문 Novel Translator'
-VERSION_LABEL = 'v2.7.9.9'
-RELEASE_DATE = '2026년 12월 15일'
+VERSION_LABEL = 'v2.8.0.0'
+RELEASE_DATE = '2026년 12월 16일'
 MANUAL_FILENAME = '사용설명서.html'
