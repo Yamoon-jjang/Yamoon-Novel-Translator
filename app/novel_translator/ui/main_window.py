@@ -171,6 +171,57 @@ def _ask_analysis(thread, kind: str, what: str, system: str, user: str, local, p
     return {}
 
 
+LOCAL_WAIT_SECONDS = 180      # v2.8.0.1: right after the PC starts, Ollama may not be up yet
+LOCAL_WAIT_STEP = 5
+_LOCAL_GAVE_UP = {}           # endpoint -> when the last wait ran out (the next analysis checks once)
+
+
+def _wait_local_server(thread):
+    """v2.8.0.1: before a pre-translation analysis on a local LLM, make sure the server answers.
+    Right after the PC starts, Ollama is often not up yet and every analysis request failed at
+    once ("로컬 LLM 서버에 연결할 수 없습니다"), so the book was translated without a glossary or a
+    speech table. Wait for it (a check every 5 s, 3 minutes at most, shown on the status line,
+    stopped at once by Stop, no dialog). True: go on, None: cancelled. A server that answers
+    is asked nothing more (one model-list request); an API engine is never waited for."""
+    engines=list(getattr(thread,'engines',None) or [])
+    if not engines or engines[0][0]!='local':
+        return True
+    _pid,_secret,_model,endpoint,options=engines[0]
+    from ..providers.base import ProviderError
+    try:
+        provider=_make_provider('local',endpoint,options)
+    except Exception:
+        return True
+    waited=0
+    limit=0 if time.monotonic()-_LOCAL_GAVE_UP.get(endpoint,-1e9)<600 else LOCAL_WAIT_SECONDS
+    while True:
+        if thread._cancelled():
+            return None
+        try:
+            provider.list_models(timeout=4)
+            _LOCAL_GAVE_UP.pop(endpoint,None)
+            if waited:
+                thread.attempt_failed.emit(f'로컬 LLM 서버 응답 확인 · {waited}초 기다린 뒤 분석을 시작합니다')
+            return True
+        except ProviderError as e:
+            if '연결할 수 없습니다' not in str(e):
+                return True                  # the server answers (a list it cannot give is not our concern here)
+        except Exception:
+            return True
+        if waited>=limit:
+            _LOCAL_GAVE_UP[endpoint]=time.monotonic()
+            thread.attempt_failed.emit((f'로컬 LLM 서버가 {LOCAL_WAIT_SECONDS//60}분 동안 응답하지 않음' if limit else
+                                        '로컬 LLM 서버가 여전히 응답하지 않음')+' · 그대로 진행합니다 '
+                                       '(Ollama 또는 LM Studio가 실행 중인지 확인하세요)')
+            return True
+        thread.stage.emit(f'로컬 LLM 서버가 켜지기를 기다리는 중 · {waited}초 / 최대 {LOCAL_WAIT_SECONDS//60}분')
+        for _ in range(LOCAL_WAIT_STEP*10):
+            if thread._cancelled():
+                return None
+            time.sleep(0.1)
+        waited+=LOCAL_WAIT_STEP
+
+
 class OverviewThread(QThread):
     """작품 개요 only (the button on the 작품 메모 tab)."""
     done = Signal(bool, object)
@@ -186,6 +237,8 @@ class OverviewThread(QThread):
         return getattr(self,'_cancel_requested',False) or self.isInterruptionRequested()
     def run(self):
         from ..book_overview import parse_answer, ANSWER_TOKENS
+        if _wait_local_server(self) is None:
+            self.done.emit(False,'사용자 취소'); return
         (system,user),local,names=self.overview
         counter={}
         res=_ask_analysis(self,'작품 개요','작품 개요 만들기',system,user,local,lambda t: parse_answer(t,names),ANSWER_TOKENS,counter)
@@ -227,6 +280,8 @@ class SpeechExtractThread(QThread):
     def run(self):
         from ..providers.base import TranslationRequest
         from ..speech_levels import MAX_ROWS, add_genders, settle_votes
+        if _wait_local_server(self) is None:
+            self.done.emit(False,'사용자 취소'); return
         errors=[]; used=set(); requests=0
         genders=dict(getattr(self,"cached_genders",{}) or {})
         background=str(getattr(self,'cached_overview','') or '')
@@ -536,6 +591,8 @@ class TermExtractThread(QThread):
         return getattr(self,'_cancel_requested',False) or self.isInterruptionRequested()
 
     def run(self):
+        if _wait_local_server(self) is None:
+            self.done.emit(False,'사용자 취소'); return
         if getattr(self,"expanded_batches",None):
             return self._run_expanded_terms()
         from ..providers.base import TranslationRequest
@@ -1448,6 +1505,12 @@ class MainWindow(QMainWindow):
         err_help=QLabel('번역 중 발생한 API 키 거부, Provider 전환, 정책/안전 차단, 재시도 및 미완료 구간을 실시간으로 표시합니다. 실패 구간은 결과 TXT에서 누락하지 않고 원문 그대로 유지됩니다.')
         err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('API 응답과 검사 실패 원인을 표시합니다. 미완료 구간은 원문으로 보존됩니다.'); ev.addWidget(err_help)
         self.error_view=QPlainTextEdit(); self.error_view.setReadOnly(True); self.error_view.setMaximumBlockCount(500); self.error_view.setPlaceholderText('아직 상태 / 오류 기록이 없습니다.'); ev.addWidget(self.error_view)
+        # v2.8.0.1: the last line stays in view when the box gets shorter (the API 상태 line
+        # below wraps to two lines, the window is resized or moved to another screen) - but only
+        # when the reader was at the bottom; a reader scrolled up keeps the place.
+        _bar=self.error_view.verticalScrollBar(); self._error_view_at_end=True
+        _bar.valueChanged.connect(lambda v,b=_bar: setattr(self,'_error_view_at_end',v>=b.maximum()))
+        _bar.rangeChanged.connect(lambda lo,hi,b=_bar: b.setValue(hi) if getattr(self,'_error_view_at_end',True) else None)
         self.tabs.addTab(errors,'상태 / 오류 기록')
         pending=QWidget(); pending_layout=QVBoxLayout(pending); pending_layout.addWidget(QLabel('PENDING: 미처리 · FAILED: 실제 실패. 상태 / 오류 기록은 별도 탭에 유지됩니다.'))
         self.pending_view=QPlainTextEdit(); self.pending_view.setReadOnly(True); self.pending_view.setPlaceholderText('미완료 목록이 없습니다.'); pending_layout.addWidget(self.pending_view); self.tabs.addTab(pending,'미완료 목록')

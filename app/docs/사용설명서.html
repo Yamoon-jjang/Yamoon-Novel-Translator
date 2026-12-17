@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>야문 Novel Translator v2.8.0.0 사용 설명서</title>
+<title>야문 Novel Translator v2.8.0.1 사용 설명서</title>
 <style>
   :root{
     --bg:#ffffff; --panel:#f6f8fb; --line:#e5e7eb; --text:#1f2937; --muted:#4b5563;
@@ -84,7 +84,7 @@
     <text x="92" y="103" text-anchor="middle" font-size="30" font-weight="700" fill="#fff" font-family="Malgun Gothic,sans-serif">가</text>
   </svg>
   <div>
-    <h1>야문 Novel Translator v2.8.0.0 사용 설명서</h1>
+    <h1>야문 Novel Translator v2.8.0.1 사용 설명서</h1>
     <p>중국어 · 일본어 · 영어 소설과 문서를 한국어로 번역 · 2026년 12월</p>
   </div>
 </div></header>
@@ -167,6 +167,15 @@
   <li><b>PDF · EPUB도</b> — 글자만 꺼내(PDF는 머리글 · 쪽 번호 · 줄 끊김까지 정리) TXT와 똑같이 번역합니다 (<a href="#pdf">4-4</a>).</li>
   <li><b>원본 보호</b> — 원본 파일은 바꾸지 않고, 결과를 <code>.ko.txt</code> 파일로 따로 저장합니다. 원문에 숨은 저작권 · 배포처 표식(보이지 않는 문자)도 결과에 그대로 남깁니다.</li>
 </ul>
+<div class="box info"><b>v2.8.0.1 — 작은따옴표 대사 · 인물 말투표의 지명 · 로컬 LLM 서버 대기 보완</b>
+<ul>
+<li><b>작은따옴표 대사</b> — 영어 소설(특히 영국 소설)은 대사와 혼잣말을 작은따옴표(<code>‘…’</code> · <code>'…'</code>)로 씁니다. 대사만 있는 이런 문단을 "대사 뒤 서술이 빠짐"으로 잘못 보고 다시 번역하던 일을 줄였습니다. <code>I'm</code> · <code>don't</code> · <code>Bond's</code> · <code>boys'</code> 같은 아포스트로피는 따옴표로 보지 않고, 대사 안의 인용(<code>‘… the tiny ‘cagnotte’ – …’</code>)과 다음 문단으로 이어지는 대사도 알아봅니다. 대사 옆에 서술이 있는 문단은 지금처럼 빠짐을 검사하며, 번역 중 · 최종 점검 · 이어 번역 모두 같은 규칙입니다. 일본어 <code>〝…〟</code>, 유럽식 <code>«…»</code> · <code>„…“</code>도 대사로 봅니다.</li>
+<li><b>말투표 인물 후보에서 지명 제외</b> — 영어 소설의 용어집에서 대사에 자주 나오는 지명(<code>London</code> · <code>Paris</code>)이 인물 후보에 들어가던 것을 뺍니다. 용어집은 바뀌지 않고, 중국어 · 일본어 이름 항목은 그대로입니다.</li>
+<li><b>로컬 LLM 서버 대기</b> — 분석 엔진이 로컬 LLM일 때, PC를 켠 직후처럼 Ollama가 아직 뜨지 않았으면 서버가 뜰 때까지 5초마다 확인하며 최대 3분 기다린 뒤 용어 추출 · 말투표를 시작합니다(상태 줄에 표시, 중지하면 바로 멈춤). 끝내 뜨지 않으면 지금처럼 진행하고 작업 기록에 남깁니다.</li>
+<li><b>기록 창 맨 아래 줄</b> — 상태 / 오류 기록 창의 마지막 줄이 반쯤 잘려 보이던 것을 고쳤습니다.</li>
+<li>번역 요청 · 번역 지시문 · 청크 크기 · 번역 속도 · DB · 이어 번역 방식은 바꾸지 않았습니다.</li>
+</ul>
+</div>
 <div class="box info"><b>v2.8.0.0 — 이름만으로 부르는 인물의 말투 검출 보완</b>
 <ul>
 <li><b>이름 항목도 확정 용어집에</b> — 중국어 소설에서 인물을 성 없이 이름만으로 부르는 경우(<code>薛知曉</code> → <code>知曉</code>), 인명·용어 자동 추출이 그 이름 항목을 성+이름과 같은 읽기로 함께 넣습니다(<code>薛知曉 → 설지효</code>이면 <code>知曉 → 지효</code>). 번역에서도 이름 표기가 한결같이 나옵니다. 이미 있는 항목은 바꾸지 않습니다(<a href="#given-name">6-3</a>).</li>

@@ -940,7 +940,94 @@ def length_shift_suspect(source: str, output: str, lang: str, ignore_pids=None) 
 # book every paragraph this flagged was a real drift or a dropped sentence.
 # An opening mark with no closing one runs to the end of the paragraph: a long speech goes on
 # in the next paragraph (「…  /  「…」) and none of it is narration.
-_SRC_QUOTE_SPAN = re.compile(r'「[^」]*(?:」|$)|『[^』]*(?:』|$)|“[^”]*(?:”|$)|"[^"\n]*(?:"|$)|＂[^＂\n]*(?:＂|$)')
+_SRC_QUOTE_SPAN = re.compile(r'「[^」]*(?:」|$)|『[^』]*(?:』|$)|“[^”]*(?:”|$)|"[^"\n]*(?:"|$)|＂[^＂\n]*(?:＂|$)'
+                             r'|〝[^〟〃]*(?:[〟〃]|$)|«[^»]*(?:»|$)|„[^“”]*(?:[“”]|$)')
+# v2.8.0.1: single quotation marks ('…' / ‘…’) - the usual dialogue (and inner speech) marks
+# of British books, also used for thoughts and nested quotes. The same mark is the apostrophe
+# (I'm, Bond's, boys', goin'), so it is read mark by mark: a mark between two Latin letters is
+# an apostrophe; an opening mark starts a quote (nested ones too: ‘… the tiny ‘cagnotte’ –
+# but …’); a closing mark after a letter and before a space closes a nested quote or a quoted
+# word (the ‘caisse’ comes …), but it is a possessive (the boys' money, the Muntzes' fire) when a
+# closing mark after punctuation follows before the next opening mark (anywhere later after a
+# long stretch). A quote left open runs to the end of the paragraph (a speech continued in
+# the next paragraph), as with the marks above.
+_LATIN_LETTER = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]")
+_SQ_OPEN = '‘\''
+_SQ_CLOSE = '’\''
+
+
+def _single_quote_spans(text: str) -> list[tuple[int, int]]:
+    t = text or ''
+    if '‘' not in t and '’' not in t and "'" not in t:
+        return []
+    n = len(t)
+
+    def letter(i):
+        return 0 <= i < n and bool(_LATIN_LETTER.match(t[i]))
+
+    def closer_kind(i):
+        # 0: not a closing mark, 1: clear close, 2: unsure (letter + mark + space: boys' / 'caisse')
+        c = t[i]
+        if c not in _SQ_CLOSE or i == 0 or t[i - 1].isspace():
+            return 0
+        if letter(i - 1) and letter(i + 1):
+            return 0                                     # I'm, Bond's, don't
+        if c == "'" and i + 1 < n and t[i + 1].isdigit():
+            return 0
+        if letter(i - 1) and (i + 1 >= n or t[i + 1].isspace()):
+            return 2
+        return 1
+
+    def opener(i):
+        c = t[i]
+        if c not in _SQ_OPEN:
+            return False
+        nxt = t[i + 1:].lstrip(' \u00a0')[:1]
+        if i + 1 >= n or t[i + 1].isdigit() or (t[i + 1].isspace() and nxt not in '"“«„\x01'):
+            return False                                 # '90s, a stray mark (‘ “Merde”, … opens)
+        if c == '‘':
+            return not (letter(i - 1) and letter(i + 1))
+        return i == 0 or t[i - 1].isspace() or t[i - 1] in '([{—–-"“«„「『'
+
+    spans, stack = [], []
+    for i in range(n):
+        c = t[i]
+        if c not in '‘’\'':
+            continue
+        kind = closer_kind(i)
+        if stack and kind:
+            if kind == 2 and len(stack) == 1:
+                # unsure at the outer level: a possessive (the boys' money) when a clear close
+                # follows before the next opening mark, or anywhere later after a long stretch
+                # (a speech, not a quoted word: the Muntzes' fire)
+                long_ = i - stack[0] > 40
+                skip = False
+                for j in range(i + 1, n):
+                    if not long_ and t[j] == '‘' and opener(j):
+                        break
+                    if closer_kind(j) == 1:
+                        skip = True; break
+                if skip:
+                    continue
+            start = stack.pop()
+            if not stack:
+                spans.append((start, i + 1))
+            continue
+        if opener(i):
+            stack.append(i)
+    if stack:
+        spans.append((stack[0], n))
+    return spans
+
+
+def _without_quotes(text: str) -> str:
+    t = _SRC_QUOTE_SPAN.sub('\x01', text or '')     # a mark for a removed “…” (‘ “Merde”, … opens)
+    spans = _single_quote_spans(t)
+    out, last = [], 0
+    for a, b in spans:
+        out.append(t[last:a]); out.append(' '); last = b
+    out.append(t[last:])
+    return ''.join(out).replace('\x01', ' ')
 _KO_QUOTE_SPAN = re.compile(r'"[^"\n]*"|“[^”]*”|\'[^\'\n]*\'|‘[^’]*’|「[^」]*」|『[^』]*』')
 NARRATION_MIN = {'zh': 12, 'ja': 14, 'en': 40}    # source units outside the dialogue
 NAME_SHIFT_RUN = 3                                 # paragraphs in a row whose names point to a neighbour
@@ -949,7 +1036,7 @@ STRUCTURE_FIX_MAX = 40                             # paragraphs re-translated on
 
 def source_narration(text: str, lang: str) -> int:
     """Source letters outside the dialogue (CJK characters / kana, or Latin letters)."""
-    return _source_units(_SRC_QUOTE_SPAN.sub(' ', text or ''), lang if lang in _LEN_MIN_SOURCE else 'en')
+    return _source_units(_without_quotes(text), lang if lang in _LEN_MIN_SOURCE else 'en')
 
 
 def korean_narration(text: str) -> int:
