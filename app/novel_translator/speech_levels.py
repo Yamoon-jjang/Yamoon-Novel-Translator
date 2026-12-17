@@ -259,6 +259,36 @@ def role_parse_names(roles: dict[str, str]) -> dict[str, str]:
     return out
 
 
+# v2.8.0.1: an English book's glossary holds places beside characters (London, Paris, Royale)
+# and dialogue names them as often as people, so they took places in the speech roster. A
+# Latin-script entry that mostly follows a word of place (in / at / to / from London) and is
+# not seen speaking is a place. Characters stay well under this (M. 23%, Bond 10%); places
+# come out at 55-85%. CJK entries are not touched (their glossary works as before).
+_PLACE_BEFORE = re.compile(r"\b(?:in|at|to|from|into|onto|near|toward|towards|outside|inside|across|via|through"
+                           r"|round|around|reach|reached|leave|leaving|left|visit|visited)\s+(?:the\s+)?$", re.I)
+_SAYS = r"(?:said|says|asked|replied|answered|cried|shouted|whispered|told|thought|smiled|laughed|nodded|looked|turned)"
+_SAID_BEFORE = re.compile(r"\b" + _SAYS + r"\s+$")
+_LATIN_KEY = re.compile(r"[A-Za-z\u00c0-\u024f][A-Za-z\u00c0-\u024f'\u2019 .\-]*")
+
+
+def _latin_place(text: str, key: str) -> bool:
+    if not _LATIN_KEY.fullmatch(key or ''):
+        return False
+    starts = [m.start() for m in re.finditer(r'(?<![A-Za-z\u00c0-\u024f])' + re.escape(key)
+                                              + r'(?![A-Za-z\u00c0-\u024f])', text)]
+    if len(starts) < 2:
+        return False
+    after = re.compile(re.escape(key) + r"(?:['\u2019]s)?\s+" + _SAYS)
+    place = speak = 0
+    for i in starts:
+        before = text[max(0, i - 24):i]
+        if _PLACE_BEFORE.search(before):
+            place += 1
+        if _SAID_BEFORE.search(before) or after.match(text, i):
+            speak += 1
+    return place >= 2 and place >= 0.4 * len(starts) and speak * 5 <= place
+
+
 def rank_names(text: str, names: dict[str, str], limit: int = ROSTER_MAX) -> dict[str, str]:
     """The characters to show the model: glossary entries ranked by how often they appear
     in dialogue (a quoted line or the narration line right before it), then by how often
@@ -280,6 +310,8 @@ def rank_names(text: str, names: dict[str, str], limit: int = ROSTER_MAX) -> dic
     for order, s in enumerate(keys):
         total = whole.count(s)
         if not total:
+            continue
+        if _latin_place(whole, s):
             continue
         scored.append((-dialogue.count(s), -total, order, s))
     scored.sort()
