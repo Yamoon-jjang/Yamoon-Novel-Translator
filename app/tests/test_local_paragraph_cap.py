@@ -329,58 +329,55 @@ def _sized(chunks, n):
 MISFIT = ProviderError(ErrorKind.FORMAT, '문단 밀림 의심 · x')
 
 
-def test_a_misplaced_wide_request_lowers_the_cap_but_never_below_twenty(tmp_path):
+def test_one_or_two_misplaced_wide_requests_keep_the_cap(tmp_path):
+    """v2.8.0.2: one misplaced 22-paragraph request used to send the rest of the book in twenties."""
     w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
-    assert w._local_cap() == 30
-    for size, after in ((30, 28), (28, 26), (26, 24), (24, 22), (22, 20)):
-        w._note_wide_request(_sized(chunks, size), MISFIT)
-        assert w._local_cap() == after
-    for _ in range(5):
-        w._note_wide_request(_sized(chunks, 22), MISFIT)   # cannot happen at 20, and never lowers it
-    assert w._local_cap() == 20
+    for _ in range(2):
+        w._note_wide_request(_sized(chunks, 22), MISFIT)
+        assert w._local_cap() == 30
+    for _ in range(8):
+        w._note_wide_request(_sized(chunks, 25))
+    w._note_wide_request(_sized(chunks, 25), MISFIT)          # the first one is out of the last ten
+    assert w._local_cap() == 30 and not any('묶음 상한' in e for e in events)
+
+
+def test_three_of_the_last_ten_lower_the_cap_to_twenty_and_ten_clean_restore_it(tmp_path):
+    T = worker_mod.TranslationWorker
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
+    for e in (MISFIT, None, MISFIT, None, MISFIT):
+        w._note_wide_request(_sized(chunks, 27), e)
+    assert w._local_cap() == T.LOCAL_ADAPT_FLOOR
     assert w._wide_misfits == 0 and not w._wide_stepped_down   # 21~30 never count toward the step back to 12
-    msgs = [e for e in events if '묶음 상한' in e]
-    assert len(msgs) == 5 and '30→28' in msgs[0] and '22→20' in msgs[-1]
-
-
-def test_a_misfit_well_below_the_cap_lowers_it_below_that_size(tmp_path):
-    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
-    w._note_wide_request(_sized(chunks, 25), MISFIT)          # min(30, 25) - 2
-    assert w._local_cap() == 23
-
-
-def test_clean_requests_raise_it_again_up_to_the_cap_and_no_further(tmp_path):
-    T = worker_mod.TranslationWorker
-    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
-    w._note_wide_request(_sized(chunks, 23), MISFIT)          # min(30, 23) - 2 = 21
-    assert w._local_cap() == 21
     for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
-        w._note_wide_request(_sized(chunks, 18))
-    assert w._local_cap() == 21
-    w._note_wide_request(_sized(chunks, 18))
-    assert w._local_cap() == 23
-    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER * 10):
-        w._note_wide_request(_sized(chunks, 20))
-    assert w._local_cap() == 30                               # fixed at the cap
-    assert sum('최대치에서 고정' in e for e in events) == 1
-    w._note_wide_request(_sized(chunks, 30), MISFIT)          # a misplaced request later: down again
-    assert w._local_cap() == 28
-
-
-def test_a_misfit_at_twenty_or_fewer_restarts_the_clean_count_without_lowering(tmp_path):
-    T = worker_mod.TranslationWorker
-    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
-    w._note_wide_request(_sized(chunks, 30), MISFIT)
-    assert w._local_cap() == 28
+        w._note_wide_request(_sized(chunks, 14))
+    assert w._local_cap() == 20
+    w._note_wide_request(_sized(chunks, 14), MISFIT)          # the clean count starts over, the cap stays
     for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
-        w._note_wide_request(_sized(chunks, 16))
-    w._note_wide_request(_sized(chunks, 16), MISFIT)          # counted for the old step back, cap stays
-    assert w._local_cap() == 28 and w._wide_misfits == 1
-    for _ in range(T.LOCAL_ADAPT_RAISE_AFTER - 1):
-        w._note_wide_request(_sized(chunks, 16))
-    assert w._local_cap() == 28                               # the count started over
-    w._note_wide_request(_sized(chunks, 16))
+        w._note_wide_request(_sized(chunks, 14))
+    assert w._local_cap() == 20
+    w._note_wide_request(_sized(chunks, 14))
     assert w._local_cap() == 30
+    msgs = [e for e in events if '묶음 상한' in e]
+    assert len(msgs) == 2 and '30→20' in msgs[0] and '20→30' in msgs[1]
+
+
+def test_each_further_drop_needs_more_clean_requests(tmp_path):
+    w, chunks, events = build(tmp_path, dialogue_novel(60), Gemini(), QuoteLocal())
+    for clean in (10, 20, 40, 40):
+        for _ in range(3):
+            w._note_wide_request(_sized(chunks, 24), MISFIT)
+        assert w._local_cap() == 20
+        for _ in range(clean - 1):
+            w._note_wide_request(_sized(chunks, 16))
+        assert w._local_cap() == 20
+        w._note_wide_request(_sized(chunks, 16))
+        assert w._local_cap() == 30
+
+
+def test_unresolved_parts_count_paragraphs_and_chunks_apart():
+    text = worker_mod.TranslationWorker._leftover_text([12, 7, 7], {48: 'x'})
+    assert text == '문단 2개 (P000007, P000012) · 문단 자리 의심 청크 1개 (청크 49)'
+    assert worker_mod.TranslationWorker._leftover_text([], {}) == '없음'
 
 
 @pytest.mark.parametrize('cap', [20, 24, 18, 12])

@@ -171,7 +171,7 @@ def test_dynamic_reactivation_requires_cap_and_clean_ordinary_calls():
 
 @pytest.mark.parametrize('kind,recovery,unresolved,cap,top',[
     ('other',False,False,20,30),('misfit',True,False,20,30),
-    ('misfit',False,True,20,30),('misfit',False,False,30,30),
+    ('misfit',False,True,20,30),('misfit',False,True,30,30),
     ('misfit',False,False,12,30),('misfit',False,False,20,20),
     (None,False,False,20,30)])
 def test_dynamic_hard_disable_is_never_reactivated(kind,recovery,unresolved,cap,top):
@@ -214,7 +214,7 @@ def test_worker_dynamic_resumes_after_recovered_shift(tmp_path):
         w.chunks.append(make_work(i,rows[pos:pos+size],'zh')); pos+=size
     w._engine_order_setting=['local']
     w.run()
-    assert loc.sizes[:5]==[22,11,11,11,11],loc.sizes[:10]
+    assert loc.sizes[:5]==[22,11,11,22,30],loc.sizes[:10]   # v2.8.0.2: only the misplaced request is split
     assert any('유동 묶음 일시 중지' in e for e in events),events[:50]
     resumed=[i for i,e in enumerate(events) if '유동 묶음 재개' in e]
     assert len(resumed)==1
