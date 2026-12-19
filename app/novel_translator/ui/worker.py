@@ -144,7 +144,7 @@ class TranslationWorker(QThread):
         # to 12 (see _note_wide_request).
         self._wide_requests=0; self._wide_misfits=0; self._wide_stepped_down=False
         # Requests above LOCAL_ADAPT_FLOOR (21~30 paragraphs): the cap moves within that
-        # range by itself (see _note_wide_request, v2.7.41).
+        # range by itself (see _adapt_wide).
         self._adapt_cap=self.local_max_paragraphs; self._adapt_clean=0
         self.local_structured=bool(local_cfg.get('structured_output', True))
         self.local_sampling=str(local_cfg.get('sampling') or 'recommended')
@@ -570,14 +570,17 @@ class TranslationWorker(QThread):
     WIDE_MISFIT_MIN = 3
     WIDE_MISFIT_SHARE = 0.05
 
-    # Above LOCAL_ADAPT_FLOOR the cap adjusts itself within one file (v2.7.41): a paragraph
-    # position error in a request of 21~30 paragraphs lowers it by LOCAL_ADAPT_STEP, never
-    # below the floor (20, the size used since v2.5.9); after LOCAL_ADAPT_RAISE_AFTER
-    # clean local requests in a row it goes back up by the same step, never above the
-    # configured cap. An error again lowers it again.
+    # Above LOCAL_ADAPT_FLOOR the cap adjusts itself within one file. v2.8.0.2: one paragraph
+    # position error in a request of 21~30 paragraphs only costs that chunk its own split retry.
+    # The cap goes down to the floor (20, the size used since v2.5.9) when LOCAL_ADAPT_MISFITS
+    # of the last LOCAL_ADAPT_WINDOW such requests were misplaced, and back to the configured
+    # cap after LOCAL_ADAPT_RAISE_AFTER clean local requests in a row (twice as many after each
+    # further drop, up to LOCAL_ADAPT_RAISE_MAX, so a weak model does not swing back and forth).
     LOCAL_ADAPT_FLOOR = 20
-    LOCAL_ADAPT_STEP = 2
-    LOCAL_ADAPT_RAISE_AFTER = 30
+    LOCAL_ADAPT_WINDOW = 10
+    LOCAL_ADAPT_MISFITS = 3
+    LOCAL_ADAPT_RAISE_AFTER = 10
+    LOCAL_ADAPT_RAISE_MAX = 40
 
     def _local_request_detail(self):
         """Explain counted worker calls; provider-internal retries are separate.
@@ -615,22 +618,29 @@ class TranslationWorker(QThread):
             return
         if not hasattr(self,'_adapt_cap'):
             self._adapt_cap=top; self._adapt_clean=0
+        recent=self.__dict__.setdefault('_adapt_recent',[])
+        if size > floor:
+            recent.append(bool(misfit)); del recent[:-self.LOCAL_ADAPT_WINDOW]
         if misfit:
             self._adapt_clean=0
-            if size > floor and self._adapt_cap > floor:
-                before=self._adapt_cap
-                self._adapt_cap=max(floor, min(self._adapt_cap, size)-self.LOCAL_ADAPT_STEP)
-                self.issue.emit(f'로컬 LLM 문단 묶음 · {size}문단 요청에서 문단 위치 오류 · 묶음 상한 {before}→{self._adapt_cap}문단 '
-                                f'(오류 없이 {self.LOCAL_ADAPT_RAISE_AFTER}번 이어지면 다시 올림 · {floor}문단 아래로는 내리지 않음)')
+            if size > floor and self._adapt_cap > floor and sum(recent) >= self.LOCAL_ADAPT_MISFITS:
+                before=self._adapt_cap; bad=sum(recent); seen=len(recent)
+                self._adapt_cap=floor; recent.clear()
+                self._adapt_drops=getattr(self,'_adapt_drops',0)+1
+                self.issue.emit(f'로컬 LLM 문단 묶음 · {floor}문단 넘는 요청 최근 {seen}번 중 {bad}번 문단 위치 오류 · 묶음 상한 {before}→{floor}문단 '
+                                f'(오류 없이 {self._adapt_raise_after()}번 이어지면 {top}문단으로 되돌림 · {floor}문단 아래로는 내리지 않음)')
             return
         if self._adapt_cap >= top:
             return
         self._adapt_clean+=1
-        if self._adapt_clean >= self.LOCAL_ADAPT_RAISE_AFTER:
-            before=self._adapt_cap
-            self._adapt_cap=min(top, self._adapt_cap+self.LOCAL_ADAPT_STEP); self._adapt_clean=0
-            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {self.LOCAL_ADAPT_RAISE_AFTER}번 이어짐 · 묶음 상한 {before}→{self._adapt_cap}문단'
-                            +(' (최대치에서 고정)' if self._adapt_cap>=top else ''))
+        if self._adapt_clean >= self._adapt_raise_after():
+            before=self._adapt_cap; clean=self._adapt_clean
+            self._adapt_cap=top; self._adapt_clean=0
+            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {clean}번 이어짐 · 묶음 상한 {before}→{top}문단으로 되돌림')
+
+    def _adapt_raise_after(self) -> int:
+        drops=max(1,getattr(self,'_adapt_drops',0))
+        return min(self.LOCAL_ADAPT_RAISE_MAX, self.LOCAL_ADAPT_RAISE_AFTER*2**(min(drops,8)-1))
 
     def _note_wide_request(self, chunk, error=None) -> None:
         """A first local request of more than LOCAL_SAFE_PARAGRAPHS paragraphs finished (error
@@ -804,6 +814,17 @@ class TranslationWorker(QThread):
             if body and re.sub(r'\s+','',body)!=re.sub(r'\s+','',para.text) and leftover_needs_fix(body, allowed):
                 bad.add(para.pid)
         return bad | self._stray_pids(chunk, text, out)
+
+    @staticmethod
+    def _leftover_text(left, shifts) -> str:
+        """Unresolved paragraphs and suspect chunks, counted apart and with their numbers (v2.8.0.2)."""
+        def some(names):
+            return ' ('+', '.join(names[:6])+(' …' if len(names)>6 else '')+')'
+        parts=[]
+        pids=sorted(set(left)); chunks=sorted(shifts)
+        if pids: parts.append(f'문단 {len(pids):,}개'+some([f'P{p:06d}' for p in pids]))
+        if chunks: parts.append(f'문단 자리 의심 청크 {len(chunks):,}개'+some([f'청크 {i+1}' for i in chunks]))
+        return ' · '.join(parts) or '없음'
 
     def _leftover_report(self, translations: dict, pids: set, limit: int = 300) -> str:
         """Lines for the 미완료 목록 tab (v2.6.11): which paragraph, what is left in it and the
@@ -2673,7 +2694,7 @@ class TranslationWorker(QThread):
             if shifts:
                 self.leftover_report+='\n문단 자리 정비 미해결 청크 (추정 위치 · 정상 번역 보존)\n'+'\n'.join(f'청크 {i+1}\t{why}' for i,why in sorted(shifts.items())[:300])+'\n'
             if self.leftover_count:
-                self.issue.emit(f'번역 정비 미해결 · 문단 {len(set(left))}개 · 문단 자리 의심 청크 {len(shifts)}개 · 목록은 미완료 목록 탭')
+                self.issue.emit(f'번역 정비 미해결 · {self._leftover_text(left,shifts)} · 목록은 미완료 목록 탭')
                 fallback_note += '\n'+summary
             # v2.7.9.8: the 간략 요약 result goes into the completion window too.
             digest_line=('\n'+self._digest_note) if getattr(self,'_digest_note','') else ''
@@ -2682,7 +2703,7 @@ class TranslationWorker(QThread):
                 self.finished_ok.emit(f'{out}\n미완료 청크: {len(failed)} · 자세한 목록은 미완료 목록 탭{digest_line}{fallback_note}')
             else:
                 self.result_ready.emit('completed',str(out),0)
-                state='모든 청크 번역 완료' if not self.leftover_count else f'모든 청크 번역 저장 · 정비 미해결 {self.leftover_count}항목'
+                state='모든 청크 번역 완료' if not self.leftover_count else f'모든 청크 번역 저장 · 정비 미해결 {self._leftover_text(left,shifts)}'
                 self.finished_ok.emit(f'{out}\n{state}{digest_line}{fallback_note}')
         except Exception as e:
             self.failed.emit(str(e))

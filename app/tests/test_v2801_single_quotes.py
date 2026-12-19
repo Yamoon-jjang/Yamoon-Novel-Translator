@@ -127,3 +127,17 @@ def test_local_server_wait(monkeypatch):
     # Stop works at once
     t = T([('local', 'local', 'gemma', 'http://x', {})]); t.cancel = True
     assert mw._wait_local_server(t) is None
+
+
+def test_possessive_after_a_number_does_not_close_the_speech():
+    """v2.8.0.2: 007’s / 1953’s inside a speech was read as its closing mark."""
+    for p in ("‘It was 007’s idea, and nobody in the Section had the courage to argue with him about it at the time.’",
+              "'It was 007's idea, and nobody in the Section had the courage to argue with him about it at the time.'",
+              "‘We still drink 1953’s champagne here, whenever somebody from the Service pays the bill for us.’"):
+        assert source_narration(p, 'en') == 0, p
+        assert not narration_dropped(p, '“그건 그의 생각이었소.”', 'en')
+    # a speech that ends with a number still closes, and lost narration is still found
+    q = "‘Ask for 007,’ said M., and he turned his chair to the window and looked out over the park for a long time."
+    r = "‘That is 007’s file. Read it to 1953’ said M., and he turned his chair to the window and looked over the park."
+    for p in (q, r):
+        assert narration_dropped(p, '“007을 찾게.”', 'en'), p

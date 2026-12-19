@@ -972,6 +972,8 @@ def _single_quote_spans(text: str) -> list[tuple[int, int]]:
             return 0
         if letter(i - 1) and letter(i + 1):
             return 0                                     # I'm, Bond's, don't
+        if t[i - 1].isdigit() and letter(i + 1):
+            return 0                                     # 007's, 1953's (v2.8.0.2)
         if c == "'" and i + 1 < n and t[i + 1].isdigit():
             return 0
         if letter(i - 1) and (i + 1 >= n or t[i + 1].isspace()):
@@ -986,7 +988,7 @@ def _single_quote_spans(text: str) -> list[tuple[int, int]]:
         if i + 1 >= n or t[i + 1].isdigit() or (t[i + 1].isspace() and nxt not in '"“«„\x01'):
             return False                                 # '90s, a stray mark (‘ “Merde”, … opens)
         if c == '‘':
-            return not (letter(i - 1) and letter(i + 1))
+            return not ((letter(i - 1) or (i and t[i - 1].isdigit())) and letter(i + 1))
         return i == 0 or t[i - 1].isspace() or t[i - 1] in '([{—–-"“«„「『'
 
     spans, stack = [], []

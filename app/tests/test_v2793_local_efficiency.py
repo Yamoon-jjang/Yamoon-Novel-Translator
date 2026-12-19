@@ -28,7 +28,7 @@ def test_no_expansion_and_group_log_in_actual_worker(tmp_path):
 
 def test_diagnostic_does_not_change_legacy_adaptive_caps():
     assert T.LOCAL_ADAPT_FLOOR==20
-    assert T.LOCAL_ADAPT_STEP==2
-    assert T.LOCAL_ADAPT_RAISE_AFTER==30
+    assert (T.LOCAL_ADAPT_WINDOW,T.LOCAL_ADAPT_MISFITS)==(10,3)
+    assert T.LOCAL_ADAPT_RAISE_AFTER==10
     assert T.WIDE_MISFIT_MIN==3
     assert T.WIDE_MISFIT_SHARE==0.05

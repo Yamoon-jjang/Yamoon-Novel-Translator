@@ -135,7 +135,7 @@ class DynamicRecoveryGate:
             return ''
         previous = self.state
         recoverable = (not unresolved and self.misfit and not self.other_error
-                       and 20 <= cap < top <= 30)
+                       and 20 <= cap <= top and 20 < top <= 30)
         self.state = 'waiting' if recoverable else 'blocked'
         self.clean = 0
         return self.state if self.state != previous else ''
