@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from dataclasses import replace
+from collections import deque
 from difflib import SequenceMatcher
 from .chunking import split_paragraphs, escape_protocol_literals
 from .hidden_marks import strip as strip_marks, restore as restore_marks
@@ -154,6 +155,8 @@ def _body_problem(body: str, original: str) -> str:
     text = (body or '').strip()
     if not text or len(text) < max(1, int(len(original.strip()) * .25)):
         return '출력이 지나치게 짧습니다'
+    if ('\n' in body or '\r' in body) and '\n' not in original and '\r' not in original:
+        return '문단 내부에 줄바꿈이 생겼습니다'
     if len(body) > max(200, len(original)*3):
         return '출력이 지나치게 길어졌습니다'
     # The editor may turn leftover kanji/kana into Korean, never add new ones.
@@ -414,7 +417,8 @@ def estimate_run(source: Path, provider_name: str = 'local', model: str = '', ma
     paragraphs = split_paragraphs(text)
     max_chars = default_max_chars(provider_name)
     groups = group_paragraphs(paragraphs, max_chars, max_items)
-    done = 0
+    done_ids = set()
+    protected = confirmed_summary_pids(paragraphs)
     try:
         digest = sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
         cp = _owned_checkpoint(source, text, digest, checkpoint_dir)
@@ -423,14 +427,126 @@ def estimate_run(source: Path, provider_name: str = 'local', model: str = '', ma
             # Only a run this editing model continues (the same rule as run_refinement).
             if (old.get('schema') == 1 and not old.get('finished')
                     and old.get('identity') == job_identity(digest, provider_name, model, max_chars, max_items)):
-                done = sum(1 for v in (old.get('completed') or {}).values() if isinstance(v, str) and v.strip())
+                done_ids = {str(k) for k, v in (old.get('completed') or {}).items()
+                            if isinstance(v, str) and v.strip()}
     except Exception:
-        done = 0
-    left = len(groups)
-    if done and paragraphs:
-        left = max(1, round(len(groups) * max(0, len(paragraphs) - done) / len(paragraphs)))
-    return {'paragraphs': len(paragraphs), 'requests': len(groups), 'done': min(done, len(paragraphs)),
-            'requests_left': left, 'chars': len(text)}
+        done_ids = set()
+    eligible = [g for g in groups if any(p.pid not in protected for p in g)]
+    left = sum(1 for g in eligible if any(p.pid not in protected and str(p.pid) not in done_ids for p in g))
+    done = sum(str(p.pid) in done_ids for p in paragraphs)
+    return {'paragraphs': len(paragraphs), 'requests': len(eligible), 'done': done,
+            'requests_left': left, 'chars': len(text), 'excluded': len(protected)}
+
+
+def confirmed_summary_pids(paragraphs) -> set[int]:
+    """Only complete, exact, leading result boxes may bypass the editor.
+    The existing post-edit guard still protects ambiguous legacy layouts.
+    A marker quoted in a novel, a missing end or a nested marker is not a box.
+    """
+    from .book_overview import INTRO_HEAD, INTRO_TAIL, SUMMARY_HEAD, SUMMARY_TAIL
+    marks = {INTRO_HEAD, INTRO_TAIL, SUMMARY_HEAD, SUMMARY_TAIL}
+    out, i = set(), 0
+    for head, tail in ((INTRO_HEAD, INTRO_TAIL), (SUMMARY_HEAD, SUMMARY_TAIL)):
+        if i >= len(paragraphs) or paragraphs[i].text.lstrip('\ufeff').strip() != head:
+            continue
+        for j in range(i + 1, min(len(paragraphs), i + 400)):
+            line = paragraphs[j].text.strip()
+            if line == tail:
+                out.update(p.pid for p in paragraphs[i:j+1])
+                i = j + 1
+                break
+            if any(mark in line for mark in marks):
+                return out
+        else:
+            return out
+    return out
+
+
+def local_edit_output_cap(provider, system, user, parts, *, retry=False) -> int:
+    """A generous edit-only ceiling, never raise the configured Ollama context.
+    No cap on retries, thinking, unknown servers, or a request near the context limit.
+    The provider's existing format recovery remains the fallback.
+    """
+    if (retry or getattr(provider, 'name', '') != 'local'
+            or not getattr(provider, 'native_url', None) or getattr(provider, 'think', False)):
+        return 0
+    estimate = getattr(provider, 'estimate_tokens', None)
+    ctx = getattr(provider, 'num_ctx', 0)
+    if not callable(estimate) or not isinstance(ctx, int) or ctx <= 0:
+        return 0
+    target = '\n'.join(f'<P{p.pid:06d}>\n{strip_marks(p.text)}' for p in parts)
+    cap = max(1024, int(estimate(target) * 2.2) + 512)
+    # Count the extra structured ID room and a margin; never force a larger KV cache.
+    if estimate(system) + estimate(user) + cap + 512 + 16 * len(parts) > ctx:
+        return 0
+    # Avoid changing the normal budget if there is little to gain.
+    return cap if cap * 3 < (estimate(user) * 3 + 512) * 2 else 0
+
+
+class LocalRefinementBatchPolicy:
+    """Request-only adaptation, like translation: preserve the logical layout.
+    Repeated wide-format failures lower the relevant count and/or size ceiling.
+    A large single source paragraph is never divided, nor are groups merged.
+    """
+    def __init__(self, max_items, max_chars):
+        self.maximum = self.cap = max(1, int(max_items))
+        self.max_chars = self.char_cap = max(1, int(max_chars))
+        self.recent = deque(maxlen=10)
+        self.good = 0
+
+    def observe(self, size, chars, failed):
+        if size < 2 or (size < min(12, self.cap) and chars < min(1800, self.char_cap)):
+            return False
+        before = self.cap, self.char_cap
+        self.recent.append((size, chars, bool(failed)))
+        self.good = 0 if failed else self.good + 1
+        if before == (self.maximum, self.max_chars):
+            many = [n for n, c, bad in self.recent if bad and n >= 12]
+            dense = [c for n, c, bad in self.recent if bad and c >= 1800]
+            if len(many) >= 3:
+                self.cap = max(8, min(self.maximum, min(many) // 2))
+            if len(dense) >= 3:
+                self.char_cap = max(min(1200, self.max_chars), min(self.max_chars, min(dense) // 2))
+        elif self.good >= 8:
+            self.cap = min(self.maximum, max(self.cap + 1, self.cap * 3 // 2))
+            self.char_cap = min(self.max_chars, max(self.char_cap + 1, self.char_cap * 3 // 2))
+        changed = before != (self.cap, self.char_cap)
+        if changed:
+            self.recent.clear()
+            self.good = 0
+        return changed
+
+    def batches(self, parts):
+        """Respect both ceilings and avoid a tiny remainder when a balanced
+        count split can do so without exceeding either ceiling.
+        """
+        if not parts:
+            return []
+        if (self.cap, self.char_cap) == (self.maximum, self.max_chars):
+            return [parts]    # same normal requests as the previous release
+        groups, current, chars = [], [], 0
+        for p in parts:
+            size = len(p.text)
+            if current and (len(current) >= self.cap or chars + size > self.char_cap):
+                groups.append(current)
+                current, chars = [], 0
+            current.append(p)
+            chars += size
+        if current:
+            groups.append(current)
+        if len(groups) <= 1:
+            return groups
+        # Translation-style balanced subgroups, only if both bounds still hold.
+        base, extra = divmod(len(parts), len(groups))
+        balanced, pos = [], 0
+        for i in range(len(groups)):
+            count = base + (i < extra)
+            g = parts[pos:pos+count]
+            pos += count
+            if len(g) > self.cap or (len(g) > 1 and sum(len(p.text) for p in g) > self.char_cap):
+                return groups
+            balanced.append(g)
+        return balanced
 
 
 def group_paragraphs(paragraphs, max_chars=4500, max_items=36):
@@ -874,11 +990,15 @@ _PERIOD_COMMA_SPACE = re.compile(r'[.,\s\u3000]')
 
 
 def only_period_comma(original: str, body: str) -> bool:
-    """The edit differs from the original only in full stops, commas and spaces (v2.6.2 보완):
+    """The edit changes full stops/commas and possibly spaces (v2.6.2 보완):
     "후후후." → "후후후," is no improvement, so the original is kept. A question or
-    exclamation mark the edit added, or any changed word, is a real edit."""
+    exclamation mark, changed word, or spacing-only correction is a real edit."""
     a = finalize_body(original, body, True, 'straight')
     b = finalize_body(original, original, True, 'straight')
+    # A true spacing-only correction is a real Korean language correction.
+    # Still reject edits that differ only in commas, periods and surrounding spacing.
+    if re.sub(r'\s+', '', a) == re.sub(r'\s+', '', b):
+        return False
     return a != b and _PERIOD_COMMA_SPACE.sub('', a) == _PERIOD_COMMA_SPACE.sub('', b)
 
 
@@ -953,7 +1073,7 @@ GROUP_WORK = 300
 CONTEXT_REACH = 6     # paragraphs before/after one that the request also showed the model
 
 
-def guard_paragraphs(parts, bodies, book=None) -> dict:
+def guard_paragraphs(parts, bodies, book=None, *, boxed=None) -> dict:
     """{pid: reason} of the paragraphs whose edit is not kept. When a held paragraph lost text
     that now appears in the edit of the paragraph next to it (a line moved across paragraphs),
     that neighbour is held too, so a sentence is never kept twice or lost.
@@ -964,7 +1084,8 @@ def guard_paragraphs(parts, bodies, book=None) -> dict:
     # v2.7.9.7: every line of the 간략 요약 block at the top (summary, file name, 원문 정보)
     # is kept as it is: it is not the book.
     from .book_overview import summary_pids
-    boxed = summary_pids(book) if book else set()
+    if boxed is None:
+        boxed = summary_pids(book) if book else set()
     for p, b in zip(parts, bodies):
         if p.pid in boxed and not same_result(p.text, b):
             held[p.pid] = '간략 요약'
@@ -1044,6 +1165,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     if max_chars is None:
         max_chars = default_max_chars(provider_name)
     groups = group_paragraphs(paragraphs, max_chars, max_items)
+    protected = confirmed_summary_pids(paragraphs)
+    from .book_overview import summary_pids
+    boxed = summary_pids(paragraphs)
+    batch_policy = LocalRefinementBatchPolicy(max_items, max_chars) if provider_name == 'local' else None
     analysis_provider,analysis_model,analysis_key = analysis_engine or (provider,model,key)
     digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
     identity = job_identity(digest, provider_name, model, max_chars, max_items)
@@ -1187,6 +1312,17 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         event(f'TXT가 바뀌었지만 그대로인 {len(state["completed"]):,}문단은 이전 실행에서 다듬은 것을 이어서 사용 · 바뀐 문단만 다시 다듬음')
     elif state['completed'] and not old.get('finished'):
         event(f'이전 실행에서 다듬은 {len(state["completed"]):,}문단은 건너뛰고 이어서 진행')
+    # Keep the persisted identity/layout; only mark demonstrably excluded
+    # metadata as complete. Other held paragraphs are still retried as before.
+    excluded_now = [p for p in paragraphs if p.pid in protected and str(p.pid) not in state['completed']]
+    if excluded_now:
+        for p in excluded_now:
+            state['completed'][str(p.pid)] = p.text
+            state['issues'].pop(str(p.pid), None)
+        stats['identical'] += len(excluded_now)
+        event(f'작품 소개·간략 요약 윤문 제외 · {len(excluded_now):,}문단 그대로 사용 (AI 요청 없음)')
+        save()
+        publish()
     residue_before = _residue_paragraphs(paragraphs)
 
     # Reference table: the translation's own speech table and glossary when this TXT is
@@ -1254,7 +1390,13 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             progress(len(state['completed']),len(paragraphs),len(state['issues']))
             continue
         stats['group'] = index + 1
-        first_ask = [True]       # later asks for this group (halves, single paragraphs) are retries
+        first_ask = [True]       # later asks for the planned batch (halves, single paragraphs) are retries
+        batch_outcome = [None]
+        used_cap = [0]
+        split_planned = [False]
+        group_start = time.monotonic()
+        review_seconds = [0.0]
+        edit_seconds = [0.0]
         publish()
         # The context before the group is the text as already edited (v2.6.2), so a group goes
         # on in the voice of the edited lines before it; the original where none was kept.
@@ -1263,7 +1405,15 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         next_index = group[-1].pid
         following = ''.join(p.text + p.separator_after for p in paragraphs[next_index:next_index+5])
         def request(ps):
-            system,user = refinement_prompt(ps,previous,following,guidance,confirmed)
+            before, after = previous, following
+            if split_planned[0]:
+                before = ''.join(state['completed'].get(str(p.pid), p.text) + p.separator_after
+                                 for p in paragraphs[max(0, ps[0].pid-7):ps[0].pid-1])
+                after = ''.join(p.text + p.separator_after for p in paragraphs[ps[-1].pid:ps[-1].pid+5])
+            system,user = refinement_prompt(ps,before,after,guidance,confirmed)
+            retry = not first_ask[0]
+            cap = local_edit_output_cap(provider, system, user, ps, retry=retry)
+            used_cap[0] = cap
             event(f'윤문 요청 중 · {ps[0].pid}~{ps[-1].pid}문단 · {getattr(provider,"name","AI")}')
             # 'edit' + the paragraph IDs: a local LLM is held to every ID (structured output).
             if not first_ask[0]:
@@ -1271,10 +1421,23 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             first_ask[0] = False
             stats['requests'] += 1
             asked_at = time.monotonic()
-            response = _ask(provider,TranslationRequest(model,system,user,temperature=.2,timeout=300,
-                                                       purpose='edit',
-                                                       paragraph_ids=tuple(f'P{p.pid:06d}' for p in ps)),key,stop)
+            try:
+                response = _ask(provider,TranslationRequest(model,system,user,temperature=.2,timeout=300,
+                                                           purpose='edit', max_output=cap,
+                                                           paragraph_ids=tuple(f'P{p.pid:06d}' for p in ps)),key,stop)
+            finally:
+                edit_seconds[0] += time.monotonic() - asked_at
             took = time.monotonic() - asked_at
+            if provider_name == 'local':
+                usage = getattr(provider, 'last_usage', None) or {}
+                speed = getattr(provider, 'last_speed', None)
+                detail = (f' · 입출력 {usage["input"]:,}/{usage["output"]:,}토큰'
+                          if isinstance(usage, dict) and all(isinstance(usage.get(k), int) for k in ("input", "output")) else '')
+                if isinstance(speed, (int, float)) and speed > 0:
+                    detail += f' · 생성 {speed:.1f}토큰/초'
+                if cap:
+                    detail += f' · 윤문 출력 상한 {cap:,}토큰'
+                log(f'로컬 윤문 응답 · {len(ps)}문단 · {sum(len(p.text) for p in ps):,}자 · {took:.1f}초' + detail)
             stats['reply_last'] = took; stats['reply_total'] += took; stats['replies'] += 1
             publish()
             accepted,rejected,refused=verified_partial_reply(response.text,ps)
@@ -1289,13 +1452,24 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 missing=next(p.pid for p in ps if p.pid not in accepted)
                 raise MissingParagraph(accepted, missing)
             return model_reply_to_text(response.text,ps)
+        def request_with_cap_fallback(parts):
+            try:
+                return request(parts)
+            except ProviderError as exc:
+                if exc.kind != ErrorKind.FORMAT or not used_cap[0]:
+                    raise
+                # A new ceiling must never turn a previously valid edit into a
+                # permanently held paragraph. Retry this exact batch uncapped once.
+                event('윤문 출력 상한 요청 이상 · 같은 문단을 기존 출력 한도로 다시 요청')
+                return request(parts)
+
         def ask_patiently(parts):
             """request(), waiting out a temporary server error (busy, restarting, a dropped
             connection) a few times before the run stops on it (v2.7.2). Until then one such
             error stopped a whole refinement."""
             for attempt in range(len(TRANSIENT_WAITS) + 1):
                 try:
-                    return request(parts)
+                    return request_with_cap_fallback(parts)
                 except ProviderError as exc:
                     if exc.kind != ErrorKind.TRANSIENT or attempt == len(TRANSIENT_WAITS):
                         raise
@@ -1309,7 +1483,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                             raise TranslationCancelled('사용자 중지')
                         time.sleep(0.2)
 
-        def recover(parts):
+        def recover(parts, *, planned=False):
             if stop():
                 return
             try:
@@ -1368,6 +1542,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                             state['issues'][str(p.pid)]='모델 정책 거부 · 원문 보존'
                         return
                     if exc.kind == ErrorKind.FORMAT:
+                        if planned:
+                            batch_outcome[0] = True
                         # The reply itself went wrong (the model looped — caught by the app or
                         # stopped by the server —, ran out of room, or came back empty): like a
                         # malformed reply, ask again in halves, then keep a lone paragraph as is
@@ -1386,6 +1562,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 if not isinstance(exc, ValueError):
                     save()
                     raise
+                if planned and not isinstance(exc, RefinementRefused):
+                    batch_outcome[0] = True
                 if isinstance(exc, ShiftedReply):
                     event(f'문단 밀림 의심({exc}) · {len(parts)}문단 묶음을 나눠 다시 요청 · 밀린 윤문은 쓰지 않음')
                 else:
@@ -1398,7 +1576,17 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 else:
                     state['issues'][str(parts[0].pid)] = type(exc).__name__ + ': ' + str(exc)[:250]
                 return
+            if planned:
+                batch_outcome[0] = False
             finish(parts, bodies)
+
+        def timed_review(original, edited, provider, model, key, *, stop, event, reason):
+            started_review = time.monotonic()
+            try:
+                return continuity_check(original, edited, provider, model, key, stop=stop, event=event, reason=reason)
+            finally:
+                if reason:
+                    review_seconds[0] += time.monotonic() - started_review
 
         def review_doubts(parts, bodies, doubts):
             """The doubtful paragraphs of a group in one continuity review. Returns the parts
@@ -1414,7 +1602,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             first = doubts[parts[pick[0]].pid]
             stats['reviews'] += 1
             try:
-                same = continuity_check(strip_marks('\n'.join(parts[i].text for i in pick)),
+                same = timed_review(strip_marks('\n'.join(parts[i].text for i in pick)),
                                         '\n'.join(bodies[i] for i in pick),
                                         provider, model, key, stop=stop, event=event, reason=first)
             except TranslationCancelled:
@@ -1434,7 +1622,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
 
         def finish(parts, bodies):
             """Continuity review of validated edits, then store them."""
-            held = guard_paragraphs(parts, bodies, paragraphs)
+            held = guard_paragraphs(parts, bodies, paragraphs, boxed=boxed)
             if held:
                 for p in parts:
                     if p.pid in held:
@@ -1471,7 +1659,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             if reason:
                 stats['reviews'] += 1
             try:
-                consistent=continuity_check(original,rewritten,provider,model,key,stop=stop,event=event,reason=reason)
+                consistent=timed_review(original,rewritten,provider,model,key,stop=stop,event=event,reason=reason)
             except TranslationCancelled:
                 return      # stopped during the review: never kept unreviewed, edited again on resume
             except ProviderError:
@@ -1518,8 +1706,22 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
 
         remaining = [p for p in group if str(p.pid) not in state['completed']]
         if remaining:
-            recover(remaining)
+            planned_batches = batch_policy.batches(remaining) if batch_policy else [remaining]
+            split_planned[0] = len(planned_batches) > 1
+            for planned_parts in planned_batches:
+                if stop():
+                    break
+                first_ask[0] = True
+                batch_outcome[0] = None
+                recover(planned_parts, planned=True)
+                if (batch_policy and not stop() and batch_outcome[0] is not None
+                        and batch_policy.observe(len(planned_parts), sum(len(p.text) for p in planned_parts), batch_outcome[0])):
+                    event(f'로컬 재정비 묶음 조절 · 이후 최대 {batch_policy.cap}문단'
+                          f' / {batch_policy.char_cap:,}자 (반복 형식 오류 기준)')
         save()
+        if provider_name == 'local':
+            log(f'로컬 묶음 소요 · 윤문 요청 {edit_seconds[0]:.1f}초 · 연속성 확인 {review_seconds[0]:.1f}초'
+                f' · 전체 {time.monotonic()-group_start:.1f}초')
         account(group)
         publish()
         progress(len(state['completed']),len(paragraphs),len(state['issues']))
@@ -1554,6 +1756,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
            f'기준표 출처: {source_label}',
            f'한자·가나가 남은 문단: 재정비 전 {residue_before}개 → 재정비 후 {residue_after}개',
            '검증 실패 또는 모델 오류가 난 문단은 원문 그대로 보존했습니다.']
+    if protected:
+        lines.append(f'작품 소개·간략 요약 윤문 제외: {len(protected):,}문단 (원문과 동일 집계에 포함)')
     if preserved:
         lines.append('같은 TXT와 같은 윤문 엔진으로 다시 시작하면, 이 결과 파일을 손대지 않은 경우 보존한 문단만 다시 시도합니다.')
     lines += [f'문단 {k}: {v}' for k,v in sorted(state['issues'].items(),key=lambda kv:int(kv[0]))]
