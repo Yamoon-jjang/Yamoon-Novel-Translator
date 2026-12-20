@@ -6967,7 +6967,7 @@ class MainWindow(QMainWindow):
             for p in left_files:
                 try: rel=p.relative_to(self.batch_root)
                 except Exception: rel=p.name
-                rows=[l for l in (self._batch_pending_reports.get(str(p)) or '').splitlines() if l.startswith('청크 ')]
+                rows=[l for l in (self._batch_pending_reports.get(str(p)) or '').splitlines() if l.startswith(('청크 ', '아직 번역 전 '))]
                 lines += ['',f'── {rel} ──']+(rows or [self._batch_left_note(p)])
         summary=outroot/'번역_요약.txt'; keep_summary_aside(summary)
         atomic_write_text(summary,'\n'.join(map(str,lines))+'\n'); self.last_result_path=summary; self.open_result.setEnabled(True); self.cleanreader_btn.setEnabled(True)

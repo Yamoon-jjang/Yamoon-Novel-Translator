@@ -1974,7 +1974,12 @@ class TranslationWorker(QThread):
                 else:
                     details.append(f'청크 {index+1}\t확인 구간 (청크 범위)'+self._result_line_suffix([p.pid for p in chunk.paragraphs]))
             if unreached:
-                details.append('청크 (아직 번역 전 전체 범위)'+self._result_line_suffix(unreached))
+                # Keep the existing single-line summary for a stopped job; adding a
+                # second chunk row would make unreached work look like a failed attempt.
+                suffix=self._result_line_suffix(unreached)
+                if suffix:
+                    report='\n'.join(line+suffix if line.startswith('아직 번역 전 ') else line
+                                     for line in report.split('\n'))
             if details: report=report.rstrip('\n')+'\n'+ '\n'.join(details)+'\n'
         self.pending_report=report or ''   # shown in the window's 미완료 목록 tab
         from ..rendering import not_started

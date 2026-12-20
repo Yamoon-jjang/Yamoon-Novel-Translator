@@ -268,6 +268,13 @@ def test_stopped_job_lists_unreached_chunks_on_one_line(tmp_path, qt_app):
     lines = w.pending_report.splitlines()
     assert sum(1 for l in lines if l.startswith('아직 번역 전')) == 1
     assert not any(l.startswith('청크 ') for l in lines)
+    # The added TXT location belongs on that same summary line, and must point
+    # to the first and last unreached source paragraphs in the saved partial file.
+    summary = next(l for l in lines if l.startswith('아직 번역 전 '))
+    result = Path(res[1]).read_text(encoding='utf-8-sig').splitlines()
+    first = result.index(cs[2].paragraphs[0].text) + 1
+    last = result.index(cs[-1].paragraphs[-1].text) + 1
+    assert f'결과 TXT {first:,}~{last:,}줄' in summary
     assert w.pending_breakdown == (len(cs) - 2, 0)
     assert w.pending_text(len(cs) - 2) == f'미완료 {len(cs) - 2:,}청크 (아직 번역 전)'
 
