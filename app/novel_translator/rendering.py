@@ -167,7 +167,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = ''):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = '', line_map: dict | None = None):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -209,7 +209,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
         paragraphs=[p for chunk in chunks for p in chunk.paragraphs]
     else:
         paragraphs=list(all_paragraphs)
-    rendered=[]
+    rendered=[]; positions={}; next_line=1
     # v2.7.9.9: chapter headings set apart (two blank lines before, one after), novels only.
     gaps={}
     if front:
@@ -236,7 +236,16 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
             # Never create a hole in the readable output. The raw source is safer
             # than a missing scene and enables DB-less mixed-language retry later.
             body=html_line_breaks(paragraph.text)
-        rendered.append(paragraph.prefix_before+body+gaps.get(paragraph.pid,paragraph.separator_after))
+        if paragraph.pid in translated_by_pid and not body.strip() and paragraph.text.strip():
+            # A model returned only a removable ID, never silently delete the source.
+            body=html_line_breaks(paragraph.text)
+        part=paragraph.prefix_before+body+gaps.get(paragraph.pid,paragraph.separator_after)
+        if line_map is not None:
+            first=next_line+_normalized(paragraph.prefix_before).count('\n')
+            last=first+_normalized(body).rstrip('\n').count('\n')
+            positions[paragraph.pid]=(first,last)
+            next_line+=_normalized(part).count('\n')
+        rendered.append(part)
     text=''.join(rendered)
     if (summary or digest) and text.strip():
         # 작품 개요 on (v2.7.4): a short summary above the book, in the result only.
@@ -258,6 +267,9 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
                 size=new_size
             block=make(info(size))
         if block:
+            if line_map is not None:
+                offset=_normalized(block+'\n\n').count('\n')
+                positions={k:(a+offset,b+offset) for k,(a,b) in positions.items()}
             text=block+'\n\n'+text
     if job_db is not None and job_id is not None:
         # Existing jobs keep their own result family (including legacy UID names).
@@ -378,4 +390,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
                 continue
             lines.append(f'청크 {int(r["chunk_index"])+1}\t{r["status"]}\t{_row_value(r,"provider","") or ""}\t{_row_value(r,"model","") or ""}\t{r["error_type"] or ""}\t{r["error_message"] or ""}')
         report='\n'.join(lines)+'\n'
+    if line_map is not None:
+        line_map.clear()
+        line_map.update(positions)
     return out,failed,report,output_dir

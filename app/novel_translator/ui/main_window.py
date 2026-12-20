@@ -6529,6 +6529,12 @@ class MainWindow(QMainWindow):
         if status in ('completed','partial'): self._grow_common_terms(); self._log_style_check(path,status)
         self._last_leftover=int(getattr(self.worker,'leftover_count',0) or 0) if status in ('completed','partial') else 0
         self._last_failed=int(failed_count or 0)
+        self._last_leftover_detail=str(getattr(self.worker,'leftover_detail','') or '') if self._last_leftover else ''
+        self._last_check_incomplete=bool(getattr(self.worker,'_phase8_check_incomplete',False)) if status in ('completed','partial') else False
+        if self.input_mode=='folder' and self.source_path and status in ('completed','partial'):
+            key=str(self.source_path)
+            self.__dict__.setdefault('_batch_left_details',{})[key]=self._last_leftover_detail
+            self.__dict__.setdefault('_batch_check_incomplete',{})[key]=bool(getattr(self.worker,'_phase8_check_incomplete',False))
         self._link_result_for_refinement(path)
         if self.input_mode=='folder' and self.source_path and status in ('completed','partial'):
             # Same rule as a single file: the untranslated parts are tried again
@@ -6761,8 +6767,9 @@ class MainWindow(QMainWindow):
                     if self._offer_shutdown('번역 완료 · 일부 남음', text): return
                     self._finish_notice('번역 완료 · 일부 남음',text)
                 else:
-                    if self._offer_shutdown('번역 완료', f'번역 결과를 저장했습니다.\n{msg}'): return
-                    self._finish_notice('번역 완료',f'번역 결과를 저장했습니다.\n{msg}')
+                    title='번역 저장 완료 · 검증 미완료' if getattr(self,'_last_check_incomplete',False) else '번역 완료'
+                    if self._offer_shutdown(title, f'번역 결과를 저장했습니다.\n{msg}'): return
+                    self._finish_notice(title,f'번역 결과를 저장했습니다.\n{msg}')
             return
         if self.input_mode=='folder':
             if self._batch_retry_pending and self.source_path:
@@ -6822,7 +6829,7 @@ class MainWindow(QMainWindow):
     def _reset_batch_retry_state(self):
         """Folder run: per-file automatic retry rounds, and what is still left at the end."""
         self._batch_rounds={}; self._batch_prev={}; self._batch_left={}; self._batch_pending_reports={}
-        self._batch_refine={}
+        self._batch_refine={}; self._batch_left_details={}; self._batch_check_incomplete={}
 
     def _retry_batch_file(self):
         """Run the same folder file again; finished chunks come from its saved job, so only
@@ -6847,7 +6854,7 @@ class MainWindow(QMainWindow):
     def _untranslated_summary(self) -> str:
         parts=[]
         if self._last_failed: parts.append(f'· 원문으로 남은 부분이 있는 청크 {self._last_failed:,}개')
-        if self._last_leftover: parts.append(f'· 번역 정비 미해결 {self._last_leftover:,}항목')
+        if self._last_leftover: parts.append('· 번역 정비 미해결 '+(getattr(self,'_last_leftover_detail','') or f'{self._last_leftover:,}항목'))
         return '\n'.join(parts)
 
     def _unattended_cfg(self) -> dict:
@@ -6923,7 +6930,7 @@ class MainWindow(QMainWindow):
             else:failed+=1
             try: rel=p.relative_to(self.batch_root)
             except Exception: rel=p.name
-            lines.append(f'{st}\t{rel}\t{path}'+(('\t'+self._batch_left_note(p)) if str(p) in self._batch_left else ''))
+            lines.append(f'{st}\t{rel}\t{path}'+(('\t'+self._batch_left_note(p)) if str(p) in self._batch_left else '')+('\t최종 문단 자리 검증 미완료' if getattr(self,'_batch_check_incomplete',{}).get(str(p)) else ''))
         lines += ['',f'완료 {completed}개 · 부분 완료 {partial}개 · 오류/미처리 {failed}개']
         left_files=[p for p in self.batch_files if str(p) in self._batch_left]
         # Files with paragraphs still in the source language, and files that are fully translated
@@ -6993,7 +7000,7 @@ class MainWindow(QMainWindow):
         failed,leftover,rounds,stalled=self._batch_left.get(str(p),(0,0,0,False))
         parts=[]
         if failed: parts.append(f'원문으로 남은 부분이 있는 청크 {failed:,}개')
-        if leftover: parts.append(f'번역 정비 미해결 {leftover:,}항목')
+        if leftover: parts.append('번역 정비 미해결 '+(getattr(self,'_batch_left_details',{}).get(str(p)) or f'{leftover:,}항목'))
         why=('자동 재시도로도 줄지 않음' if stalled else f'자동 재시도 {rounds}회 뒤') if rounds else ''
         return '남은 부분: '+' · '.join(parts)+(f' ({why})' if why else '')
 

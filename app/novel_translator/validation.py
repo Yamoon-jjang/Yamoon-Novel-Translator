@@ -675,7 +675,7 @@ def strip_id_residue(body: str, pid: int, source: str = '') -> str:
     written, so books translated before v2.6.11 come out clean without translating again."""
     if not body or 'P' not in body:
         return body
-    near = lambda m: abs(int(m.group(1)) - int(pid)) <= 3 and m.group(0).strip() not in (source or '')
+    near = lambda m: abs(int(m.group(1)) - int(pid)) <= 3 and m.group(0).strip() not in (source or '') and ('P'+m.group(1)) not in (source or '')
     t = _CLOSE_BROKEN.sub(lambda m: _gap(m) if near(m) else m.group(0), body)
     t = _OPEN_BROKEN.sub(lambda m: _gap(m) if near(m) else m.group(0), t)
     t = re.sub(r'(?m)^[ \t]*P([0-9]{6})[ \t]*[:：]?[ \t]*(?:\n|$)',
@@ -726,11 +726,86 @@ def fix_heading_number(body: str, source: str) -> str:
     return body[:got[0].start()] + new + body[got[0].end():]
 
 
+_RESULT_ID = re.compile(r'(?<![A-Za-z0-9_])P[0-9]{6}(?![A-Za-z0-9_])')
+_RESULT_ID_WRAPPERS = (('**','**'), ('__','__'), ('$$','$$'), ('$','$'),
+    ('(',')'), ('[',']'), ('<','>'), ('（','）'), ('［','］'), ('【','】'),
+    ('〈','〉'), ('＜','＞'), ('「','」'), ('『','』'))
+
+
+def strip_result_ids(body: str, source: str = '') -> str:
+    """Remove independent invented ID tokens in readable output only.
+    Peel balanced nested decoration, not brackets containing any other prose.
+    Leave source identifiers and protected URLs, code and ambiguous syntax intact.
+    """
+    if not body or not _RESULT_ID.search(body):
+        return body
+    from .protected_literals import literal_spans
+    protected = literal_spans(body)
+    spans = []
+    for m in _RESULT_ID.finditer(body):
+        if m.group() in (source or '') or any(a < m.end() and b > m.start() for a,b in protected):
+            continue
+        a,b = m.span()
+        while True:
+            left=a
+            right=b
+            while left and body[left-1] in ' \t': left-=1
+            while right<len(body) and body[right] in ' \t': right+=1
+            for op,cl in _RESULT_ID_WRAPPERS:
+                if body[:left].endswith(op) and body.startswith(cl,right):
+                    a,b=left-len(op),right+len(cl)
+                    break
+            else:
+                break
+        # Preserve ambiguous JSON keys, brace variables, paths and embedded identifiers.
+        flank_left=body[a-1:a] if a else ''
+        flank_right=body[b:b+1]
+        if flank_left in ('{','｛','"','“',"'",'‘','/','\\','-','_','.') or flank_right in ('}','｝','"','”',"'",'’','/','\\','-','_'):
+            continue
+        if flank_right == ':' and a==m.start() and b==m.end():
+            # Existing source-aware near-ID colon handling remains in the old formatter.
+            continue
+        if (flank_left and flank_left.isascii() and flank_left.isalnum()) or (flank_right and flank_right.isascii() and flank_right.isalnum()):
+            continue
+        # A decorated token may touch Korean prose; a bare token must be independent.
+        if a==m.start() and b==m.end() and ((flank_left and flank_left.isalnum()) or (flank_right and flank_right.isalnum())):
+            continue
+        if any(x < b and y > a for x,y in protected if not re.fullmatch(r'[*_]+',body[x:y])):
+            continue
+        # A token-only line is removed along with its own newline (not an adjacent blank line).
+        start=body.rfind('\n',0,a)+1
+        end=body.find('\n',b)
+        if end<0: end=len(body)
+        if not body[start:a].strip() and not body[b:end].strip():
+            a,b=start,min(len(body),end+1)
+        spans.append((a,b))
+    if not spans:
+        return body
+    # Merge overlapping/adjacent ranges before reverse replacement.
+    merged=[]
+    for a,b in sorted(spans):
+        if merged and a<=merged[-1][1]:
+            merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
+        else: merged.append((a,b))
+    out=body
+    for a,b in reversed(merged):
+        if a and b<len(body) and body[a-1].isalnum() and body[b].isalnum():
+            join=' '
+        else:
+            join=''
+        # Remove one separating space only when it would otherwise duplicate.
+        if a and b<len(body) and body[a-1] in ' \t' and body[b] in ' \t': b+=1
+        elif b<len(body) and body[b] in '.,!?。！？' and a and body[a-1] in ' \t': a-=1
+        elif a==0 and b<len(body) and body[b] in ' \t': b+=1
+        out=out[:a]+join+out[b:]
+    return out.strip('\r\n')
+
+
 def tidy_saved(body: str, pid: int, source: str = '') -> str:
     """A saved paragraph as the result shows and writes it: ID pieces out (v2.6.11, JSON keys
     v2.7.53), a chapter number back as in the source (v2.7.53). The stored text is unchanged."""
     from .brace_cleanup import clean_extra_braces
-    return fix_heading_number(clean_extra_braces(source, strip_id_residue(body, pid, source), pid), source)
+    return fix_heading_number(clean_extra_braces(source, strip_result_ids(strip_id_residue(body, pid, source), source), pid), source)
 
 
 # ---------------------------------------------------------------- 문단 밀림 감지
@@ -985,8 +1060,10 @@ def _single_quote_spans(text: str) -> list[tuple[int, int]]:
         if c not in _SQ_OPEN:
             return False
         nxt = t[i + 1:].lstrip(' \u00a0')[:1]
-        if i + 1 >= n or t[i + 1].isdigit() or (t[i + 1].isspace() and nxt not in '"“«„\x01'):
-            return False                                 # '90s, a stray mark (‘ “Merde”, … opens)
+        if i + 1 >= n or (t[i + 1].isspace() and nxt not in '"“«„\x01'):
+            return False
+        if t[i + 1].isdigit() and (t[:i].strip() or re.match(r"\d{2}s\b", t[i+1:], re.I)):
+            return False                                 # '90s is a decade abbreviation
         if c == '‘':
             return not ((letter(i - 1) or (i and t[i - 1].isdigit())) and letter(i + 1))
         return i == 0 or t[i - 1].isspace() or t[i - 1] in '([{—–-"“«„「『'
