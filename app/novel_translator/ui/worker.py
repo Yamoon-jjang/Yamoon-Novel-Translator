@@ -16,6 +16,7 @@ from ..prompting import PROMPT_VERSION, build_system_prompt, build_user_prompt
 from ..user_guidelines import load_user_guidelines
 from ..validation import parse_tagged_translation, has_meta_leak, meta_leak, untranslated_residue, leftover_script, leftover_needs_fix, LOCAL_SAFE_PARAGRAPHS, stray_latin, strip_id_residue, tidy_saved, length_shift_suspect, skipped_paragraph_ids, repeated_across, allowed_terms, structure_shift_suspect, structure_targets, _without_allowed, structure_issues, narration_dropped, STRUCTURE_FIX_MAX
 from ..rendering import render_snapshot, html_line_breaks
+from ..narrator_kinship import worker_enabled as narrator_sister_enabled, correct as correct_narrator_sister
 from ..punctuation import korean_punctuation
 from ..hidden_marks import strip as strip_marks, restore as restore_marks
 from ..protected_literals import stale_bracket_prose
@@ -1793,9 +1794,12 @@ class TranslationWorker(QThread):
         punct,quotes=self._punct_settings()
         out=[]
         front=self._front_labels()
+        narrator_sister=narrator_sister_enabled(self)
         for p in paragraphs:
             if p.pid not in parsed: continue
             body=html_line_breaks(tidy_saved(parsed[p.pid],p.pid,p.text).strip())
+            if narrator_sister and p.pid not in front:
+                body=correct_narrator_sister(p.text,body,True)
             if punct: body=korean_punctuation(body,quotes)
             body=restore_marks(p.text,body)
             if p.pid in front:
@@ -1954,7 +1958,7 @@ class TranslationWorker(QThread):
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
         positions={}
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id,digest=self._digest_text if getattr(self,'content_kind','novel')=='novel' else '',line_map=positions)
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id,digest=self._digest_text if getattr(self,'content_kind','novel')=='novel' else '',line_map=positions,narrator_sister=narrator_sister_enabled(self))
         self._result_lines=positions
         if report and failed:
             by_index={c.index:c for c in self.chunks}

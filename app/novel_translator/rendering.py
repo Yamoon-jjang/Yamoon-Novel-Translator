@@ -8,6 +8,7 @@ from .result_names import result_name, translation_family, numbered_family
 from .validation import parse_tagged_translation, strip_id_residue, tidy_saved
 from .punctuation import korean_punctuation, _LETTERS
 from .hidden_marks import restore as restore_marks
+from .narrator_kinship import correct as correct_narrator_sister
 
 
 def _has_letters(text: str) -> bool:
@@ -167,7 +168,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = '', line_map: dict | None = None):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = '', line_map: dict | None = None, narrator_sister: bool = False):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -223,6 +224,8 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
         elif paragraph.pid in translated_by_pid:
             # Leftover ID pieces ("P017860:", "</P001454:") never reach the reader (v2.6.11).
             body=html_line_breaks(tidy_saved(translated_by_pid[paragraph.pid],paragraph.pid,paragraph.text))
+            if narrator_sister and not (front and paragraph.pid in front):
+                body=correct_narrator_sister(paragraph.text,body,True)
             if korean_punct:
                 body=korean_punctuation(body,quote_style)
             # The source's invisible marks (zero-width characters) are written back into the
