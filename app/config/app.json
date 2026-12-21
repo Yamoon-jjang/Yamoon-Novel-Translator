@@ -80,7 +80,7 @@
   },
   "auto_extract_terms": true,
   "auto_speech_table": true,
-  "common_terms": true,
+  "common_terms": false,
   "korean_punctuation": true,
   "quote_style": "straight",
   "repair_leftover_script": true

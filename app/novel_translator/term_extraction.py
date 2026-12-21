@@ -181,7 +181,12 @@ def _top(counter: Counter, limit: int, min_count: int) -> list[tuple[str, int]]:
 
 
 _ZH_VERB_END = set('说道问笑喊叫骂答叹哭看想走')
-_ZH_ACTION = ('点头', '摇头', '低声', '大声', '皱眉', '笑着', '看着', '看向', '冷冷', '淡淡', '轻轻', '忍不住')
+# v2.8.0.4: the rest of the 头 / 手 / 身 narration verbs of the same family as 点头 / 摇头 were
+# missing, so a name glued to one of them (林辰低头, 许晴回头, 林辰伸手) passed as a candidate and,
+# counting as often as the name itself, then replaced the name in the list.
+_ZH_ACTION = ('点头', '摇头', '低头', '回头', '抬头', '转头', '扭头',
+              '伸手', '挥手', '摆手', '招手', '转身', '起身',
+              '低声', '大声', '皱眉', '笑着', '看着', '看向', '冷冷', '淡淡', '轻轻', '忍不住')
 _ZH_ACTION_HEAD = {a[0] for a in _ZH_ACTION} - set('大')   # 白颖低(声), 老王点(头)
 _ZH_NAME_PREFIX = set('小大老阿')   # 小雪, 老王, 阿强: name prefixes that are otherwise stop characters
 # A name right before a speech/action verb (林雨说, 白颖笑道) is a strong signal.
