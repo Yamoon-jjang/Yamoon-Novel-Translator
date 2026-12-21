@@ -7,11 +7,9 @@ on:
         description: '같은 버전 재배포: 이미 있는 릴리스의 zip·안내문을 이 빌드로 바꾸고 태그를 이 커밋으로 옮김'
         type: boolean
         default: false
-  pull_request:
-    branches: [main]
-    paths:
-      - 'app/**'
-      - '.github/workflows/build.yml'
+  # v2.8.0.4: PR과 main 푸시에서 각각 돌아 릴리스 한 번에 빌드가 두 번 일어나던 것을 없앴습니다.
+  # 병합 후 main 빌드 한 번이 13단계 검증을 모두 거치고, 통과했을 때만 릴리스를 만듭니다.
+  # 병합 전에 미리 확인하고 싶을 때는 브랜치에서 workflow_dispatch로 직접 돌리면 됩니다.
   push:
     branches: [main]
     paths:
