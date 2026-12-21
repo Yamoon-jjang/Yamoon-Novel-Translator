@@ -836,7 +836,6 @@ class TranslationWorker(QThread):
         """Lines for the 미완료 목록 tab (v2.6.11): which paragraph, what is left in it and the
         Korean around it, so it can be found in the result file. Before, a book whose chunks were
         all finished showed an empty list while the log said untranslated parts were left."""
-        from ..validation import leftover_script
         allowed=allowed_terms(self.terms) if getattr(self,'terms',None) else ''
         lang=getattr(getattr(self,'profile',None),'source_language','')
         rows=[]

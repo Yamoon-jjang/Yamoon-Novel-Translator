@@ -1643,8 +1643,11 @@ class MainWindow(QMainWindow):
         self.use_common.setToolTip('번역이 끝날 때마다 이 책의 확정 용어 중 공용 용어집에 없는 것을 언어별로 쌓아 둡니다(이미 있는 항목은 바꾸지 않음).\n'
                                    '새 책은 인명·용어를 추출할 때 본문에 나오는 공용 항목을 먼저 가져오고(속편의 이름 유지), 나머지는 번역 중 참고 힌트로 씁니다.\n'
                                    '한자가 남은 표기·일반 단어·한 글자 원문은 쌓지 않습니다.')
-        try: self.use_common.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('common_terms',True)))
-        except Exception: self.use_common.setChecked(True)
+        # v2.8.0.4: off unless the user turned it on (a new install and 설정 초기화 start off), and
+        # the choice is kept, as the box next to it is. The 공용 용어집 itself is never touched.
+        try: self.use_common.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('common_terms',False)))
+        except Exception: self.use_common.setChecked(False)
+        self.use_common.toggled.connect(self._use_common_toggled)
         self.common_btn=QPushButton('공용 용어집'); self.common_btn.clicked.connect(self._open_common_terms)
         cr.addWidget(self.use_common); cr.addWidget(self.common_btn); cr.addStretch(1); tv.addLayout(cr)
         self.terms_tab=self._scroll_page(terms); self.tabs.addTab(self.terms_tab,'확정 용어집'); self._common_pulled=[]
@@ -1851,7 +1854,8 @@ class MainWindow(QMainWindow):
             self.model.setCurrentIndex(0);self.mode.setCurrentIndex(self.mode.findData('balanced'));self.encoding.setCurrentIndex(0)
             self.lang_option.setCurrentIndex(0);self.include_sub.setChecked(False);self.batch_relation.setCurrentIndex(0);self.batch_memory_common.setChecked(False)
             self.book_memory.clear();self.term_table.setRowCount(0);self._set_speech_rows([])
-            for box,key,default in ((self.korean_punct,'korean_punctuation',True),(self.auto_terms,'auto_extract_terms',True)):
+            for box,key,default in ((self.korean_punct,'korean_punctuation',True),(self.auto_terms,'auto_extract_terms',True),
+                                    (self.use_common,'common_terms',False)):
                 box.blockSignals(True); box.setChecked(bool(cfg.get(key,default))); box.blockSignals(False)
             self.quote_style.blockSignals(True)
             qi=self.quote_style.findData(str(cfg.get('quote_style','straight'))); self.quote_style.setCurrentIndex(qi if qi>=0 else 0)
@@ -3169,6 +3173,14 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _use_common_toggled(self, on: bool):
+        """v2.8.0.4: keep the 공용 용어집 사용 choice, as 인명·용어 자동 추출 above is kept.
+        Only the setting is written; the stored 공용 용어집 entries stay as they are."""
+        try:
+            cfg=load_json(CONFIG_DIR/'app.json'); cfg['common_terms']=bool(on); save_json(CONFIG_DIR/'app.json',cfg)
+        except Exception:
+            pass
+
     def _extraction_engines(self, purpose: str = 'speech') -> list:
         """Independent analysis choices; translation checkboxes are left unchanged."""
         choices=dict(self.secrets.get('extraction_engines') or {})
@@ -4377,7 +4389,7 @@ class MainWindow(QMainWindow):
         accepted_rows=self._speech_rows()
         if ok and not stale:
             parts=info.get('parts',1); failed=info.get('failed',0); used=info.get('used') or []
-            requests=info.get('requests',0); conflicts=info.get('conflicts',0)
+            requests=info.get('requests',0)
             voted=info.get('voted',0)
             how=(f' · 분할 분석 {parts}묶음 중 {parts-failed}묶음 성공' if parts>1 else ' · 전체 문맥 1회 분석')+f' · AI 요청 {requests}회'+(f' · 묶음끼리 말투가 엇갈린 {voted}쌍 중 {voted-len(info.get("opened") or [])}쌍은 많이 나온 쪽으로' if voted else '')+(f' · 판정이 갈려 확정 못 한 {len(info.get("opened"))}쌍은 문맥대로(호칭만 고정): '+', '.join(f"{a}→{b}"+(f" {'/'.join(c)}" if c else '') for a,b,c in info.get('opened')[:4])+(' …' if len(info.get('opened'))>4 else '') if info.get('opened') else '')+(f' · 자주 나오는데 빠졌던 인물 말투 {info.get("filled")}쌍 보탬' if info.get('filled') else '')+(' · '+'·'.join(ENGINE_LABELS.get(u,u) for u in used) if used else '')
             if rows:

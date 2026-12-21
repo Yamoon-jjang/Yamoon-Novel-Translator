@@ -1410,7 +1410,7 @@ def test_finished_book_grows_the_shared_glossary_and_next_book_pulls_it(qt_app,s
     root,_=sandbox; started=[]
     monkeypatch.setattr(ui,'TranslationWorker',_scripted_worker_class(started,[('completed',0,0)]))
     w,calls=_speech_window(monkeypatch,root,'')          # glossary has 左京/李萱诗/白颖
-    w.auto_speech.setChecked(False)
+    w.auto_speech.setChecked(False); w.use_common.setChecked(True)   # v2.8.0.4: off by default, this test is about the feature
     monkeypatch.setattr(ui.QMessageBox,'information',lambda *a,**k:None)
     try:
         w.start_translation()
@@ -1532,6 +1532,7 @@ def test_full_shared_glossary_tells_the_user_to_tidy_up(qt_app,sandbox,monkeypat
     from PySide6.QtWidgets import QDialog, QLabel, QPushButton
     root,_=sandbox
     w,_=_speech_window(monkeypatch,root,'')          # glossary has 左京/李萱诗/白颖
+    w.use_common.setChecked(True)                    # v2.8.0.4: off by default, this test is about the feature
     monkeypatch.setattr(ct,'MAX_PER_LANG',2)
     seen={}
     def fake_exec(d):

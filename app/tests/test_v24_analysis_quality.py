@@ -28,6 +28,7 @@ BOOK = '\n\n'.join(
 def test_shared_entries_are_candidates_and_only_confirmed_ones_are_added(qt_app, sandbox, monkeypatch):
     root, _ = sandbox
     w = _window(monkeypatch)
+    w.use_common.setChecked(True)      # v2.8.0.4: off by default, this test is about the feature
     ct.add('zh', {'慢慢': '만만', '秦岚': '진란', '杨过': '양과'}, ui.DATA_DIR)
     prompts = []
 
