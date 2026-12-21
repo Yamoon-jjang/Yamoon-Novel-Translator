@@ -28,6 +28,7 @@ BOOK = '\n\n'.join(
 def test_shared_entries_are_candidates_and_only_confirmed_ones_are_added(qt_app, sandbox, monkeypatch):
     root, _ = sandbox
     w = _window(monkeypatch)
+    w.use_common.setChecked(True)  # test enabled feature, independent of default
     ct.add('zh', {'慢慢': '만만', '秦岚': '진란', '杨过': '양과'}, ui.DATA_DIR)
     prompts = []
 
@@ -55,6 +56,7 @@ def test_shared_entries_are_candidates_and_only_confirmed_ones_are_added(qt_app,
 def test_speech_names_never_include_unconfirmed_shared_entries(qt_app, sandbox, monkeypatch):
     root, _ = sandbox
     w = _window(monkeypatch)
+    w.use_common.setChecked(True)  # test enabled feature, independent of default
     ct.add('zh', {'慢慢': '만만', '小葵': '샤오쿠이'}, ui.DATA_DIR)
     p = root / 'book.txt'; p.write_text(BOOK, encoding='utf-8')
     try:
