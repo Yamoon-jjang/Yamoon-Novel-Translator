@@ -12,10 +12,10 @@ from .hidden_marks import strip as strip_marks, restore as restore_marks
 from .config import DATA_DIR, load_json, save_json
 from .textio import atomic_write_text
 from .providers.base import TranslationRequest, ProviderError, ErrorKind, TranslationCancelled
-from .refinement_links import find_reference, reference_guidance, reference_summary, record_translation, GUIDANCE_MAX, guidance_counts, guidance_tables
+from .refinement_links import find_reference, reference_guidance, reference_summary, record_translation, GUIDANCE_MAX, guidance_counts, guidance_tables, protected_terms
 from .validation import dialogue_shift_run, SHIFT_RUN_MIN
 from .punctuation import korean_punctuation
-from .refinement_content import bigrams, likeness, hold_reason, doubt_reason
+from .refinement_content import bigrams, likeness, hold_reason, doubt_reason, direct_name_change
 from .result_names import translation_state, translation_sibling
 
 _ID = re.compile(r'(?m)^<P([0-9]{6})>[ \t]*\r?\n')
@@ -413,7 +413,10 @@ def estimate_run(source: Path, provider_name: str = 'local', model: str = '', ma
     text, _ = read_txt(Path(source), 'ko')
     paragraphs = split_paragraphs(text)
     max_chars = default_max_chars(provider_name)
-    groups = group_paragraphs(paragraphs, max_chars, max_items)
+    from .book_overview import strict_summary_pids
+    protected = strict_summary_pids(paragraphs)
+    groups = [g for g in group_paragraphs(paragraphs, max_chars, max_items)
+              if any(p.pid not in protected for p in g)]
     done = 0
     try:
         digest = sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
@@ -427,7 +430,7 @@ def estimate_run(source: Path, provider_name: str = 'local', model: str = '', ma
     except Exception:
         done = 0
     left = len(groups)
-    if done and paragraphs:
+    if done and paragraphs and groups:
         left = max(1, round(len(groups) * max(0, len(paragraphs) - done) / len(paragraphs)))
     return {'paragraphs': len(paragraphs), 'requests': len(groups), 'done': min(done, len(paragraphs)),
             'requests_left': left, 'chars': len(text)}
@@ -993,12 +996,13 @@ def guard_paragraphs(parts, bodies, book=None) -> dict:
     return held
 
 
-def assemble(paragraphs, completed, punct=None, quote_style='straight'):
-    """punct=None: the bodies exactly as stored (the raw edit, as before v2.6.2)."""
+def assemble(paragraphs, completed, punct=None, quote_style='straight', protected=()):
+    """punct=None: the bodies exactly as stored; explicit metadata stays verbatim."""
     if punct is None:
-        return ''.join(p.prefix_before + restore_marks(p.text, completed.get(str(p.pid), p.text)) + p.separator_after for p in paragraphs)
-    return ''.join(p.prefix_before + finalize_body(p.text, completed.get(str(p.pid), p.text), punct, quote_style)
-                   + p.separator_after for p in paragraphs)
+        return ''.join(p.prefix_before + (p.text if p.pid in protected else restore_marks(
+            p.text, completed.get(str(p.pid), p.text))) + p.separator_after for p in paragraphs)
+    return ''.join(p.prefix_before + (p.text if p.pid in protected else finalize_body(
+        p.text, completed.get(str(p.pid), p.text), punct, quote_style)) + p.separator_after for p in paragraphs)
 
 
 _SOURCE_LABEL = {'translation': '번역 기록', 'analysis': '샘플 분석', 'none': '없음'}
@@ -1043,7 +1047,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     provider_name = str(getattr(provider, 'name', ''))
     if max_chars is None:
         max_chars = default_max_chars(provider_name)
-    groups = group_paragraphs(paragraphs, max_chars, max_items)
+    from .book_overview import strict_summary_pids
+    protected = strict_summary_pids(paragraphs)
+    groups = [g for g in group_paragraphs(paragraphs, max_chars, max_items)
+              if any(p.pid not in protected for p in g)]
     analysis_provider,analysis_model,analysis_key = analysis_engine or (provider,model,key)
     digest = sha256(text.encode('utf-8','surrogatepass')).hexdigest()
     identity = job_identity(digest, provider_name, model, max_chars, max_items)
@@ -1077,6 +1084,9 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 state['completed'] = {str(k):v for k,v in old.get('completed',{}).items()
                                       if isinstance(v,str) and v.strip() and not is_refusal_notice(v, by_pid.get(str(k),''))}
                 state['issues'] = {str(k):str(v) for k,v in old.get('issues',{}).items()}
+                notes = old.get('name_notes')
+                if isinstance(notes, dict):
+                    state['name_notes'] = {str(k):str(v) for k,v in notes.items() if str(k) in state['completed']}
                 # Time already spent on this book in earlier runs (stopped and resumed).
                 state['elapsed']=float(old.get('elapsed') or 0.0)
                 if old.get('finished'):
@@ -1167,7 +1177,18 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         _save_state(cp, state)
     valid_ids = {str(p.pid) for p in paragraphs}
     state['completed']={k:v for k,v in state['completed'].items() if k in valid_ids}
+    if 'name_notes' in state:
+        state['name_notes'] = {k:v for k,v in state['name_notes'].items() if k in state['completed']}
     by_text = {str(p.pid): p.text for p in paragraphs}
+    previous_done = sum(int(k) not in protected for k in state['completed'])
+    # These are intentional no-op successes, not retryable failures. Preserve the
+    # original rather than any earlier edit of a definitively identified metadata box.
+    for pid in protected:
+        k = str(pid)
+        state['completed'][k] = by_text[k]
+        state['issues'].pop(k, None)
+        state.get('name_notes', {}).pop(k, None)
+    stats['protected'] = len(protected)
     for k, v in state['completed'].items():          # paragraphs kept from an earlier run
         stats['identical' if same_result(by_text.get(k, ''), v) else 'changed'] += 1
     try:
@@ -1177,7 +1198,9 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     log(('===== 이어서 시작 · ' if resuming else '===== 재정비 시작 · ')
                    + f'{source.name} · {size_mb:,.1f}MB · {len(paragraphs):,}문단 · 윤문 요청 {len(groups):,}묶음'
                    + f' · {provider_name} {model}'
-                   + (f' · 이미 다듬은 {len(state["completed"]):,}문단' if state['completed'] else ''))
+                   + (f' · 이미 다듬은 {previous_done:,}문단' if previous_done else ''))
+    if protected:
+        log(f'작품 소개·간략 요약 {len(protected):,}문단 · 윤문 요청 없이 원문 보존 (동일 문단에 포함)')
     publish()
     carried_from = str(state.pop('carried_from', '') or '')
     if carried and carried_from and is_unfinished_result(carried_from):
@@ -1185,8 +1208,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
               ' · 끝나면 미완료본의 재정비 결과(.ko.partial.refined.txt)는 지워도 됨')
     elif carried:
         event(f'TXT가 바뀌었지만 그대로인 {len(state["completed"]):,}문단은 이전 실행에서 다듬은 것을 이어서 사용 · 바뀐 문단만 다시 다듬음')
-    elif state['completed'] and not old.get('finished'):
-        event(f'이전 실행에서 다듬은 {len(state["completed"]):,}문단은 건너뛰고 이어서 진행')
+    elif previous_done and not old.get('finished'):
+        event(f'이전 실행에서 다듬은 {previous_done:,}문단은 건너뛰고 이어서 진행')
     residue_before = _residue_paragraphs(paragraphs)
 
     # Reference table: the translation's own speech table and glossary when this TXT is
@@ -1217,7 +1240,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             state['guidance_source'] = 'translation'
             event('번역 기준표 사용 · ' + reference_summary(ref))
         else:
-            state['guidance'] = prepare_guidance(paragraphs,analysis_provider,analysis_model,analysis_key,stop=stop,event=event)
+            state['guidance'] = (prepare_guidance(paragraphs,analysis_provider,analysis_model,analysis_key,stop=stop,event=event)
+                                 if groups else '')
             state['guidance_source'] = 'analysis' if state['guidance'] else 'none'
             if stop():
                 save()
@@ -1236,6 +1260,10 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     # speakers of the sample analysis's 말투표 when this TXT has no translation record.
     guard_names = list(dict.fromkeys(names + [n for row in guidance_tables(guidance)[0] for n in row[:2]
                                               if len(n) >= 2 and _HANGUL_CHAR.search(n)]))
+    # Extra terms are exclusively local; retain the old prompt and broad review limits.
+    local_terms = set(protected_terms(ref)) if confirmed and ref else set()
+    local_speakers = {str(row.get(key) or '').strip() for row in ((ref or {}).get('speech') or [])
+                      if isinstance(row, dict) for key in ('speaker','listener')} if confirmed else set()
     # The window shows this table at once (v2.6.2 보완 3), not only after the run ends.
     stats['guidance'] = guidance
     stats['guidance_source'] = state.get('guidance_source', 'none')
@@ -1255,6 +1283,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             continue
         stats['group'] = index + 1
         first_ask = [True]       # later asks for this group (halves, single paragraphs) are retries
+        name_retried = set()     # at most one isolated name-protection retry per paragraph in this group
         publish()
         # The context before the group is the text as already edited (v2.6.2), so a group goes
         # on in the voice of the edited lines before it; the original where none was kept.
@@ -1264,6 +1293,8 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         following = ''.join(p.text + p.separator_after for p in paragraphs[next_index:next_index+5])
         def request(ps):
             system,user = refinement_prompt(ps,previous,following,guidance,confirmed)
+            if any(p.pid in name_retried for p in ps):
+                user = user.replace('\n교정 대상:', '\n이번 재요청에서는 원고의 인물명 표기를 한 글자도 바꾸지 마세요.\n교정 대상:', 1)
             event(f'윤문 요청 중 · {ps[0].pid}~{ps[-1].pid}문단 · {getattr(provider,"name","AI")}')
             # 'edit' + the paragraph IDs: a local LLM is held to every ID (structured output).
             if not first_ask[0]:
@@ -1449,6 +1480,28 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                     publish()
                     return
                 parts = [p for p, _ in keep]; bodies = [b for _, b in keep]
+            # Do not let a fluent model's SAME response override clear, anchored changes
+            # of confirmed speakers. An ambiguous term change is only reported; the old
+            # validation remains authoritative.
+            name_checks = {p.pid: direct_name_change(p.text, b, local_terms, local_speakers)
+                           for p, b in zip(parts, bodies)} if local_terms else {}
+            blocked = {pid: why for pid, (why, hard) in name_checks.items() if hard}
+            if blocked:
+                for p in parts:
+                    if p.pid not in blocked or stop():
+                        continue
+                    if p.pid in name_retried:
+                        state['issues'][str(p.pid)] = blocked[p.pid] + ' · 원문 보존'
+                        log(f'확정 인물명 보호 · {p.pid:,}문단 재요청 후에도 변경 · 원문 보존')
+                    else:
+                        name_retried.add(p.pid)
+                        event(f'확정 인물명 보호 · {p.pid:,}문단만 재요청 ({blocked[p.pid]})')
+                        recover([p])
+                keep = [(p, b) for p, b in zip(parts, bodies) if p.pid not in blocked]
+                if not keep or stop():
+                    publish()
+                    return
+                parts = [p for p, _ in keep]; bodies = [b for _, b in keep]
             original = strip_marks('\n'.join(p.text for p in parts))   # never sent to the model
             rewritten = '\n'.join(bodies)
             reason = review_reason(parts, bodies, names)
@@ -1497,6 +1550,12 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             for p, body in zip(parts, bodies):
                 state['completed'][str(p.pid)] = body
                 state['issues'].pop(str(p.pid), None)
+                note, hard = name_checks.get(p.pid, ('', False))
+                if note and not hard:
+                    state.setdefault('name_notes', {})[str(p.pid)] = note
+                    log(f'표기 변경 참고 · {p.pid:,}문단 · {note} · 검증 결과 유지')
+                else:
+                    state.get('name_notes', {}).pop(str(p.pid), None)
                 changed_now += not same_result(p.text, body)
             stats['changed'] += changed_now; stats['identical'] += len(parts) - changed_now
             stats['run_changed'] += changed_now; stats['run_identical'] += len(parts) - changed_now
@@ -1527,7 +1586,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         log(_stop_line(state, paragraphs, elapsed()))
         return {'status':'stopped','done':len(state['completed']),'total':len(paragraphs),
                 'issues':len(state['issues']),'seconds':elapsed()}
-    result=assemble(paragraphs,state['completed'],punct,quote_style)
+    result=assemble(paragraphs,state['completed'],punct,quote_style,protected)
     if not result:
         raise ValueError('교정 결과가 비어 있습니다.')
     atomic_write_text(output,result,backup_existing=False)
@@ -1535,7 +1594,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         # The refined TXT keeps the translation's reference table (v2.6.1): refining it again,
         # or a copy of it, uses the confirmed speech table and names, not a sample guess.
         try:
-            record_translation(output, result, ref.get('speech'), {n: n for n in names},
+            record_translation(output, result, ref.get('speech'), {n: n for n in protected_terms(ref)},
                                str(ref.get('source') or ''), links_root)
         except Exception:
             pass
@@ -1554,9 +1613,15 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
            f'기준표 출처: {source_label}',
            f'한자·가나가 남은 문단: 재정비 전 {residue_before}개 → 재정비 후 {residue_after}개',
            '검증 실패 또는 모델 오류가 난 문단은 원문 그대로 보존했습니다.']
+    if protected:
+        lines.append(f'의도적 보호 {len(protected)}문단 (원문과 동일 문단에 포함 · 윤문 요청 및 재시도 제외)')
     if preserved:
         lines.append('같은 TXT와 같은 윤문 엔진으로 다시 시작하면, 이 결과 파일을 손대지 않은 경우 보존한 문단만 다시 시도합니다.')
     lines += [f'문단 {k}: {v}' for k,v in sorted(state['issues'].items(),key=lambda kv:int(kv[0]))]
+    notes = state.get('name_notes', {})
+    if notes:
+        lines += ['', '--- 확정 표기 변경 참고 (오탐 가능 · 기존 검증 통과 · 자동 재시도 대상 아님) ---']
+        lines += [f'문단 {k}: {v}' for k,v in sorted(notes.items(),key=lambda kv:int(kv[0])) if k in state['completed']]
     if guidance:
         lines += ['', '--- 윤문에 쓴 기준표 ---', guidance]
     atomic_write_text(report,'\n'.join(lines))
@@ -1578,4 +1643,4 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             'issues':len(state['issues']), 'seconds':elapsed(),
             'guidance_source':state.get('guidance_source','none'), 'guidance':guidance,
             'residue_before':residue_before, 'residue_after':residue_after,
-            'retry_available':preserved}
+            'retry_available':preserved, 'protected':len(protected)}

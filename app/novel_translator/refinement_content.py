@@ -135,3 +135,66 @@ def doubt_reason(original: str, body: str, names=()) -> str:
             and likeness(o_bi, b_bi) < DOUBT_LIKENESS:
         return '내용 차이 큼'
     return ''
+
+
+# A deliberately narrow direct replacement check. A missing name alone is NOT an error:
+# literary editing may use a pronoun, omit a repeated subject or change a particle.
+# Only a single aligned Hangul word occupying the same grammatical slot, with unchanged
+# neighbouring words, is considered here. The confirmed speech table provides stronger
+# evidence that a glossary value is a person's name rather than a common noun.
+_NAME_WORD = re.compile(r'[가-힣]+|[^\s가-힣]+')
+_NAME_PARTICLES = ('에게서', '한테서', '에게', '한테', '께서', '께', '이랑',
+                   '으로', '은', '는', '이', '가', '을', '를', '의', '과', '와', '도', '만', '로')
+# These are ordinary Korean substitutions, not evidence of a renamed character.
+_NON_NAME_REPLACEMENTS = frozenset(('그', '그녀', '그들', '자신', '자기', '저', '나', '너',
+                                  '당신', '우리', '본인', '그분', '이분', '저분', '누군가'))
+
+
+def direct_name_change(original: str, body: str, terms, speakers=()) -> tuple[str, bool]:
+    """Return (reason, hard) for a high-evidence substitution, not general absence.
+
+    Hard protection requires the original to occur both in the confirmed glossary and
+    in the translation's speech table. Other confirmed terms are diagnostic only,
+    without imposing a new rejection or model request. Standalone Korean texts/guessed names are never hardened.
+    """
+    if not terms or original == body:
+        return '', False
+    from difflib import SequenceMatcher
+    from .refinement_analysis import _STOP, _ADDRESS  # existing person-candidate exclusions
+    a, b = _NAME_WORD.findall(original or ''), _NAME_WORD.findall(body or '')
+    if min(len(a), len(b)) < 3 or max(len(a), len(b)) > 500:
+        return '', False
+    ops = SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    soft = ''
+    for idx, (tag, i, j, k, l) in enumerate(ops):
+        if tag != 'replace' or j-i != 1 or l-k != 1:
+            continue
+        # Anchor on both sides; at a paragraph edge require at least two adjacent
+        # unchanged tokens. Do not guess an alignment across a rewritten passage.
+        left = ops[idx-1][2]-ops[idx-1][1] if idx and ops[idx-1][0] == 'equal' else 0
+        right = ops[idx+1][2]-ops[idx+1][1] if idx+1 < len(ops) and ops[idx+1][0] == 'equal' else 0
+        if not ((left and right) or (i == k == 0 and right >= 2) or
+                (j == len(a) and l == len(b) and left >= 2)):
+            continue
+        old, new = a[i], b[k]
+        for particle in _NAME_PARTICLES:
+            if not old.endswith(particle) or not new.endswith(particle):
+                continue
+            before, after = old[:-len(particle)], new[:-len(particle)]
+            if (before not in terms or not 2 <= len(before) <= 8 or
+                    not 2 <= len(after) <= 8 or not _HANGUL.fullmatch(after[0]) or
+                    not all(_HANGUL.fullmatch(ch) for ch in after) or
+                    before in _STOP or before in _ADDRESS or before in _NON_NAME_REPLACEMENTS or
+                    after in _STOP or after in _ADDRESS or after in _NON_NAME_REPLACEMENTS or
+                    before in after or after in before):
+                continue
+            # An unrelated unknown word could be a legitimate title/paraphrase.
+            # A known alternate name or a one-syllable substitution is much stronger.
+            near = len(before) == len(after) and sum(x != y for x,y in zip(before,after)) == 1
+            if not (after in terms or after in speakers or near):
+                continue
+            why = f'확정 표기 직접 변경 의심({before}→{after})'
+            if before in speakers and (after in speakers or near):
+                return why, True
+            soft = soft or why
+    return soft, False

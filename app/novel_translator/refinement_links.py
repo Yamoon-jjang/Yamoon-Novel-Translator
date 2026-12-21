@@ -18,6 +18,8 @@ from .config import DATA_DIR, load_json, save_json
 FILENAME = 'refinement_links.json'
 MAX_LINKS = 400
 MAX_TERMS = 120
+# Only for local checks; the reference prompt keeps its existing caps.
+MAX_PROTECTED_TERMS = 2000
 GUIDANCE_MAX = 3000
 
 
@@ -66,6 +68,8 @@ def record_translation(result_path, text: str, speech_rows, terms: dict | None,
         entry = {'path': _path_key(result_path), 'sha256': text_digest(text),
                  'source': str(source_name or '')[:200], 'speech': rows,
                  'names': names[:MAX_TERMS], 'saved': int(time.time())}
+        if len(names) > MAX_TERMS:
+            entry['protected_terms'] = names[:MAX_PROTECTED_TERMS]
         if source_sha:
             entry['source_sha'] = str(source_sha)   # v2.7.7.0: finds the book's translation time
         if job_uid:
@@ -132,6 +136,16 @@ def find_reference(path, text: str, root: Path | None = None) -> dict | None:
         return None
     # Legacy unbound references retain their historical path-edit behavior.
     return exact
+
+
+def protected_terms(ref: dict | None) -> list[str]:
+    """The book's own confirmed terms for narrow local checks, never prompt expansion."""
+    if not ref:
+        return []
+    extra = ref.get('protected_terms')
+    names = ref.get('names')
+    values = (names if isinstance(names, list) else []) + (extra if isinstance(extra, list) else [])
+    return list(dict.fromkeys(n for n in values if isinstance(n, str) and 0 < len(n) <= 40))[:MAX_PROTECTED_TERMS]
 
 
 def reference_guidance(ref: dict | None) -> str:

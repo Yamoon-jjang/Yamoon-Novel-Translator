@@ -354,3 +354,28 @@ def test_pause_button_pauses_and_resumes_the_running_worker(qt_app,sandbox,monke
         assert not w.pause_btn.isEnabled() and w.pause_btn.text()=='일시정지' and not w._user_paused
     finally:
         w.close()
+
+
+def test_shared_glossary_default_opt_in_persists_and_reset_disables(qt_app, sandbox):
+    root, cfg = sandbox
+    from novel_translator import common_terms
+    common_terms.replace('zh', {'左京':'좌경'}, ui.DATA_DIR)
+    w=ui.MainWindow()
+    try:
+        assert not w.use_common.isChecked()
+        assert w._common_terms_for_job()=={}
+        w.use_common.setChecked(True)
+        assert json.loads((cfg/'app.json').read_text(encoding='utf-8'))['common_terms'] is True
+        assert w._common_terms_for_job()=={'左京':'좌경'}
+    finally:
+        w.close()
+    w=ui.MainWindow()
+    try:
+        assert w.use_common.isChecked()
+        w._reset_settings()
+        assert not w.use_common.isChecked()
+        assert json.loads((cfg/'app.json').read_text(encoding='utf-8'))['common_terms'] is False
+        assert common_terms.load('zh',ui.DATA_DIR)=={'左京':'좌경'}
+        assert w._common_terms_for_job()=={}
+    finally:
+        w.close()

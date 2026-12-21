@@ -446,6 +446,42 @@ def summary_pids(paragraphs) -> set[int]:
     return out
 
 
+def strict_summary_pids(paragraphs) -> set[int]:
+    """Only complete, explicitly delimited result boxes at the very start.
+
+    Unlike the older protective post-check, skipping an edit request requires exact
+    standalone marker lines, a matching end and no nested/conflicting marker. Do not
+    infer a box from text that merely quotes a marker or contains it later in the book.
+    """
+    paras = list(paragraphs or [])
+    out, i = set(), 0
+    markers = set(HEADS + TAILS)
+    for head, tail in ((INTRO_HEAD, INTRO_TAIL), (SUMMARY_HEAD, SUMMARY_TAIL)):
+        if i >= len(paras):
+            break
+        opening = str(getattr(paras[i], 'text', '')).lstrip('\ufeff').strip()
+        if opening != head:
+            continue
+        box = {paras[i].pid}
+        for j in range(i+1, min(len(paras), i+400)):
+            line = str(getattr(paras[j], 'text', '')).strip()
+            if line == tail:
+                box.add(paras[j].pid)
+                out.update(box)
+                i = j + 1
+                break
+            if line in markers:
+                return out
+            # An inline marker is not a delimiter. If present, play safe and use
+            # the old workflow rather than omitting potentially genuine prose.
+            if any(mark in line for mark in markers):
+                return out
+            box.add(paras[j].pid)
+        else:
+            return out
+    return out
+
+
 def result_info(size_bytes: int, body: str) -> str:
     """'번역 결과 · 파일 크기 · 총 글자 수 · 단어' of the finished result file (the file is
     the basis: written only when the whole book is translated, never sent to the engine)."""

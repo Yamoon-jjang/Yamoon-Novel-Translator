@@ -1643,8 +1643,9 @@ class MainWindow(QMainWindow):
         self.use_common.setToolTip('번역이 끝날 때마다 이 책의 확정 용어 중 공용 용어집에 없는 것을 언어별로 쌓아 둡니다(이미 있는 항목은 바꾸지 않음).\n'
                                    '새 책은 인명·용어를 추출할 때 본문에 나오는 공용 항목을 먼저 가져오고(속편의 이름 유지), 나머지는 번역 중 참고 힌트로 씁니다.\n'
                                    '한자가 남은 표기·일반 단어·한 글자 원문은 쌓지 않습니다.')
-        try: self.use_common.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('common_terms',True)))
-        except Exception: self.use_common.setChecked(True)
+        try: self.use_common.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('common_terms',False)))
+        except Exception: self.use_common.setChecked(False)
+        self.use_common.toggled.connect(self._common_terms_toggled)
         self.common_btn=QPushButton('공용 용어집'); self.common_btn.clicked.connect(self._open_common_terms)
         cr.addWidget(self.use_common); cr.addWidget(self.common_btn); cr.addStretch(1); tv.addLayout(cr)
         self.terms_tab=self._scroll_page(terms); self.tabs.addTab(self.terms_tab,'확정 용어집'); self._common_pulled=[]
@@ -1851,7 +1852,7 @@ class MainWindow(QMainWindow):
             self.model.setCurrentIndex(0);self.mode.setCurrentIndex(self.mode.findData('balanced'));self.encoding.setCurrentIndex(0)
             self.lang_option.setCurrentIndex(0);self.include_sub.setChecked(False);self.batch_relation.setCurrentIndex(0);self.batch_memory_common.setChecked(False)
             self.book_memory.clear();self.term_table.setRowCount(0);self._set_speech_rows([])
-            for box,key,default in ((self.korean_punct,'korean_punctuation',True),(self.auto_terms,'auto_extract_terms',True)):
+            for box,key,default in ((self.korean_punct,'korean_punctuation',True),(self.auto_terms,'auto_extract_terms',True),(self.use_common,'common_terms',False)):
                 box.blockSignals(True); box.setChecked(bool(cfg.get(key,default))); box.blockSignals(False)
             self.quote_style.blockSignals(True)
             qi=self.quote_style.findData(str(cfg.get('quote_style','straight'))); self.quote_style.setCurrentIndex(qi if qi>=0 else 0)
@@ -3566,6 +3567,12 @@ class MainWindow(QMainWindow):
         left=int(getattr(self.worker,'leftover_count',0) or 0)
         self.on_worker_issue(f'문장 점검 · 문장 스타일 {style} · 번역투 표현 {total:,}개 (한글 1,000자당 {rate:.1f})'+(f' · {top}' if top else '')
                              +(' · 미번역 문단 있음' if status=='partial' or left else ' · 미번역 없음'))
+
+    def _common_terms_toggled(self, on: bool):
+        try:
+            cfg=load_json(CONFIG_DIR/'app.json'); cfg['common_terms']=bool(on); save_json(CONFIG_DIR/'app.json',cfg)
+        except Exception as exc:
+            self.status.setText(f'공용 용어집 설정 저장 실패: {exc}')
 
     def _common_enabled(self) -> bool:
         return hasattr(self,'use_common') and self.use_common.isChecked()
