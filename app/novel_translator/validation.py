@@ -225,15 +225,32 @@ _OMISSION_NOTE_RE = re.compile(
 _SOURCE_OMISSION_RE = re.compile(r'略|删|刪|伏字|検閲|審查|审查|\b(?:omit\w*|redact\w*|censor\w*|snip(?:ped)?|cut)\b', re.I)
 
 
+# The source's own bracketed notice ("【データは削除されました】", "[Message deleted]") rendered as
+# one: accepted only when a bracket of the source holds a word of the SAME meaning, so an
+# omission note a model slips in is still caught.
+_SOURCE_BRACKET_RE = re.compile(r'[\(\[（［【〔〈《<「『]([^\)\]）］】〕〉》>」』\n]{1,200})[\)\]）］】〕〉》>」』]')
+_NOTE_MEANINGS = (
+    (re.compile(r'삭제|removed', re.I), re.compile(r'削除|消去|抹消|注销|註銷|\b(?:delet|remov|eras)\w*', re.I)),
+    (re.compile(r'편집'), re.compile(r'编辑|編輯|編集|\bedit\w*', re.I)),
+    (re.compile(r'검열'), re.compile(r'屏蔽|检阅|檢閱|閲兵|\b(?:inspect|block)\w*', re.I)),
+    (re.compile(r'생략|중략'), re.compile(r'割愛|以下同|\bskip\w*', re.I)),
+)
+
+
+def _omission_note_unsourced(src: str, out: str) -> bool:
+    notes = [m.group(0) for m in _OMISSION_NOTE_RE.finditer(out)]
+    if not notes or _SOURCE_OMISSION_RE.search(src):
+        return False
+    inside = '\n'.join(_SOURCE_BRACKET_RE.findall(src))
+    return any(not any(ko.search(n) and orig.search(inside) for ko, orig in _NOTE_MEANINGS) for n in notes)
+
+
 def has_unsourced_omission_note(source: str, output: str) -> bool:
     """An omission/censorship note in a paragraph whose own source has no such note."""
     src = parse_tagged_translation(source or ''); out = parse_tagged_translation(output or '')
     if not src or not out:
-        if _SOURCE_OMISSION_RE.search(TAG_RE.sub('',source or '')):
-            return False
-        return bool(_OMISSION_NOTE_RE.search(TAG_RE.sub('',output or '')))
-    return any(_OMISSION_NOTE_RE.search(body) and not _SOURCE_OMISSION_RE.search(src.get(pid, ''))
-               for pid, body in out.items())
+        return _omission_note_unsourced(TAG_RE.sub('',source or ''), TAG_RE.sub('',output or ''))
+    return any(_omission_note_unsourced(src.get(pid, ''), body) for pid, body in out.items())
 
 
 _JA_RUN=re.compile(r'[ぁ-ゟ゠-ヿ一-龥々〆ー]{14,}')

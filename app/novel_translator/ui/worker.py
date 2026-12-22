@@ -2062,6 +2062,25 @@ class TranslationWorker(QThread):
             return f'미완료 {count:,}청크 (아직 번역 전)'
         return f'미완료 {count:,}청크'
 
+    @staticmethod
+    def _backup_results(db, project_id: int) -> int:
+        """Names were just renamed in the saved translation: keep a dated copy of this job's
+        result files before they are written again (only then, never on ordinary saves)."""
+        import shutil
+        made = 0
+        try:
+            stamp = time.strftime('%Y%m%d_%H%M%S')
+            for path in db.owned_output_paths(project_id):
+                backup = path.with_name(path.name+f'.before_{stamp}.bak')
+                try:
+                    if path.is_file() and not backup.exists():
+                        shutil.copy2(path, backup); made += 1
+                except OSError:
+                    pass
+        except Exception:
+            pass      # a copy that cannot be made never stops the job
+        return made
+
     def _carry_renamed_terms(self, db, sha: str, fingerprint: str, settings_key: str) -> None:
         """Only the Korean side of confirmed terms changed since this book was translated
         (좌경 → 쭤징): rename it in the stored translations and keep the book, instead of
@@ -2085,11 +2104,12 @@ class TranslationWorker(QThread):
             if old_fp != row['job_fingerprint']:
                 return            # other settings changed too: not a pure rename
             n = db.rename_in_translations(int(row['id']), renames)
+            saved = self._backup_results(db, int(row['id'])) if n else 0
             db.rekey_project(int(row['id']), fingerprint, settings_key)
             pairs = ', '.join(f'{a}→{b}' for a, b in list(renames.items())[:6]) + (' …' if len(renames) > 6 else '')
             skipped = int(getattr(db, 'last_rename_skipped', 0) or 0)
             kept = f' · 다른 낱말의 일부로 보이는 {skipped:,}곳(예: 하늘색)은 그대로 둠' if skipped else ''
-            self.issue.emit(f'확정 용어 이름 변경 · 다시 번역하지 않고 저장된 번역에 반영: {pairs} ({n:,}곳){kept} · 이전 결과 파일은 백업됩니다')
+            self.issue.emit(f'확정 용어 이름 변경 · 다시 번역하지 않고 저장된 번역에 반영: {pairs} ({n:,}곳){kept}'+(' · 이전 결과 파일은 .bak으로 백업함' if saved else ''))
             self._rename_common_terms(old_terms)
         except Exception as e:
             self.issue.emit(f'이름 변경 반영 생략 · {type(e).__name__}: {e}')
@@ -2205,7 +2225,8 @@ class TranslationWorker(QThread):
         if latest is None or int(latest['id']) != old_id:
             raise ValueError('selected job no longer belongs to this source revision')
         if info.get('renames'):
-            db.rename_in_translations(old_id, dict(info['renames']))
+            if db.rename_in_translations(old_id, dict(info['renames'])):
+                self._backup_results(db, old_id)
         db.rekey_project(old_id, self._fingerprint(), self._settings_key())
 
     def _rename_common_terms(self, old_terms: dict) -> None:
