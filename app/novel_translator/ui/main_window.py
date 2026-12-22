@@ -109,6 +109,32 @@ def _call_until_cancelled(provider, request, secret, cancelled):
     return box['resp']
 
 
+ANALYSIS_RETRY_WAITS = (5, 20)     # seconds
+ANALYSIS_RETRY_MAX_WAIT = 60
+
+
+def _call_analysis(provider, request, secret, cancelled, *, last: bool, notify):
+    """_call_until_cancelled for the glossary / speech table, asking again after a temporary
+    server error or a per-minute limit: one such error left the whole book without them.
+    Only the last engine of the list waits (an earlier one hands over at once, as before); a
+    local server that is off or silent was already waited for and is not asked again."""
+    from ..providers.base import ProviderError, ErrorKind, TranslationCancelled
+    for wait in ANALYSIS_RETRY_WAITS+(None,):
+        try:
+            return _call_until_cancelled(provider,request,secret,cancelled)
+        except ProviderError as e:
+            local_dead=getattr(provider,'name','')=='local' and not any(x in str(e) for x in ('일시 오류','끊겼'))
+            if wait is None or not last or local_dead or e.kind not in (ErrorKind.TRANSIENT,ErrorKind.RATE_LIMIT):
+                raise
+            wait=min(ANALYSIS_RETRY_MAX_WAIT,max(wait,float(e.retry_after or 0)))
+            notify(f'일시 오류({e.kind.value}) · {wait:.0f}초 뒤 다시 요청')
+            until=time.monotonic()+wait
+            while time.monotonic()<until:
+                if cancelled():
+                    raise TranslationCancelled('사용자 취소')
+                time.sleep(0.1)
+
+
 def analysis_step(stage: str) -> str:
     """v2.7.7.0: the step an analysis is on, for the line beside the moving bar
     ("② 말투표 만드는 중 2/3묶음"): which part of the work, not only that something runs."""
@@ -318,7 +344,7 @@ class SpeechExtractThread(QThread):
 
         def analyse(system, user, what, local=None, scene=None):
             nonlocal requests
-            for provider_id,secret,model,endpoint,opts in self.engines:
+            for engine_index,(provider_id,secret,model,endpoint,opts) in enumerate(self.engines):
                 if self._cancelled():
                     return None
                 try:
@@ -328,10 +354,11 @@ class SpeechExtractThread(QThread):
                                     +(' · 앞 엔진: '+errors[-1] if errors else ''))
                     as_json=provider_id=='local' and local is not None
                     sys_p,user_p=local if as_json else (system,user)
-                    resp=_call_until_cancelled(_make_provider(provider_id,endpoint,opts),
+                    resp=_call_analysis(_make_provider(provider_id,endpoint,opts),
                         TranslationRequest(model,sys_p,user_p,timeout=40,purpose='json' if as_json else 'analysis',cancel=self._cancelled,
                                            max_output=SPEECH_ANSWER_TOKENS,partial_ok=True),
-                        secret,self._cancelled)
+                        secret,self._cancelled,last=engine_index==len(self.engines)-1,
+                        notify=lambda t,w=what,l=label: self.attempt_failed.emit(f'{w} · {l} · {t}'))
                     if self._cancelled():
                         return None
                     if scene_mode and scene is not None:
@@ -597,16 +624,17 @@ class TermExtractThread(QThread):
             return self._run_expanded_terms()
         from ..providers.base import TranslationRequest
         errors=[]
-        for provider_id,secret,model,endpoint,options in self.engines:
+        for engine_index,(provider_id,secret,model,endpoint,options) in enumerate(self.engines):
             if self._cancelled():
                 self.done.emit(False,'사용자 취소'); return
             try:
                 provider=_make_provider(provider_id,endpoint,options)
                 self.stage.emit(f'{ENGINE_LABELS.get(provider_id,provider_id)} 요청 중'+(' · 앞 엔진: '+errors[-1][:60] if errors else ''))
                 user=self.user_local if (provider_id=='local' and self.user_local and not self.parse) else self.user
-                resp=_call_until_cancelled(provider,
+                resp=_call_analysis(provider,
                     TranslationRequest(model,self.system,user,timeout=60,purpose='json',cancel=self._cancelled,partial_ok=True),
-                    secret,self._cancelled)
+                    secret,self._cancelled,last=engine_index==len(self.engines)-1,
+                    notify=lambda t,pid=provider_id: self.attempt_failed.emit(f'{ENGINE_LABELS.get(pid,pid)} · {t}'))
                 if self._cancelled():
                     self.done.emit(False,'사용자 취소'); return
                 rep={}
@@ -662,9 +690,11 @@ class TermExtractThread(QThread):
                     provider=providers[engine_index]
                     prompt=user_local if provider_id=='local' and user_local else user
                     requests+=1
-                    resp=_call_until_cancelled(provider,
+                    resp=_call_analysis(provider,
                         TranslationRequest(model,system,prompt,timeout=60,purpose='json',cancel=self._cancelled,
-                                           max_output=3072,partial_ok=True),secret,self._cancelled)
+                                           max_output=3072,partial_ok=True),secret,self._cancelled,
+                        last=engine_index==len(self.engines)-1,
+                        notify=lambda t,w=what,l=label: self.attempt_failed.emit(f'{w} · {l} · {t}'))
                     if self._cancelled():
                         self.done.emit(False,'사용자 취소'); return
                     rep={}
@@ -6918,9 +6948,12 @@ class MainWindow(QMainWindow):
 
     def _resume_same_file(self):
         self.on_worker_issue('▶ 자동 재개 · 같은 파일을 이어서 번역합니다')
-        self._force_restart=False
+        # Off for this one file only: the files after it still start over when the run is a
+        # [처음부터 다시] run (same as _retry_batch_file).
+        forced=self._force_restart; self._force_restart=False
         if self.input_mode=='folder':
-            self._start_next_batch_file(self._enabled_keys(),self._selected_model_id())
+            try: self._start_next_batch_file(self._enabled_keys(),self._selected_model_id())
+            finally: self._force_restart=forced
         else:
             self._start_one_worker(self.source_path,self.source_bytes,self.source_text,self.chunks,self._enabled_keys(),self._selected_model_id())
 

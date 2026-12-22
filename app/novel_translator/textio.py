@@ -358,6 +358,21 @@ def atomic_write_text(path: Path, text: str, encoding: str='utf-8-sig', newline:
     tmp.replace(path)
 
 
+# A virus scanner, a sync client or an editor can hold a result file for a moment (Windows).
+LOCKED_WAITS = (0.2, 0.5, 1.0, 1.5, 2.0)
+
+
+def _retry_locked(action) -> None:
+    import time
+    for wait in LOCKED_WAITS + (None,):
+        try:
+            return action()
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def atomic_write_owned_text(path: Path, text: str, expected_sha: str | None) -> None:
     """Publish a DB-reserved TXT. A new target is installed without overwriting a late arrival.
 
@@ -379,11 +394,15 @@ def atomic_write_owned_text(path: Path, text: str, expected_sha: str | None) -> 
         if expected_sha is None:
             # Windows rename is no-replace; POSIX rename is not. A same-directory
             # hard link publishes the already flushed bytes without clobbering.
-            try:
+            def install():
+                if os.path.lexists(path):      # arrived meanwhile: no use waiting
+                    raise FileExistsError(f'output appeared before publication: {path}')
                 if os.name == 'nt':
                     os.rename(tmp, path)
                 else:
                     os.link(tmp, path)
+            try:
+                _retry_locked(install)
             except FileExistsError:
                 raise
             except OSError as exc:
@@ -395,18 +414,20 @@ def atomic_write_owned_text(path: Path, text: str, expected_sha: str | None) -> 
                     raise exc
                 raise FileExistsError(f'output appeared before publication: {path}') from exc
         else:
-            try:
-                if not stat.S_ISREG(path.lstat().st_mode):
-                    raise FileExistsError(f'output changed before publication: {path}')
-                h = hashlib.sha256()
-                with path.open('rb') as f:
-                    for block in iter(lambda: f.read(1024 * 1024), b''):
-                        h.update(block)
-                if h.hexdigest() != expected_sha:
-                    raise FileExistsError(f'output changed before publication: {path}')
-            except FileNotFoundError as exc:
-                raise FileExistsError(f'output disappeared before publication: {path}') from exc
-            os.replace(tmp, path)
+            def swap():      # the bytes are checked again before every attempt
+                try:
+                    if not stat.S_ISREG(path.lstat().st_mode):
+                        raise FileExistsError(f'output changed before publication: {path}')
+                    h = hashlib.sha256()
+                    with path.open('rb') as f:
+                        for block in iter(lambda: f.read(1024 * 1024), b''):
+                            h.update(block)
+                    if h.hexdigest() != expected_sha:
+                        raise FileExistsError(f'output changed before publication: {path}')
+                except FileNotFoundError as exc:
+                    raise FileExistsError(f'output disappeared before publication: {path}') from exc
+                os.replace(tmp, path)
+            _retry_locked(swap)
     finally:
         try:
             tmp.unlink(missing_ok=True)

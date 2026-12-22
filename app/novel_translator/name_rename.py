@@ -99,24 +99,26 @@ def apply_counted(text: str, renames: dict[str, str]) -> tuple[str, int, int]:
         return text, 0, 0
     count = 0
     skipped = 0
-    # Longest old names first so 이훤시 is never hit through a shorter name.
-    for old in sorted(renames, key=len, reverse=True):
-        new = renames[old]
-        rx = re.compile('(?<![가-힣])' + re.escape(old) + '(' + '|'.join(_ALL_PARTICLES) + ')?([가-힣]?)')
-        def sub(m):
-            nonlocal count, skipped
-            p, nxt = m.group(1) or '', m.group(2) or ''
-            if not _attached_ok(p, nxt):
-                skipped += 1
-                return m.group(0)
-            count += 1
-            vowel = _final(new[-1]) == 0
-            if p and (not nxt or p != '이'):
-                p = _fix_particle(p, new[-1])     # a particle (also 과의, 은요): follow the new last syllable
-            elif p == '이' and nxt == '었' and vowel:
-                p, nxt = '', '였'                  # 좌경이었다 → 쭤지였다
-            elif not p and nxt == '였' and _final(new[-1]) > 0:
-                nxt = '이었'                       # 소희였다 → 소현이었다
-            return new + p + nxt
-        text = rx.sub(sub, text)
+    # Every name in ONE pass, longest first (이훤시 is never hit through a shorter name). One
+    # pass per name renamed the result of an earlier one again: 임우 ↔ 소청 made both 임우.
+    names = sorted(renames, key=len, reverse=True)
+    rx = re.compile('(?<![가-힣])(' + '|'.join(map(re.escape, names)) + ')(' + '|'.join(_ALL_PARTICLES) + ')?([가-힣]?)')
+
+    def sub(m):
+        nonlocal count, skipped
+        new = renames[m.group(1)]
+        p, nxt = m.group(2) or '', m.group(3) or ''
+        if not _attached_ok(p, nxt):
+            skipped += 1
+            return m.group(0)
+        count += 1
+        vowel = _final(new[-1]) == 0
+        if p and (not nxt or p != '이'):
+            p = _fix_particle(p, new[-1])     # a particle (also 과의, 은요): follow the new last syllable
+        elif p == '이' and nxt == '었' and vowel:
+            p, nxt = '', '였'                  # 좌경이었다 → 쭤지였다
+        elif not p and nxt == '였' and _final(new[-1]) > 0:
+            nxt = '이었'                       # 소희였다 → 소현이었다
+        return new + p + nxt
+    text = rx.sub(sub, text)
     return text, count, skipped
