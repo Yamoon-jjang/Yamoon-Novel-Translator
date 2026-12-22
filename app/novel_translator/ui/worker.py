@@ -144,6 +144,7 @@ class TranslationWorker(QThread):
         # if the model keeps misplacing paragraph IDs in them, the rest of the file goes back
         # to 12 (see _note_wide_request).
         self._wide_requests=0; self._wide_misfits=0; self._wide_stepped_down=False
+        self._safe_trial=False; self._safe_clean=0      # the way back from 12 (_note_safe_mode)
         # Requests above LOCAL_ADAPT_FLOOR (21~30 paragraphs): the cap moves within that
         # range by itself (see _adapt_wide).
         self._adapt_cap=self.local_max_paragraphs; self._adapt_clean=0
@@ -570,6 +571,12 @@ class TranslationWorker(QThread):
     # had at least this many ID/shift failures and they are at least this share of them.
     WIDE_MISFIT_MIN = 3
     WIDE_MISFIT_SHARE = 0.05
+    # v2.8.0.5: the way back from there. Early in a file three failures already are 5% of the
+    # requests, and the rest of a long book then stayed in twelves. After this many clean
+    # requests in a row the file tries LOCAL_ADAPT_FLOOR paragraphs again; one misplaced request
+    # during the trial ends it (only that chunk is split and asked again), and each failure doubles the wait.
+    SAFE_RETURN_AFTER = 10
+    SAFE_RETURN_MAX = 40
 
     # Above LOCAL_ADAPT_FLOOR the cap adjusts itself within one file. v2.8.0.2: one paragraph
     # position error in a request of 21~30 paragraphs only costs that chunk its own split retry.
@@ -601,7 +608,7 @@ class TranslationWorker(QThread):
     def _local_cap(self) -> int:
         cap=self.local_max_paragraphs
         if getattr(self,'_wide_stepped_down',False) and cap > LOCAL_SAFE_PARAGRAPHS:
-            return LOCAL_SAFE_PARAGRAPHS
+            return min(cap,self.LOCAL_ADAPT_FLOOR) if getattr(self,'_safe_trial',False) else LOCAL_SAFE_PARAGRAPHS
         adapt=getattr(self,'_adapt_cap',cap)
         if cap > self.LOCAL_ADAPT_FLOOR and adapt < cap:
             return max(self.LOCAL_ADAPT_FLOOR, adapt)
@@ -643,16 +650,55 @@ class TranslationWorker(QThread):
         drops=max(1,getattr(self,'_adapt_drops',0))
         return min(self.LOCAL_ADAPT_RAISE_MAX, self.LOCAL_ADAPT_RAISE_AFTER*2**(min(drops,8)-1))
 
+    def _safe_return_after(self) -> int:
+        return min(self.SAFE_RETURN_MAX, self.SAFE_RETURN_AFTER*2**min(getattr(self,'_safe_fails',0),8))
+
+    def _note_safe_mode(self, size: int, misfit: bool, clean: bool) -> None:
+        """An ordinary local request finished while this file is in groups of
+        LOCAL_SAFE_PARAGRAPHS (v2.8.0.5): count toward trying larger groups again, or judge
+        the trial. How a misplaced request is found and recovered is not changed."""
+        floor=min(self.local_max_paragraphs,self.LOCAL_ADAPT_FLOOR)
+        if self._safe_trial:
+            if size <= LOCAL_SAFE_PARAGRAPHS and not misfit:
+                return                  # says nothing about the larger size
+            if misfit and size > LOCAL_SAFE_PARAGRAPHS:
+                self._safe_trial=False; self._safe_clean=0; self._safe_fails+=1
+                self.issue.emit(f'로컬 LLM 문단 묶음 · 되돌려 보던 중 문단 위치 오류 · 묶음 상한 {floor}→{LOCAL_SAFE_PARAGRAPHS}문단 '
+                                f'(오류 없이 {self._safe_return_after()}번 이어지면 다시 시도)')
+                return
+            self._safe_clean=self._safe_clean+1 if clean else 0
+            if self._safe_clean >= self.SAFE_RETURN_AFTER:
+                # Back to the ordinary rules, from the floor: _adapt_wide raises the cap from here.
+                self._wide_stepped_down=False; self._safe_trial=False; self._safe_clean=0
+                self._wide_requests=0; self._wide_misfits=0
+                self._adapt_cap=floor; self._adapt_clean=0
+                self.__dict__.setdefault('_adapt_recent',[]).clear()
+                self.issue.emit(f'로컬 LLM 문단 묶음 · {floor}문단 묶음 {self.SAFE_RETURN_AFTER}번 정상 · {LOCAL_SAFE_PARAGRAPHS}문단 제한 해제')
+            return
+        if misfit or not clean:
+            self._safe_clean=0
+            return
+        if size*2 <= LOCAL_SAFE_PARAGRAPHS:
+            return                      # a paragraph or two asked again is no evidence
+        self._safe_clean+=1
+        if self._safe_clean >= self._safe_return_after():
+            n=self._safe_clean; self._safe_trial=True; self._safe_clean=0
+            self.issue.emit(f'로컬 LLM 문단 묶음 · 오류 없이 {n}번 이어짐 · 묶음 상한 {LOCAL_SAFE_PARAGRAPHS}→{floor}문단으로 되돌려 봄 '
+                            f'(문단 위치 오류가 나면 바로 {LOCAL_SAFE_PARAGRAPHS}문단으로)')
+
     def _note_wide_request(self, chunk, error=None) -> None:
         """A first local request of more than LOCAL_SAFE_PARAGRAPHS paragraphs finished (error
         None) or failed. Paragraph-ID failures (missing/extra/duplicated IDs, or translations
-        shifted one line) count against the larger size; once they are frequent, the rest of
-        this file is sent in groups of LOCAL_SAFE_PARAGRAPHS, as before.
+        shifted one line) count against the larger size; once they are frequent, this file is
+        sent in groups of LOCAL_SAFE_PARAGRAPHS until they stay in place (_note_safe_mode).
 
         v2.7.41: requests of 21~30 paragraphs only move the adaptive cap (_adapt_wide);
         the step back to LOCAL_SAFE_PARAGRAPHS counts 13~20 paragraph requests exactly as
         before, so a 30 cap never makes it come sooner."""
         size=len(chunk.paragraphs)
+        if getattr(self,'local_max_paragraphs',0) > LOCAL_SAFE_PARAGRAPHS and getattr(self,'_wide_stepped_down',False):
+            self._note_safe_mode(size,self._is_misfit(error),error is None)
+            return
         if getattr(self,'local_max_paragraphs',0) <= LOCAL_SAFE_PARAGRAPHS or size <= LOCAL_SAFE_PARAGRAPHS:
             return
         misfit=self._is_misfit(error)
@@ -671,13 +717,18 @@ class TranslationWorker(QThread):
         self._wide_misfits+=1
         if (not self._wide_stepped_down and self._wide_misfits >= self.WIDE_MISFIT_MIN
                 and self._wide_misfits >= self._wide_requests*self.WIDE_MISFIT_SHARE):
-            self._wide_stepped_down=True
+            self._wide_stepped_down=True; self._safe_trial=False; self._safe_clean=0
+            self._safe_fails=getattr(self,'_safe_fails',-1)+1      # 0 the first time
             self.issue.emit(f'로컬 LLM 문단 묶음 · {LOCAL_SAFE_PARAGRAPHS}문단 넘는 요청에서 문단 위치 오류 '
-                            f'{self._wide_misfits}회/{self._wide_requests}회 · 이 파일의 나머지는 '
-                            f'{LOCAL_SAFE_PARAGRAPHS}문단씩 나눠 요청 (번역 결과는 그대로 유지)')
+                            f'{self._wide_misfits}회/{self._wide_requests}회 · '
+                            f'{LOCAL_SAFE_PARAGRAPHS}문단씩 나눠 요청 (오류 없이 {self._safe_return_after()}번 이어지면 '
+                            f'되돌려 봄 · 번역 결과는 그대로 유지)')
 
     def _suspend_dynamic(self, unresolved=False):
-        state=self._dynamic_gate.suspend(self._local_cap(),self.local_max_paragraphs,unresolved)
+        # In groups of 12 the cap comes back by itself (v2.8.0.5), so a recovered position error
+        # waits for it like at 20 instead of ending lookahead for the whole run.
+        cap=self.LOCAL_ADAPT_FLOOR if getattr(self,'_wide_stepped_down',False) else self._local_cap()
+        state=self._dynamic_gate.suspend(cap,self.local_max_paragraphs,unresolved)
         if state=='waiting':
             self.issue.emit(f'{self._chunk_label} · 유동 묶음 일시 중지 · 문단 위치 오류 복구 후 기존 최대 상한과 정상 요청 확인 시 자동 재개')
         elif state=='blocked':

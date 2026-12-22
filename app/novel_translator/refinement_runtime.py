@@ -953,6 +953,18 @@ GROUP_WORK = 300
 CONTEXT_REACH = 6     # paragraphs before/after one that the request also showed the model
 
 
+# Reasons that say the request itself failed: worth asking again when a stopped run goes on.
+RETRY_ON_RESUME = ('연속성 검토 실패', '모델 응답 이상', '문단 본문 검증 실패')
+
+
+def settled_issue(reason: str) -> bool:
+    """The edit of this paragraph was judged and not kept (원문 보존). A stopped run that goes on
+    does not ask for it again (v2.8.0.5: every resume sent one small request per finished group
+    for these); "보존한 문단만 다시 시도" after the run still does."""
+    why = str(reason or '')
+    return why.endswith('원문 보존') and not why.startswith(RETRY_ON_RESUME)
+
+
 def guard_paragraphs(parts, bodies, book=None) -> dict:
     """{pid: reason} of the paragraphs whose edit is not kept. When a held paragraph lost text
     that now appears in the edit of the paragraph next to it (a line moved across paragraphs),
@@ -1133,9 +1145,14 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
     low_rate_warned = [False]
     todo_ids = set()          # filled once the finished paragraphs are known (below)
 
+    settled = set()           # 원문 보존 of the earlier part of this stopped run (below)
+
+    def finished_with(p) -> bool:
+        return str(p.pid) in state['completed'] or str(p.pid) in settled
+
     def plan_work():
         todo_ids.clear()
-        todo_ids.update(str(p.pid) for p in paragraphs if str(p.pid) not in state['completed'])
+        todo_ids.update(str(p.pid) for p in paragraphs if not finished_with(p))
         groups_left = sum(1 for g in groups if any(str(p.pid) in todo_ids for p in g))
         stats['work_total'] = float(sum(len(p.text) for p in paragraphs if str(p.pid) in todo_ids)
                                     + GROUP_WORK * groups_left)
@@ -1187,6 +1204,20 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
         event(f'TXT가 바뀌었지만 그대로인 {len(state["completed"]):,}문단은 이전 실행에서 다듬은 것을 이어서 사용 · 바뀐 문단만 다시 다듬음')
     elif state['completed'] and not old.get('finished'):
         event(f'이전 실행에서 다듬은 {len(state["completed"]):,}문단은 건너뛰고 이어서 진행')
+    if not old.get('finished'):
+        settled.update(k for k, why in state['issues'].items() if k in valid_ids and settled_issue(why))
+        if settled:
+            event(f'이전 실행에서 원문으로 보존한 {len(settled):,}문단은 이번에 다시 요청하지 않음 '
+                  '· 재정비가 끝난 뒤 [보존한 문단만 다시 시도]로 다시 다듬을 수 있음')
+    # The [작품 소개] · [간략 요약] boxes at the top are not the book: an edit of them was
+    # never kept, so they are not sent either (v2.8.0.5).
+    from .book_overview import summary_pids
+    boxed = summary_pids(paragraphs)
+    for p in paragraphs[:len(boxed)]:
+        if p.pid in boxed and str(p.pid) not in state['completed']:
+            state['completed'][str(p.pid)] = p.text
+            state['issues'].pop(str(p.pid), None); settled.discard(str(p.pid))
+            stats['identical'] += 1
     residue_before = _residue_paragraphs(paragraphs)
 
     # Reference table: the translation's own speech table and glossary when this TXT is
@@ -1250,7 +1281,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
             log(_stop_line(state, paragraphs, elapsed()))
             return {'status':'stopped', 'done':len(state['completed']), 'total':len(paragraphs),
                     'issues':len(state['issues']), 'seconds':elapsed()}
-        if all(str(p.pid) in state['completed'] for p in group):
+        if all(finished_with(p) for p in group):
             progress(len(state['completed']),len(paragraphs),len(state['issues']))
             continue
         stats['group'] = index + 1
@@ -1516,7 +1547,7 @@ def run_refinement(source: Path, output: Path, provider, model: str, key: str,
                 except Exception:
                     pass      # the live view never stops a run
 
-        remaining = [p for p in group if str(p.pid) not in state['completed']]
+        remaining = [p for p in group if not finished_with(p)]
         if remaining:
             recover(remaining)
         save()
