@@ -236,15 +236,17 @@ def test_frequent_shifts_send_the_rest_of_the_file_in_twelves(tmp_path):
     step = [e for e in events if '로컬 LLM 문단 묶음' in e]
     # v2.7.41: misplaced 21~30 groups only move the cap (never under 20); the step back to 12
     # then comes exactly as before (three misplaced requests of 13~20), said once.
-    moves, last = step[:-1], step[-1]
+    at = next(i for i, e in enumerate(step) if '12문단씩' in e)
+    moves, later = step[:at], step[at + 1:]
     assert moves and all('묶음 상한' in e for e in moves) and '30→' in moves[0]
-    assert '12문단씩' in last and sum('12문단씩' in e for e in step) == 1
+    assert sum('12문단씩' in e for e in step) == 1
     assert w._wide_misfits == worker_mod.TranslationWorker.WIDE_MISFIT_MIN
+    # v2.8.0.5: larger groups are tried again now and then; this model fails each trial at its
+    # first request, so the file stays in twelves apart from those single requests.
+    trials = sum('되돌려 봄 (문단' in e for e in later); fails = sum('되돌려 보던 중' in e for e in later)
+    assert w._wide_stepped_down and trials - fails in (0, 1) and trials <= 3
     wide = [i for i, s in enumerate(loc.sizes) if s > LOCAL_SAFE_PARAGRAPHS]
-    # (halves of a 29-paragraph retry are above 12 too, so only a lower bound here; the line
-    #  below is the real check: no request above 12 after stepping back)
     assert len(wide) >= len(moves) + worker_mod.TranslationWorker.WIDE_MISFIT_MIN
-    assert all(s <= LOCAL_SAFE_PARAGRAPHS for s in loc.sizes[wide[-1] + 1:])
     assert_aligned(tmp_path)
 
 

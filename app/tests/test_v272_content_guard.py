@@ -236,19 +236,19 @@ def test_resumed_run_counts_only_its_own_work(tmp_path, monkeypatch):
     before = [e for e in events[:first]]
     assert ('progress', done_before) in before                     # earlier work shown up front
     last_stats = [e[1] for e in before if e[0] == 'stats'][-1]
-    assert last_stats['work_done'] == 0 and last_stats['run_paragraphs'] == 80 - done_before
+    assert last_stats['work_done'] == 0 and last_stats['run_paragraphs'] == 80 - done_before - len(held)   # judged ones wait for the retry (v2.8.0.5)
     final = stats[-1]
-    assert final['run_done'] == 80 - done_before and final['work_done'] == final['work_total']
-    # The window's estimate, a third of the way into this run's own work: what is left of
+    assert final['run_done'] == 80 - done_before - len(held) and final['work_done'] == final['work_total']
+    # The window's estimate, a quarter of the way into this run's own work: what is left of
     # this run, not of the paragraphs finished before.
-    third = next(d for d in stats if d['work_done'] >= final['work_total'] / 3)
+    quarter = next(d for d in stats if d['work_done'] >= final['work_total'] / 4)
     now = [5000.0]
     monkeypatch.setattr(dlg.time, 'monotonic', lambda: now[0])
-    me = SimpleNamespace(_counts=(done_before + third['run_done'], 80, 0),
-                         _base=(now[0] - 600, done_before, 0.0, 0), _stats=third)
+    me = SimpleNamespace(_counts=(done_before + quarter['run_done'], 80, 0),
+                         _base=(now[0] - 600, done_before, 0.0, 0), _stats=quarter)
     left = dlg.RefinementRunDialog._pace(me)[1]
-    assert abs(left - 600 / third['work_done'] * (third['work_total'] - third['work_done'])) < 1
-    assert left > 600                                              # about twice the time spent, not minutes
+    assert abs(left - 600 / quarter['work_done'] * (quarter['work_total'] - quarter['work_done'])) < 1
+    assert left > 600                                              # about three times the time spent, not minutes
 
 
 # --- a refinement no longer stops on one model error (v2.7.2, 2026-12-01) -----------------
