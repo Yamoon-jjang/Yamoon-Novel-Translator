@@ -3433,7 +3433,7 @@ class MainWindow(QMainWindow):
             # so "the glossary did not grow" is never a mystery).
             reasons=[(report.get('not_candidate',0),'후보 목록에 없는 원문'),(report.get('bad_rendering',0),'한국어 표기 문제(한자·가나 남음 등)'),
                      (report.get('common_word',0),'일반 낱말·호칭(Sister·Dear 등)'),(report.get('phrase',0),'이름+조사 구절'),
-                     (report.get('single',0),'한 글자'),(report.get('fragment',0),'더 긴 낱말의 조각(天龍號의 龍號 등)'),
+                     (report.get('single',0),'한 글자'),(report.get('fragment',0),'일반 낱말·더 긴 낱말의 조각(關係, 天龍號의 龍號 등)'),
                      (report.get('raw_reading',0),'용어팩 뜻 대신 한자음 그대로(喪屍 → 상시 등)')]
             fix=report.get('repair') or {}
             left=' · '.join(f'{t} {n}개' for n,t in reasons if n)
@@ -5127,6 +5127,17 @@ class MainWindow(QMainWindow):
                 bad.append((r,src,ko)); self._review_reasons[r]=(src,reason)
         return bad
 
+    def _ordinary_looking_rows(self) -> set[int]:
+        try:
+            if self.pm.active.source_language!='zh': return set()
+            from ..term_checks import looks_ordinary
+            srcs=[(r,self.term_table.item(r,0).text().strip()) for r in range(self.term_table.rowCount()) if self.term_table.item(r,0)]
+            names={x for _,x in srcs}
+            locks=getattr(self,'_term_locks',{}) or {}
+            return {r for r,x in srcs if x and x not in locks and looks_ordinary(x,names)}
+        except Exception:
+            return set()
+
     def _drop_unlocked_suspicious(self) -> list[tuple[str,str]]:
         """Remove light-red rows the user did not put in (no lock: not typed, imported or
         chosen in a review window). Returns the removed (source, Korean) pairs."""
@@ -5172,6 +5183,12 @@ class MainWindow(QMainWindow):
         self._marking_terms=True
         try:
             bad={r for r,_,_ in self._suspicious_terms()}
+            # A Traditional entry that is also an ordinary word (關係, 影子-like names) is only
+            # coloured for the user to look at. It is not in _suspicious_terms: those rows are
+            # removed automatically before a translation.
+            look=self._ordinary_looking_rows()-bad
+            for r in look: self._review_reasons[r]=(self.term_table.item(r,0).text().strip(),'doubtful')
+            bad|=look
             for r in range(self.term_table.rowCount()):
                 for c in (0,1):
                     it=self.term_table.item(r,c)

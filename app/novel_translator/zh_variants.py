@@ -10,6 +10,7 @@ Table: OpenCC TSCharacters (Apache License 2.0, https://github.com/BYVoid/OpenCC
 candidate of each single-character entry.
 """
 from __future__ import annotations
+import re
 
 _TRAD = (
     '㑮㑯㑳㑶㒓㓄㓨㔋㖮㗲㗿㘉㘓㘔㘚㛝㜄㜏㜐㜗㜢㜷㞞㟺㠏㠣㢗㢝㥮㦎㦛㦞㨻㩋㩜㩳㩵㪎㯤㰙㵗㵾㶆㷍㷿㸇㹽㺏㺜㻶㿖㿗㿧䀉䀹䁪䁻䂎䃮䅐'
@@ -160,6 +161,19 @@ _TABLE = str.maketrans(_TRAD, _SIMP)
 def to_simplified(text: str) -> str:
     """The same string with Traditional characters written in their Simplified form."""
     return str(text or '').translate(_TABLE)
+
+
+_TRAD_ONLY = re.compile('[' + _TRAD + ']')
+# 后 里 干 台 … are written in Traditional books too; there they stay far behind 們 說 這.
+_SIMP_ONLY = re.compile('[' + ''.join(set(_SIMP) - set(_TRAD)) + ']')
+
+
+def is_traditional_book(text: str) -> bool:
+    """Is this book written in Traditional characters? Decided by the larger share, so a few
+    Traditional characters in a Simplified book (or a quotation) change nothing."""
+    text = str(text or '')
+    trad = len(_TRAD_ONLY.findall(text))
+    return trad > 0 and trad > len(_SIMP_ONLY.findall(text))
 
 
 def has_traditional(text: str) -> bool:

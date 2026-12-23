@@ -28,6 +28,7 @@ bundles the components below; each remains under its own license.
   (Mozilla CA certificate bundle, unmodified)
 - pypdf — BSD 3-Clause License · https://github.com/py-pdf/pypdf
   (PDF 글자 추출 / PDF text extraction; pure Python, unmodified)
+- jieba dictionary (dict.txt, 일반 낱말만 추려 config/zh_ordinary_words.txt로 사용) — MIT License, Copyright (c) 2013 Sun Junyi · https://github.com/fxsjy/jieba
 - OpenCC character table (TSCharacters) — Apache License 2.0 · https://github.com/BYVoid/OpenCC
   (번체→간체 한 글자 대응표 일부를 novel_translator/zh_variants.py에 담아 이름 비교에만 씀 /
   Traditional→Simplified single-character table, used only to compare names)
