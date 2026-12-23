@@ -753,7 +753,7 @@ class TermExtractThread(QThread):
         try:
             from ..term_checks import filter_terms
             kept,frag,raw=filter_terms(result,getattr(self,'check_source','') or '',self.lang,
-                                       getattr(self,'check_pack',{}) or {},set(self.known or {}))
+                                       getattr(self,'check_pack',{}) or {},dict(self.known or {}))
         except Exception:
             return result
         if frag:

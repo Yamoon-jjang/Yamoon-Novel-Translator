@@ -105,6 +105,7 @@ def test_skip_starts_the_translation_at_once_without_the_table(qt_app, sandbox, 
         w.start_translation()
         assert _wait(qt_app, lambda: len(started) == 2, 5)
         assert len(calls) == n
+        _wait(qt_app, lambda: not (w.worker and w.worker.isRunning()), 5)   # closing earlier asks a question nobody answers
     finally:
         release.set(); w.close()
 
