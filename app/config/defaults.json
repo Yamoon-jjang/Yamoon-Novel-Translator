@@ -75,5 +75,6 @@
   "common_terms": false,
   "korean_punctuation": true,
   "quote_style": "straight",
+  "ui_theme": "blue",
   "repair_leftover_script": true
 }

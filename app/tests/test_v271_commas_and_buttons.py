@@ -198,9 +198,10 @@ def test_bottom_buttons_one_height_and_firmer_outline(qt_app, sandbox, monkeypat
         row = (w.open_result, w.cleanreader_btn, w.restart_btn, w.pause_btn, w.start)
         assert len({b.height() for b in row}) == 1 and w.start.height() == 36
         assert all(b.property('bottomBar') for b in row)
-        css = w.styleSheet()
-        assert 'QPushButton[bottomBar="true"]{' in css and 'border:1px solid #a3abb7' in css
+        from novel_translator import theme
+        css = theme.app_css()          # v2.9.0.0: every style is in theme.py
+        assert 'QPushButton[bottomBar="true"]{' in css and theme.colour('edge') in css
         # the analysis caption style still wins on the main button while it is busy
-        assert css.index('[analysisBusy="true"]:disabled') > css.index('[bottomBar="true"]:disabled')
+        assert css.index('[analysisBusy="true"]:disabled') > css.index('#mainStart:disabled')
     finally:
         w.close()

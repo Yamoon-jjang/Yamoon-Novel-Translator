@@ -118,10 +118,10 @@ def test_bottom_row_remains_horizontal_with_long_eta(qt_app,sandbox,monkeypatch)
             buttons=(w.open_result,w.cleanreader_btn,w.restart_btn,w.pause_btn,w.start)
             assert len({b.geometry().y() for b in buttons})==1
             assert all(b.height()==36 for b in buttons)
-            assert w.progress.width()>=115
-            assert w.progress.width()<=190
-            assert w.status.geometry().right()<w.progress.geometry().left()
-            assert w.progress.geometry().right()<w.time_label.geometry().left()
+            assert 110<=w.progress.width()<=165 and w.progress.x()==0   # v2.9.0.0: nothing stands left of the bar
+            assert w.progress.geometry().right()<w.percent.geometry().left()
+            assert w.percent.geometry().right()<w.status.geometry().left()
+            assert w.status.geometry().right()<w.time_label.geometry().left()
             assert w.time_label.geometry().right()<w.open_result.geometry().left()
             assert w.start.geometry().right()<w.bottom_bar.width()
             assert w.time_label.toolTip()=='경과 12:34:56 · 남은 예상 약 123:45:56'

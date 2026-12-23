@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 from ..config import DATA_DIR, LOG_DIR
 from ..storage import TRANSLATION_DB_NAME
-from .. import db_cleanup
+from .. import db_cleanup, theme
 
 
 class _CleanupThread(QThread):
@@ -48,13 +48,13 @@ class DbCleanupDialog(QDialog):
         root = QVBoxLayout(self); root.setContentsMargins(22, 18, 22, 16); root.setSpacing(10)
         self.size_line = QLabel(f'번역 기록(DB)이 <b>{db_cleanup.size_text(self.plan.size)}</b>를 차지하고 있습니다.')
         self.main_line = QLabel('DB만 정리 · 번역된 TXT는 지우지 않음')
-        self.main_line.setStyleSheet('font-weight:700;color:#1745b5;padding:6px 0;')
+        theme.style(self.main_line,'font-weight:700;color:{ac};padding:6px 0;')
         self.drop_line = QLabel(self._drop_text())
         self.keep_line = QLabel(self._keep_text())
         for lab in (self.size_line, self.drop_line, self.keep_line):
             lab.setTextFormat(Qt.RichText if lab is self.size_line else Qt.PlainText)
         self.keep_line.setToolTip('\n'.join(b.path for b in self.plan.keep[:30]))
-        self.result_line = QLabel(''); self.result_line.setStyleSheet('font-weight:700;color:#166534;padding-top:4px;')
+        self.result_line = QLabel(''); theme.style(self.result_line,'font-weight:700;color:{ok};padding-top:4px;')
         self.result_line.hide()
         for w in (self.size_line, self.main_line, self.drop_line, self.keep_line, self.result_line):
             root.addWidget(w)
@@ -112,7 +112,7 @@ class DbCleanupDialog(QDialog):
     def _failed(self, why: str):
         self._busy = False
         self.result_text = '정리하지 못했습니다 · ' + why
-        self.result_line.setStyleSheet('font-weight:700;color:#b91c1c;padding-top:4px;')
+        theme.style(self.result_line,'font-weight:700;color:{bad};padding-top:4px;')
         self.result_line.setText(self.result_text)
         self.close_btn.setEnabled(True); self.run_btn.setEnabled(True)
 
