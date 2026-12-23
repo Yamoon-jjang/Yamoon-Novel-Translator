@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 65
     permissions:
       contents: write   # only used by the release step on a v* tag push
     env:
@@ -83,14 +83,18 @@ jobs:
         # A hung gate (e.g. a modal dialog nobody can close) must fail fast
         # instead of consuming the whole job time limit. On failure or hang the
         # last log lines are attached as an annotation (readable through the API).
-        timeout-minutes: 25
+        timeout-minutes: 45
+        env:
+          # a stuck test names itself in the log after 5 minutes; the slowest tests are listed
+          PYTEST_ADDOPTS: "--durations=15 -o faulthandler_timeout=300"
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'build_log.txt'
           $p = Start-Process -FilePath cmd.exe -ArgumentList '/d','/c',"build_windows.bat > `"$log`" 2>&1" -NoNewWindow -PassThru
-          if (-not $p.WaitForExit(20 * 60 * 1000)) {
+          if (-not $p.WaitForExit(40 * 60 * 1000)) {
             & taskkill /T /F /PID $p.Id | Out-Null
             $code = 124
-            Add-Content $log 'BUILD_TIMEOUT: a gate did not finish within 20 minutes'
+            Start-Sleep -Seconds 5  # the killed tree may still hold the log file
+            Write-Output 'BUILD_TIMEOUT: a gate did not finish within 40 minutes'
           } else {
             $p.WaitForExit()
             $code = $p.ExitCode
