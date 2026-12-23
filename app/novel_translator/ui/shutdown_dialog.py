@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QPushButton,
                                QVBoxLayout)
+from .. import theme
 from ..config import CONFIG_DIR, load_json
 from ..power import SHUTDOWN_COUNTDOWN_SECONDS
 
@@ -43,11 +44,11 @@ class ShutdownCountdownDialog(QDialog):
         body.setWordWrap(True); body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(body)
         self.question = QLabel()
-        self.question.setStyleSheet('font-weight:600;color:#b91c1c;')
+        theme.style(self.question,'font-weight:600;color:{bad};')
         v.addWidget(self.question)
         note = QLabel('응답이 없으면 시간이 끝날 때 PC를 종료합니다. 결과는 이미 저장되어 있습니다.\n'
                       '다른 프로그램에 저장하지 않은 문서가 있으면 Windows가 저장 여부를 묻고 종료를 기다립니다.')
-        note.setWordWrap(True); note.setStyleSheet('color:#475569;')
+        note.setWordWrap(True); theme.style(note,'color:{sub};')
         v.addWidget(note)
         row = QHBoxLayout(); row.addStretch(1)
         self.yes = QPushButton('예 (지금 종료)'); self.no = QPushButton('아니오')

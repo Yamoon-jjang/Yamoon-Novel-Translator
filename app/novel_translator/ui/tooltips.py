@@ -12,7 +12,7 @@ import unicodedata
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt
 from PySide6.QtGui import Qt as _GuiQt   # mightBeRichText lives in QtGui's Qt namespace
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QToolTip, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QLineEdit, QToolTip, QWidget
 
 # Width of one tooltip line in display columns (a Hangul/CJK character is two columns):
 # about 42 Korean characters.
@@ -75,6 +75,11 @@ def wrap_tooltip(text: str, limit: int = MAX_COLUMNS) -> str:
     return '\n'.join(w for line in str(text).split('\n') for w in _wrap_line(line, limit))
 
 
+def _whole(text: str, own: str) -> str:
+    """The text that did not fit, then the widget's own tooltip."""
+    return text if not own or own.startswith(text) or _GuiQt.mightBeRichText(own) else f'{text}\n\n{own}'
+
+
 class TooltipWrapper(QObject):
     """Application-wide event filter that shows plain tooltips wrapped."""
 
@@ -83,7 +88,18 @@ class TooltipWrapper(QObject):
         parent = obj.parentWidget()
         if isinstance(parent, QAbstractItemView) and obj is parent.viewport():
             index = parent.indexAt(event.pos())
-            return str(index.data(Qt.ToolTipRole) or '') if index.isValid() else ''
+            if not index.isValid():
+                return ''
+            own, text = str(index.data(Qt.ToolTipRole) or ''), str(index.data() or '')
+            # v2.9.0.0: a cell too narrow for its text shows the whole of it.
+            cut = parent.fontMetrics().horizontalAdvance(text) + 14 > parent.visualRect(index).width()
+            return _whole(text, own) if cut else own
+        box = obj if isinstance(obj, QComboBox) else parent if isinstance(obj, QLineEdit) and isinstance(parent, QComboBox) else None
+        if box is not None:
+            room = box.lineEdit().width() - 4 if box.isEditable() else box.width() - 34
+            if box.fontMetrics().horizontalAdvance(box.currentText()) > room:
+                return _whole(box.currentText(), box.toolTip())
+            return obj.toolTip() or box.toolTip()
         return obj.toolTip()
 
     def eventFilter(self, obj, event):   # noqa: N802 (Qt name)
@@ -94,7 +110,7 @@ class TooltipWrapper(QObject):
             if not text or _GuiQt.mightBeRichText(text):
                 return False             # nothing to show here / HTML: Qt's own handling
             wrapped = wrap_tooltip(text)
-            if wrapped == text:
+            if wrapped == text and text == obj.toolTip():
                 return False             # already short: exactly as before
             QToolTip.showText(event.globalPos(), wrapped, obj, QRect(), obj.toolTipDuration())
             return True

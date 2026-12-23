@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QCheckBox,QLabel,QDialogButtonBox,QMessageBox,QComboBox,QTabWidget,QWidget,
     QFrame,QHBoxLayout,QPushButton
 )
+from .. import theme
 from ..config import CONFIG_DIR,load_json,save_json
 from ..translation_settings import CONTENT_LABELS,canonical_kind,apply_content_preset
 
@@ -17,7 +18,11 @@ class AdvancedSettingsDialog(QDialog):
         self.content_kind=QComboBox()
         for key,label in CONTENT_LABELS.items():self.content_kind.addItem(label,key)
         self.content_kind.setCurrentIndex(self.content_kind.findData(canonical_kind(self.cfg.get('content_kind'))))
-        form=QFormLayout();form.addRow('번역 분야',self.content_kind);root.addLayout(form)
+        self.ui_theme=QComboBox()
+        for key,label in theme.THEME_LABELS.items():self.ui_theme.addItem(label,key)
+        self.ui_theme.setCurrentIndex(self.ui_theme.findData(theme.canonical(self.cfg.get(theme.THEME_KEY))))
+        self.ui_theme.setToolTip('프로그램 전체의 색입니다. 저장하면 바로 바뀌며 번역에는 영향이 없습니다.')
+        form=QFormLayout();form.addRow('번역 분야',self.content_kind);form.addRow('화면 색',self.ui_theme);root.addLayout(form)
         self.note=QLabel();self.note.setWordWrap(True);root.addWidget(self.note)
         rate_box=QGroupBox('API 요청 속도 · Adaptive RPM');rf=QFormLayout(rate_box)
         self.rpm_min=self._double(2,0.5,300,0.5);self.rpm_start=self._double(10,0.5,300,0.5)
@@ -52,7 +57,7 @@ class AdvancedSettingsDialog(QDialog):
                                       '켜고 끄는 것만으로는 다시 번역하지 않습니다.')
         # In the order of a job (v2.7.51): before the translation, after it, then the PC.
         root.addWidget(self.book_overview); root.addWidget(self.auto_refine)
-        line=QFrame(); line.setFrameShape(QFrame.HLine); line.setStyleSheet('color:#d1d5db;'); root.addWidget(line)
+        line=QFrame(); line.setFrameShape(QFrame.HLine); theme.style(line,'color:{line};'); root.addWidget(line)
         root.addWidget(self.prevent_sleep); root.addWidget(self.confirm_shutdown)
         buttons=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText('저장');buttons.button(QDialogButtonBox.Cancel).setText('취소')
@@ -118,6 +123,7 @@ class AdvancedSettingsDialog(QDialog):
         cfg['confirm_shutdown_after_finish']=self.confirm_shutdown.isChecked()
         cfg['auto_refine_after_translation']=self.auto_refine.isChecked()
         cfg['book_overview']=self.book_overview.isChecked()
+        cfg[theme.THEME_KEY]=self.ui_theme.currentData()
         try:save_json(self.path,cfg)
         except Exception as e:
             QMessageBox.critical(self,'고급 설정 저장 실패',str(e));return

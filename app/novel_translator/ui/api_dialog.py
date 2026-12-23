@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QMessageBox, QLineEdit,
     QCheckBox, QFormLayout, QGridLayout, QGroupBox, QSizePolicy, QTabWidget, QWidget, QComboBox, QSpinBox, QListWidget, QListWidgetItem, QScrollArea
 )
+from .. import theme
 from ..api_keys import ApiKeyRecord, normalize_key_records, stable_key_id, MAX_KEYS_PER_PROVIDER
 from ..providers.gemini import GeminiProvider
 from ..providers.openai import OpenAIProvider
@@ -348,7 +349,7 @@ class ApiDialog(QDialog):
         eb=QVBoxLayout(); up=QPushButton('위로 ↑'); dn=QPushButton('아래로 ↓')
         up.clicked.connect(lambda:self._move_engine(-1)); dn.clicked.connect(lambda:self._move_engine(1)); eb.addWidget(up); eb.addWidget(dn); eb.addStretch(1); el.addLayout(eb)
         eh=QLabel('체크된 엔진을 위에서부터 사용합니다. Gemini가 거부한 구간은 활성화된 OpenAI·로컬 LLM 등 다음 엔진으로 재시도할 수 있습니다.')
-        eh.setWordWrap(True); eh.setStyleSheet('color:#4b5563;'); ev.addWidget(eh)
+        eh.setWordWrap(True); theme.style(eh,'color:{sub};'); ev.addWidget(eh)
         eg.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum); v.addWidget(eg)
         analysis=QGroupBox('용어·말투·윤문 엔진 · API 통합 설정')
         af=QGridLayout(analysis)
@@ -387,7 +388,7 @@ class ApiDialog(QDialog):
         info=QLabel(f'API 키는 최대 {MAX_KEYS_PER_PROVIDER}개까지 저장할 수 있고 위쪽 키가 우선입니다. 정상인 1번 키를 계속 쓰고, 키가 무효·차단되거나 그 프로젝트가 한도에 걸리면 다른 프로젝트의 키로 넘어갑니다. 한도는 키가 아니라 Google 프로젝트 단위이므로, 같은 프로젝트에서 만든 키는 같은 "프로젝트 그룹" 이름을, 다른 프로젝트의 키는 다른 이름(P1, P2…)을 쓰세요. 등급은 사용자가 Google AI Studio에서 확인한 무료/유료를 직접 지정하세요. 미지정 키는 기존 사용 방식이 유지되며 무료로 간주하지 않습니다. 칸을 두 번 클릭하면 고칠 수 있습니다.')
         info.setWordWrap(True); gv.addWidget(info)
         gform=QFormLayout(); self.gemini_model=_ModelCombo(gemini_model_rows(),self._gemini_model,vendor='Google Gemini')
-        self.gemini_model_info=QLabel(''); self.gemini_model_info.setWordWrap(True); self.gemini_model_info.setStyleSheet('color:#475569;')
+        self.gemini_model_info=QLabel(''); self.gemini_model_info.setWordWrap(True); theme.style(self.gemini_model_info,'color:{sub};')
         self.gemini_model.currentTextChanged.connect(lambda _t: self.gemini_model_info.setText(self.gemini_model.info())); self.gemini_model_info.setText(self.gemini_model.info())
         gform.addRow('Gemini 모델 ID',self.gemini_model); gform.addRow('',self.gemini_model_info); gv.addLayout(gform)
         self.gemini_table=_KeyTable('gemini',gemini_keys,lambda:self.gemini_model.text() or self._gemini_model,parent=gem); gv.addWidget(self.gemini_table); tabs.addTab(gem,'Gemini')
@@ -396,7 +397,7 @@ class ApiDialog(QDialog):
         oi=QLabel('보조로 쓰면 앞 엔진이 거부·차단한 문단을 받아 번역하고, 앞 엔진이 한도 소진·장애로 멈추면 그 파일의 남은 청크를 이어서 번역합니다. 주 엔진으로 쓰면 처음부터 OpenAI로 번역합니다. API 비용은 별도이며 구매한 크레딧은 1년 뒤 소멸합니다.')
         oi.setWordWrap(True); ov.addWidget(oi)
         form=QFormLayout(); self.openai_model=_ModelCombo(openai_model_rows(),str(self._openai.get('model') or 'gpt-6.1-sol'))
-        self.openai_model_info=QLabel(''); self.openai_model_info.setWordWrap(True); self.openai_model_info.setStyleSheet('color:#475569;')
+        self.openai_model_info=QLabel(''); self.openai_model_info.setWordWrap(True); theme.style(self.openai_model_info,'color:{sub};')
         self.openai_model.currentTextChanged.connect(lambda _t: self.openai_model_info.setText(self.openai_model.info())); self.openai_model_info.setText(self.openai_model.info())
         form.addRow('OpenAI 모델 ID',self.openai_model); form.addRow('',self.openai_model_info); endpoint_label=QLabel(openai_endpoint or OpenAIProvider.DEFAULT_ENDPOINT); endpoint_label.setTextInteractionFlags(Qt.TextSelectableByMouse); form.addRow('Endpoint',endpoint_label); ov.addLayout(form)
         self.openai_table=_KeyTable('openai',self._openai.get('keys',[]),lambda:self.openai_model.text(),lambda:openai_endpoint or OpenAIProvider.DEFAULT_ENDPOINT,parent=oai); ov.addWidget(self.openai_table); tabs.addTab(oai,'OpenAI')
@@ -416,7 +417,7 @@ class ApiDialog(QDialog):
         self.local_models_btn.clicked.connect(lambda: self._load_local_models(True))
         mrow=QHBoxLayout(); mrow.addWidget(self.local_model,1); mrow.addWidget(self.local_models_btn)
         lform.addRow('모델 이름',mrow)
-        self.local_models_status=QLabel(''); self.local_models_status.setWordWrap(True); self.local_models_status.setStyleSheet('color:#6b7280;')
+        self.local_models_status=QLabel(''); self.local_models_status.setWordWrap(True); theme.style(self.local_models_status,'color:{sub};')
         lform.addRow('',self.local_models_status)
         self._models_thread=None; self._models_requested=False
         self.local_timeout=QSpinBox(); self.local_timeout.setRange(60,1800); self.local_timeout.setSuffix(' 초'); self.local_timeout.setValue(int(self._local.get('timeout_seconds') or 300))
@@ -432,7 +433,7 @@ class ApiDialog(QDialog):
         lform.addRow('컨텍스트 길이',self.local_ctx)
         lv.addLayout(lform)
         lnote=QLabel('추론 끄기와 컨텍스트 길이는 Ollama 주소(포트 11434)에 적용됩니다. 그래픽카드 메모리보다 큰 모델은 일부가 CPU에서 돌아 매우 느려집니다 (16GB 그래픽카드라면 14B 이하 Q4~Q6 모델이 빠릅니다).')
-        lnote.setWordWrap(True); lnote.setStyleSheet('color:#6b7280;'); lv.addWidget(lnote)
+        lnote.setWordWrap(True); theme.style(lnote,'color:{sub};'); lv.addWidget(lnote)
         trow=QHBoxLayout(); self.local_test_btn=QPushButton('로컬 LLM 연결 테스트'); self.local_test_btn.clicked.connect(self._test_local)
         self.local_status=QLabel(''); self.local_status.setWordWrap(True); trow.addWidget(self.local_test_btn); trow.addWidget(self.local_status,1); lv.addLayout(trow)
         lv.addStretch(1); tabs.addTab(loc,'로컬 LLM')

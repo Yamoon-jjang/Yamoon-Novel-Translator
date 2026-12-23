@@ -311,7 +311,8 @@ def test_view_toggle_buttons_use_neutral_checked_style(qt_app,sandbox):
     w=ui.MainWindow()
     try:
         css=w.view_source_btn.styleSheet()
-        assert 'QPushButton:checked' in css and '#e2e8f0' in css and '#0f172a' in css
+        from novel_translator import theme
+        assert 'QPushButton:checked' in css and theme.colour('sel') in css and '{' + 'sel}' not in css
         assert w.view_result_btn.styleSheet()==css
     finally:
         w.close()

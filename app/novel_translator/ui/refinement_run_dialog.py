@@ -5,6 +5,7 @@ import re
 import time
 from collections import deque
 from PySide6.QtCore import QThread, Signal, QTimer, Qt
+from .. import theme
 from .. import resume_work
 from ..result_names import result_name, translation_state
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, QLabel,
@@ -265,15 +266,15 @@ class RefinementRunDialog(QDialog):
         self._fill_engines()
         self.help=QLabel('로컬 LLM 전용입니다. 엔진·모델은 API 설정에서만 바꾸며, 용어·말투 분석과 문학적 윤문을 모두 로컬 LLM으로 지정해야 시작됩니다. '
                          '분량과 모델 속도에 따라 오래 걸릴 수 있고, 성인 소설은 검열 해제된 로컬 LLM을 권장합니다(성공·품질은 보장되지 않음).')
-        self.help.setStyleSheet('color:#475569;')
+        theme.style(self.help,'color:{sub};')
         self.help.setWordWrap(True);layout.addWidget(self.help)
         self.progress=QProgressBar();self.progress.setRange(0,100);self.progress.setValue(0)
         # Shown in the progress bar's place once a run has finished: a calm, readable mark.
         self.done_badge=QLabel('✓  정비 완료')
         self.done_badge.setObjectName('refineDone')
         self.done_badge.setAlignment(Qt.AlignCenter)
-        self.done_badge.setStyleSheet('#refineDone{color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;'
-                                      'border-radius:8px;padding:7px 18px;font-size:15px;font-weight:600;letter-spacing:1px;}')
+        theme.style(self.done_badge,'#refineDone{color:{ok};background:{okbg};border:1px solid {ok};'
+                                     'border-radius:8px;padding:7px 18px;font-size:15px;font-weight:600;letter-spacing:1px;}')
         self.done_badge.hide()
         # The bar and the done mark share one cell that keeps the taller one's height,
         # so swapping them never moves the lines below.
@@ -285,7 +286,7 @@ class RefinementRunDialog(QDialog):
         # Running counts (v2.6.2): requests, results and pace, three lines whose room is kept
         # from opening to finishing so the window never changes size.
         self.stats_info=QLabel('')
-        self.stats_info.setStyleSheet('color:#334155;')
+        theme.style(self.stats_info,'color:{ink};')
         self.stats_info.setTextFormat(Qt.PlainText)
         probe3=QLabel('가\n가\n가'); probe3.setFont(self.stats_info.font())
         self.stats_info.setMinimumHeight(probe3.sizeHint().height())
@@ -297,7 +298,7 @@ class RefinementRunDialog(QDialog):
         # Elapsed time and an estimate of what is left, as the translation window shows them.
         self.time_info=_StatusLabel('')
         self.time_info.setWordWrap(True)
-        self.time_info.setStyleSheet('color:#475569;')
+        theme.style(self.time_info,'color:{sub};')
         self.time_info.hide()
         sp=self.time_info.sizePolicy(); sp.setRetainSizeWhenHidden(True); self.time_info.setSizePolicy(sp)
         self.time_info.setMinimumHeight(QLabel('경과').sizeHint().height())

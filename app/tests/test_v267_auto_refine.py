@@ -111,7 +111,7 @@ def test_box_sits_at_the_right_of_the_api_state_line(qt_app, env, monkeypatch):
             if lay is not None and lay.indexOf(w.api_runtime_label) >= 0:
                 found = lay
         assert found is not None
-        assert found.indexOf(w.api_runtime_label) == 0 and found.indexOf(w.auto_refine) == found.count()-1
+        assert found.indexOf(w.api_runtime_label) == found.count()-2 and found.indexOf(w.auto_refine) == found.count()-1
         assert w.auto_refine.isChecked() is False and w.auto_refine.isEnabled()
     finally:
         w.close()
