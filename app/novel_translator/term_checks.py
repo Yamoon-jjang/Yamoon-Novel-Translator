@@ -232,6 +232,35 @@ def same_person_names(names) -> dict[str, str]:
     return out
 
 
+# Words around a name in a sentence, Traditional and Simplified: 跟沙央 · 看著沙央 (before),
+# 沙央點頭 · 沙央低聲 (after; a cut-off 沙央點 too).
+_BEFORE_NAME = set('對对為为跟和與与同向從从著着給给把被讓让叫比替將将在於于')
+_AFTER_NAME = ('點頭', '点头', '搖頭', '摇头', '低頭', '低头', '回頭', '回头', '抬頭', '抬头', '轉頭', '转头', '扭頭', '扭头',
+               '伸手', '揮手', '挥手', '擺手', '摆手', '招手', '轉身', '转身', '起身', '低聲', '低声', '大聲', '大声',
+               '皺眉', '皱眉', '冷冷', '淡淡', '輕輕', '轻轻', '忍不住', '看著', '看着', '看向', '走進', '走进')
+_AFTER_NAME_HEAD = _FUNCTION | set('問问答喊罵骂嘆叹笑哭看想走')
+
+
+def glued_to_name(term: str, korean: str, names: dict[str, str], text: str) -> str:
+    """A confirmed name with a word of the sentence glued before / after it (跟沙央, 沙央點頭) or
+    the start of one behind such a word (對沙|彩), given that very name's Korean: why, or ''.
+    A person whose own name begins with such a character (向南天 향남천 beside 南天 남천) has
+    another Korean name and is never touched."""
+    for name, ko in names.items():
+        if name == term or ko != korean or len(name) < 2:
+            continue
+        i = term.find(name)
+        if i >= 0:
+            before, after = term[:i], term[i + len(name):]
+            glued = (before[-1] in _BEFORE_NAME if before else
+                     after[0] in _AFTER_NAME_HEAD or any(w.startswith(after) or after.startswith(w) for w in _AFTER_NAME))
+        else:
+            glued = any(term[k - 1] in _BEFORE_NAME and name.startswith(term[k:]) for k in range(1, len(term)))
+        if glued and text.count(name) >= 3 * max(1, text.count(term)):
+            return f'{name} + 앞뒤 말'
+    return ''
+
+
 def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, str],
                  known=()) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """(kept, fragments {term: why}, raw readings {term: why}). Only Chinese/Japanese
@@ -239,10 +268,14 @@ def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, st
     if lang not in ('zh', 'ja') or not terms:
         return dict(terms or {}), {}, {}
     names = set(terms) | set(known or ())
+    given = known if isinstance(known, dict) else dict.fromkeys(known or (), '')   # the user's / earlier entries: never removed
+    bases = {**terms, **{a: b for a, b in given.items() if b}}
     kept, frag, raw = {}, {}, {}
     for a, b in terms.items():
         try:
             why = fragment(a, text, names) if text else ''
+            if not why and text and lang == 'zh' and a not in given:
+                why = glued_to_name(a, b, bases, text)
             if why:
                 frag[a] = why
                 continue

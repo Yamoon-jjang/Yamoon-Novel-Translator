@@ -137,3 +137,25 @@ def test_a_briefly_locked_result_is_saved(tmp_path, monkeypatch):
     with pytest.raises(PermissionError): textio.atomic_write_owned_text(p, '셋', hashlib.sha256(before).hexdigest())
     assert p.read_bytes() == before and not list(tmp_path.glob('.nt-result-*'))
     with pytest.raises(FileExistsError): textio.atomic_write_owned_text(p, '넷', None)
+
+
+# 6. 이름 앞뒤에 문장의 말이 붙은 조각 (번체·간체)
+@pytest.mark.parametrize('simplified', [False, True])
+def test_a_name_with_a_word_glued_to_it_is_no_term(simplified):
+    from novel_translator.term_checks import filter_terms
+    from novel_translator.zh_variants import to_simplified
+    conv = to_simplified if simplified else (lambda t: t)
+    text = conv('沙彩笑了。沙央來了。' * 150 + '他對沙彩說。大家為沙彩高興。看著沙央，跟沙央走。沙央點頭。沙央低聲道。' * 8
+                + '向南天來了。南天笑了。和珅來了。沙彩雲笑了。' * 30)
+    names = {'沙彩': '사채', '沙央': '사앙', '向南天': '향남천', '南天': '남천', '和珅': '화신', '沙彩雲': '사채운'}
+    glued = {'對沙': '사채', '為沙彩': '사채', '對沙彩說': '사채', '著沙央': '사앙', '看著沙央': '사앙', '跟沙央': '사앙',
+             '沙央點頭': '사앙', '沙央低聲': '사앙', '沙央點': '사앙'}
+    names = {conv(k): v for k, v in names.items()}; glued = {conv(k): v for k, v in glued.items()}
+    kept, dropped, _ = filter_terms({**names, **glued}, text, 'zh', {}, {})
+    assert kept == names and set(dropped) == set(glued)
+    # 이미 용어집에 있던 이름도 기준이 되고, 이미 있던(직접 넣은) 항목은 지우지 않는다.
+    k = conv('跟沙央'); v = '사앙'
+    assert filter_terms({k: v}, text, 'zh', {}, names)[0] == {}
+    assert filter_terms({k: v}, text, 'zh', {}, {**names, k: v})[0] == {k: v}
+    # 한글이 다르면 다른 인물일 수 있으므로 둔다.
+    other = conv('跟沙央'); assert other in filter_terms({**names, other: '근사앙'}, text, 'zh', {}, {})[0]
