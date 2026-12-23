@@ -119,7 +119,7 @@ def test_side_menu_mirrors_the_pages_and_their_counts(qt_app, window):
     plain = m.items[at].iconSize().width()
     for n, a, b in (('1', '林辰', '임진'), ('2', '苏雨', '소우')):
         r = w.term_table.rowCount(); w.term_table.insertRow(r); w.term_table.setItem(r, 0, QTableWidgetItem(a)); w.term_table.setItem(r, 1, QTableWidgetItem(b))
-    assert m.items[at].toolTip() == '확정 용어집 (2)' and m.items[at].iconSize().width() > plain
+    assert m.items[at].toolTip().startswith('확정 용어집 (2)\n인명·지명 등') and m.items[at].iconSize().width() > plain
     left = w.tabs.indexOf(w.pending_view.parentWidget())
     w.pending_view.setPlainText('── a.txt ──\n청크 3\tP000120\t원문 유지\n청크 9\tP000300\t원문 유지')
     assert m.alerts[left] == 2 and '남은 곳 2개' in m.items[left].toolTip()
@@ -229,3 +229,31 @@ def test_language_help_is_that_of_the_language_in_the_box(qt_app, window, tmp_pa
     for name, text in (('z.txt', ZH), ('j.txt', JA), ('z2.txt', ZH + '完')):
         p = tmp_path / name; p.write_text(text, encoding='utf-8'); w._open_txt_path(str(p)); assert right()
     w._reset_settings(); assert right()
+
+
+def test_page_explanations_stand_in_the_menu_tooltips_not_above_the_tables(qt_app, window):
+    w = window; w.show(); _spin(qt_app)
+    for i, b in enumerate(w.menu.items):
+        w.tabs.setCurrentIndex(i); _spin(qt_app, 2)
+        assert ('\n' in b.toolTip()) == (i > 0)
+    assert not any(x.isVisible() for x in w._page_help.values())
+    zh = w.menu.items[4].toolTip(); w.lang.setCurrentIndex((w.lang.currentIndex() + 1) % w.lang.count()); _spin(qt_app)
+    assert w.menu.items[4].toolTip() != zh          # the note of the language in the box
+
+
+def test_a_long_model_name_shows_its_beginning(qt_app, window):
+    w = window; w.show(); name = 'gemma4-26B-A4B-' + 'long-' * 20 + 'IQ4_XS:latest'
+    w.alt_model.setEditText(name); _spin(qt_app)
+    assert w.alt_model.lineEdit().cursorPosition() == 0 and w.alt_model.currentText() == name
+
+
+def test_title_row_spans_the_window_and_menu_and_cards_start_level(qt_app, window):
+    w = window; w.show(); w.first_use_panel.hide()
+    for width in (1010, 1280, 1920):
+        w.resize(width, 820); _spin(qt_app)
+        assert w.top_bar.width() == w.width() and w.top_bar.mapTo(w, QPoint(0, 0)).x() == 0
+        item, card = w.menu.items[0], w.file_label.parentWidget()
+        while card.objectName() != 'themeCard': card = card.parentWidget()
+        assert abs(item.mapTo(w, QPoint(0, 0)).y() - card.mapTo(w, QPoint(0, 0)).y()) <= 1
+        assert w.menu.mapTo(w, QPoint(0, 0)).y() == w.top_bar.height()
+        assert w.about_btn.mapTo(w, QPoint(w.about_btn.width(), 0)).x() <= w.width()

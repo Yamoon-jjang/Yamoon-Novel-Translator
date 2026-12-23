@@ -187,17 +187,17 @@ QCheckBox::indicator:checked{background:{ac};border-color:{ac};image:url("@ui@/c
 QCheckBox::indicator:disabled{background:{pane};border-color:{line};} QCheckBox::indicator:checked:disabled{background:{edge};}
 QGroupBox{border:1px solid {line};border-radius:7px;margin-top:9px;background:{paper};} QGroupBox::title{subcontrol-origin:margin;left:10px;padding:0 4px;color:{sub};}
 QTabWidget::pane{background:{paper};border:1px solid {line};border-radius:8px;}
-QTabWidget>QStackedWidget>QWidget{background:{paper};}
+QTabWidget>QStackedWidget>QWidget{background:{paper};border-radius:7px;}
 QTabBar::tab{background:transparent;color:{sub};padding:7px 12px 6px;border:0;border-bottom:3px solid transparent;}
 QTabBar::tab:selected{color:{ink};border-bottom-color:{ac};font-weight:bold;} QTabBar::tab:hover:!selected{background:{sel};border-radius:5px;}
 QTableWidget{background:{paper};border:1px solid {line};border-radius:6px;gridline-color:{line};selection-background-color:{sel};selection-color:{ink};}
-QHeaderView{background:{pane};} QHeaderView::section{background:{pane};color:{ink};border:0;border-right:1px solid {line};border-bottom:1px solid {line};padding:6px;font-weight:700;}
+QHeaderView{background:{pane};} QHeaderView::section{background:{pane};color:{ink};border:0;border-right:1px solid {line};border-bottom:1px solid {line};padding:6px;font-weight:700;} QHeaderView::section:horizontal:first,QHeaderView::section:horizontal:only-one{border-top-left-radius:5px;} QHeaderView::section:horizontal:last{border-top-right-radius:5px;border-right:0;}
 QListWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};}
 QProgressBar{border:0;border-radius:5px;background:{sel};text-align:center;color:{ink};} QProgressBar::chunk{background:@green@;border-radius:5px;}
 QScrollBar:vertical{background:transparent;width:12px;} QScrollBar::handle:vertical{background:{line};border-radius:4px;min-height:32px;margin:1px 2px;} QScrollBar::handle:vertical:hover{background:{edge};}
 QScrollBar:horizontal{background:transparent;height:12px;} QScrollBar::handle:horizontal{background:{line};border-radius:4px;min-width:32px;margin:2px 1px;} QScrollBar::handle:horizontal:hover{background:{edge};}
 QScrollBar::add-line,QScrollBar::sub-line{width:0;height:0;} QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}
-QWidget#sideMenu{background:{bg};border-right:1px solid {line};}
+QWidget#topBar{background:{bg};border-bottom:1px solid {line};} QWidget#sideMenu{background:{bg};border-right:1px solid {line};}
 QToolButton#sideItem{border:0;border-left:3px solid transparent;border-radius:8px;padding:6px 0 5px;background:transparent;font-size:12px;}
 QToolButton#sideItem:hover{background:{sel};} QToolButton#sideItem:focus:!checked{color:{ac};}
 QToolButton#sideItem:checked{background:{paper};border-left-color:{ac};font-weight:700;}

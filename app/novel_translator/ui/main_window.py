@@ -968,7 +968,7 @@ class SideMenu(QWidget):
     ICONS=('doc','list','log','todo','lang','memo','book','talk')
     SHORT={'원문':'원문·결과','상태 / 오류 기록':'오류 기록'}
     def __init__(self,tabs):
-        super().__init__(); self.tabs=tabs; self.alerts={}; self.setObjectName('sideMenu'); self.setAttribute(Qt.WA_StyledBackground)
+        super().__init__(); self.tabs=tabs; self.alerts={}; self.help={}; self.setObjectName('sideMenu'); self.setAttribute(Qt.WA_StyledBackground)
         self.setFixedWidth(88); v=QVBoxLayout(self); v.setContentsMargins(6,10,6,10); v.setSpacing(4)
         self.group=QButtonGroup(self); self.items=[]
         for i,name in enumerate(self.ICONS):
@@ -987,7 +987,8 @@ class SideMenu(QWidget):
         for i,b in enumerate(self.items):
             full=self.tabs.tabText(i); m=re.search(r' \((\d+)\)$',full); name=full[:m.start()] if m else full
             alert=self.alerts.get(i,0); n=alert or (int(m[1]) if m else 0)
-            b.setText(self.SHORT.get(name,name)); b.setToolTip(full+(f' · 남은 곳 {alert:,}개' if alert else ''))
+            b.setText(self.SHORT.get(name,name)); note=self.help.get(self.ICONS[i])
+            b.setToolTip(full+(f' · 남은 곳 {alert:,}개' if alert else '')+('\n'+note.text() if note is not None and note.text() else ''))
             ic,width=theme.counted_icon(self.ICONS[i],n,bool(alert),b.font(),max(2.0,self.devicePixelRatioF())) if n else (theme.icon(self.ICONS[i]),24)
             b.setIcon(ic); b.setIconSize(QSize(width,24))
 
@@ -1437,13 +1438,17 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self):
         shell=QWidget(); shell.setObjectName('themeRoot'); self.setCentralWidget(shell)
-        self._shell=QHBoxLayout(shell); self._shell.setContentsMargins(0,0,0,0); self._shell.setSpacing(0)
+        # One title row over the whole width; under it the menu and the page start at the same height.
+        frame=QVBoxLayout(shell); frame.setContentsMargins(0,0,0,0); frame.setSpacing(0)
+        self.top_bar=QWidget(); self.top_bar.setObjectName('topBar'); self.top_bar.setAttribute(Qt.WA_StyledBackground); frame.addWidget(self.top_bar)
+        body=QWidget(); body.setObjectName('themeRoot'); frame.addWidget(body,1)
+        self._shell=QHBoxLayout(body); self._shell.setContentsMargins(0,0,0,0); self._shell.setSpacing(0)
         root=QWidget(); root.setObjectName('themeRoot'); self._shell.addWidget(root,1)
         layout=QVBoxLayout(root); layout.setContentsMargins(12,10,12,10); layout.setSpacing(9)
-        top=QHBoxLayout(); title_box=QVBoxLayout()
-        title=QLabel('야문 Novel Translator'); title.setStyleSheet('font-size:18px;font-weight:700;')
+        top=QHBoxLayout(self.top_bar); top.setContentsMargins(14,7,12,7); top.setSpacing(6); mark=QLabel(); mark.setPixmap(self.windowIcon().pixmap(24,24)); top.addWidget(mark); top.addSpacing(3)
+        title=QLabel('야문 Novel Translator'); title.setStyleSheet('font-size:17px;font-weight:700;')
         sub=QLabel('중국어 · 일본어 · 영어 TXT·PDF·EPUB 소설을 한국어로 순차 번역')
-        title.setToolTip(sub.text()); title_box.addWidget(title); top.addLayout(title_box); top.addStretch(1)
+        title.setToolTip(sub.text()); sub.deleteLater(); top.addWidget(title); top.addStretch(1)
         self.health_btn=QPushButton('환경 점검'); self.health_btn.setToolTip('설정·저장 폴더·SQLite와 API 키 저장소(DPAPI)를 실제 API 호출 없이 검사합니다.')
         self.settings_toggle=QPushButton('설정 접기'); self.settings_toggle.setCheckable(True); self.settings_toggle.setChecked(True); self.settings_toggle.toggled.connect(self._toggle_settings); top.addWidget(self.settings_toggle)
         self.health_btn.clicked.connect(self._run_environment_check); top.addWidget(self.health_btn)
@@ -1455,7 +1460,6 @@ class MainWindow(QMainWindow):
         for b,name in ((self.settings_toggle,''),(self.health_btn,'check'),(self.advanced_btn,'gear'),(self.api_btn,'plug'),(self.refinement_run_btn,'pen'),(self.manual_btn,'book'),(self.about_btn,'')):
             theme.style(b,theme.QUIET); b.setFocusPolicy(Qt.TabFocus)   # a click leaves no frame on it
             if name: theme.set_icon(b,name)
-        layout.addLayout(top)
 
         # No modal wizard: show a small, actionable guide only until an engine is ready.
         self.first_use_panel=QFrame()
@@ -1594,7 +1598,7 @@ class MainWindow(QMainWindow):
         vrow.addWidget(self.preview_hint,1)
         for w_ in (self.result_copy_btn,self.result_save_btn): vrow.addWidget(w_)
         pv.addWidget(head)
-        self.preview=QPlainTextEdit(); theme.style(self.preview,'QPlainTextEdit{background:{paper};border:0;border-radius:7px;padding:10px 24px;font-size:16px;}')
+        self.preview=QPlainTextEdit(); theme.style(self.preview,'QPlainTextEdit{background:{paper};border:0;border-radius:7px;padding:10px 24px;font-size:14px;}')
         self.preview.setPlaceholderText('TXT·PDF·EPUB 파일을 선택하거나 이 창에 파일·폴더를 끌어다 놓으면 원문이 표시됩니다 (PDF·EPUB는 글자만 꺼내 표시). 파일 없이 번역할 글을 여기에 붙여넣어도 됩니다 (Ctrl+V).')
         self.preview.viewport().installEventFilter(self); self.preview.installEventFilter(self)
         self.preview.textChanged.connect(self._preview_changed)
@@ -1604,7 +1608,7 @@ class MainWindow(QMainWindow):
 
         jobs=QWidget(); jv=QVBoxLayout(jobs)
         help_lbl=QLabel('폴더 작업은 여러 파일을 동시에 번역하지 않습니다. 목록 순서대로 한 파일을 완전히 처리한 뒤 다음 파일로 넘어갑니다.')
-        jv.addWidget(self._page_note('list',help_lbl))
+        self._page_note('list',help_lbl)
         self.job_table=QTableWidget(0,4); self.job_table.setHorizontalHeaderLabels(['파일','크기','상태','결과'])
         self.job_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.job_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.job_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
@@ -1630,7 +1634,7 @@ class MainWindow(QMainWindow):
 
         errors=QWidget(); ev=QVBoxLayout(errors)
         err_help=QLabel('번역 중 발생한 API 키 거부, Provider 전환, 정책/안전 차단, 재시도 및 미완료 구간을 실시간으로 표시합니다. 실패 구간은 결과 TXT에서 누락하지 않고 원문 그대로 유지됩니다.')
-        err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('API 응답과 검사 실패 원인을 표시합니다. 미완료 구간은 원문으로 보존됩니다.'); ev.addWidget(self._page_note('log',err_help))
+        err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('API 응답과 검사 실패 원인을 표시합니다. 미완료 구간은 원문으로 보존됩니다.'); self._page_note('log',err_help)
         self.error_view=QPlainTextEdit(); self.error_view.setReadOnly(True); self.error_view.setMaximumBlockCount(500); self.error_view.setPlaceholderText('아직 상태 / 오류 기록이 없습니다.'); ev.addWidget(self.error_view)
         # v2.8.0.1: the last line stays in view when the box gets shorter (the API 상태 line
         # below wraps to two lines, the window is resized or moved to another screen) - but only
@@ -1639,11 +1643,11 @@ class MainWindow(QMainWindow):
         _bar.valueChanged.connect(lambda v,b=_bar: setattr(self,'_error_view_at_end',v>=b.maximum()))
         _bar.rangeChanged.connect(lambda lo,hi,b=_bar: b.setValue(hi) if getattr(self,'_error_view_at_end',True) else None)
         self.tabs.addTab(errors,'상태 / 오류 기록')
-        pending=QWidget(); pending_layout=QVBoxLayout(pending); pending_layout.addWidget(self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [오류 기록]에 남습니다.')))
+        pending=QWidget(); pending_layout=QVBoxLayout(pending); self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [오류 기록]에 남습니다.'))
         self.pending_view=QPlainTextEdit(); self.pending_view.setReadOnly(True); self.pending_view.setPlaceholderText('미완료 목록이 없습니다.'); self.pending_view.textChanged.connect(self._update_pending_count); pending_layout.addWidget(self.pending_view); self.tabs.addTab(pending,'미완료 목록')
 
         language=QWidget(); lv=QVBoxLayout(language)
-        self.lang_info=QLabel(); self.lang_info.setWordWrap(True); self.lang_info.setAlignment(Qt.AlignTop); lv.addWidget(self._page_note('lang',self.lang_info))
+        self.lang_info=QLabel(); self.lang_info.setWordWrap(True); self.lang_info.setAlignment(Qt.AlignTop); self._page_note('lang',self.lang_info)
         form=QFormLayout(); self.lang_option_label=QLabel('언어 옵션'); self.lang_option=QComboBox(); self.lang_option.currentIndexChanged.connect(self._language_option_changed); form.addRow(self.lang_option_label,self.lang_option)
         self.sentence_style=QComboBox()
         self.sentence_style.addItem('보통 (지금까지와 같음)','normal')
@@ -1723,7 +1727,8 @@ class MainWindow(QMainWindow):
         self._overview_page=memory
         self._sync_overview_option()
         mem_help=QLabel('작품 전체에서 유지해야 할 인물 관계·말투·세계관 정보를 간단히 적으세요. 예: “A는 B에게 반말, B는 A에게 존댓말.” 너무 긴 줄거리 전체를 넣기보다는 번역 일관성에 필요한 사실만 적는 것이 좋습니다.')
-        mv.addWidget(self._page_note('memo',mem_help))
+        self._page_note('memo',mem_help)
+        self._memo_title=QLabel('작품 메모 (직접 입력)'); self._memo_title.setStyleSheet('font-weight:600;'); mv.addWidget(self._memo_title)
         self.book_memory=QPlainTextEdit(); self.book_memory.setPlaceholderText('예) 하야토 → 미사키: 반말\n미사키 → 하야토: 존댓말\n두 사람은 연인 관계\n왕레이는 천현문의 장로')
         mv.addWidget(self.book_memory)
         self.batch_memory_common=QCheckBox('폴더의 “각 파일 독립 작품”에도 이 메모를 공통 적용')
@@ -1732,7 +1737,7 @@ class MainWindow(QMainWindow):
 
         terms=QWidget(); tv=QVBoxLayout(terms)
         term_help=QLabel('언어 프로필에는 자주 쓰는 장르·호칭·관계 용어의 자동 언어팩이 내장되어 있으며, 현재 청크에 실제로 등장한 항목만 참고 힌트로 전달됩니다. 아래 확정 용어는 사용자가 지정한 최우선 규칙입니다.')
-        term_help.setToolTip(term_help.text()); term_help.setText('인명·지명 등 책 전체에서 같게 유지할 표기입니다. 자동 추출(번역 시작 시 자동 가능)·용어 추가·TSV 가져오기로 채우고, 틀린 항목은 고치거나 지우세요. 확정 용어는 자동 언어팩보다 우선합니다.'); tv.addWidget(self._page_note('book',term_help))
+        term_help.setToolTip(term_help.text()); term_help.setText('인명·지명 등 책 전체에서 같게 유지할 표기입니다. 자동 추출(번역 시작 시 자동 가능)·용어 추가·TSV 가져오기로 채우고, 틀린 항목은 고치거나 지우세요. 확정 용어는 자동 언어팩보다 우선합니다.'); self._page_note('book',term_help)
         nrow=QHBoxLayout(); self.name_option_label=QLabel('이름 표기'); self.name_option=QComboBox()
         self.name_option.setModel(self.lang_option.model())   # the same choices as 언어별 설정
         self.name_option.setToolTip('자동 추출과 번역 모두 이 방식을 따릅니다. 바꾸면 이미 확정 용어집에 있는 이름을 새 방식으로 다시 뽑을지 묻습니다.')
@@ -1835,7 +1840,7 @@ class MainWindow(QMainWindow):
         # faint default frame (v2.7.1 보완). Only these five buttons; the rest of the window is as it was.
         for b in (self.open_result,self.cleanreader_btn,self.restart_btn,self.pause_btn,self.start):
             b.setProperty('bottomBar',True); b.setFixedHeight(36)
-        self.menu=SideMenu(self.tabs); self.tabs.menu=self.menu; self._shell.insertWidget(0,self.menu)
+        self.menu=SideMenu(self.tabs); self.menu.help=self._page_help; self.menu.refresh(); self.tabs.menu=self.menu; self._shell.insertWidget(0,self.menu)
         self.menu.items[0].setFocus()
         self.status.shown=self._refresh_dock; self._refresh_dock()
 
@@ -1852,11 +1857,9 @@ class MainWindow(QMainWindow):
         return f,g
 
     def _page_note(self, icon: str, label: QLabel):
-        """The explanation at the top of a page, on a light band in the colour of its menu icon."""
-        f=QFrame(); f.setObjectName('pageNote'); theme.style(f,'QFrame#pageNote{background:{tint:'+icon+'};border:0;border-radius:6px;}')
-        h=QHBoxLayout(f); h.setContentsMargins(10,6,10,6); label.setWordWrap(True); theme.style(label,'color:{sub};'); h.addWidget(label)
-        f.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum)
-        return f
+        """The explanation of a page: read once, so it stands in the tooltip of the page's menu
+        item instead of taking two lines above the table all the time."""
+        self._page_help=getattr(self,'_page_help',{}); self._page_help[icon]=label; label.setParent(self); label.hide()
 
     def _refresh_dock(self):
         """Which text stands where in the bottom card, and the colour of its dot."""
@@ -2006,7 +2009,9 @@ class MainWindow(QMainWindow):
             self.sentence_style.setEnabled(kind=='novel')   # documents always use the precise document prompt
         if hasattr(self,'book_memory'):
             self.tabs.setTabText(self.tabs.indexOf(self.book_memory.parentWidget()),'작품 메모' if kind=='novel' else '문서 메모')
-            self.book_memory.setPlaceholderText('인물 관계·말투·세계관 정보' if kind=='novel' else '문서 목적·공식 명칭·약어·단위 표기 규칙')
+            self._memo_title.setText('작품 메모 (직접 입력)' if kind=='novel' else '문서 메모 (직접 입력)')
+            self.book_memory.setPlaceholderText('책 전체에서 유지할 인물 관계·말투·세계관을 간단히 적으세요.\n예: A는 B에게 반말, B는 A에게 존댓말' if kind=='novel' else '문서 목적·공식 명칭·약어·단위 표기 규칙')
+        if getattr(self,'menu',None) is not None: self.menu.refresh()          # the language note in its tooltip
 
     def _reset_settings(self):
         if self.worker and self.worker.isRunning():return
@@ -4010,7 +4015,7 @@ class MainWindow(QMainWindow):
         help=QLabel('말투표는 인물별 말투·호칭의 참고 정보입니다. 말투 적용 옵션에 따라 사용하며, 원문 상황에 맞게 자연스럽게 번역합니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
                     '틀린 줄만 고치거나 지우세요. 고쳐도 처음부터 다시 번역하지 않고 다음 요청부터 적용됩니다.')
-        v.addWidget(self._page_note('talk',help))
+        self._page_note('talk',help)
         self.speech_table=HistoryTable(self,'speech',5); self.speech_table.setHorizontalHeaderLabels(['말하는 사람','듣는 사람','말투','호칭','관계·메모'])
         self.speech_table.horizontalHeaderItem(3).setToolTip('말하는 사람이 듣는 사람을 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
         hh=self.speech_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch)
