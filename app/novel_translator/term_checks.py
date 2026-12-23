@@ -261,6 +261,88 @@ def glued_to_name(term: str, korean: str, names: dict[str, str], text: str) -> s
     return ''
 
 
+# --- ordinary Chinese words and sentence pieces ---------------------------------------------
+# A small local model answers nearly every candidate as if it were a term (關係 관계, 差點 하마터면,
+# 臉紅紅 얼굴이 발그레한). config/zh_ordinary_words.txt is a general dictionary (people, places
+# and organizations left out), so no word is singled out by hand. A word that IS a person here
+# (明月, 小雪, 影子) shows in the text: it speaks, is called, or is the given name of a full name.
+_WORDS_FILE = 'zh_ordinary_words.txt'
+_words: frozenset | None = None
+RARE = 30          # mentions below which one sign of a person is enough
+_PHRASE_KO = re.compile(r'~|[가-힣](?:을|를|이|가|에) (?:[가-힣 ]* )?[가-힣]*(?:다|고|며|면서|게|한|은|는|인|된|던|진|운)$')
+
+
+def ordinary_words() -> frozenset:
+    global _words
+    if _words is None:
+        try:
+            from .config import CONFIG_DIR
+            _words = frozenset((CONFIG_DIR / _WORDS_FILE).read_text(encoding='utf-8').split())
+        except Exception:
+            _words = frozenset()          # without the file nothing is left out, as before
+    return _words
+
+
+def acts_as_person(word: str, text: str) -> bool:
+    """The word stands in this book where only a person stands. One kind of evidence is not enough:
+    開口說：「…」 looks like a speaker and 「當初，…」 like a call, but nobody talks TO 開口 and
+    當初 never speaks."""
+    g = re.escape(word)
+    titled = len(re.findall(g + r'(?:姐(?!姐|妹|夫)|哥(?!哥)|叔(?!叔)|姨(?!姨)|先生|小姐|姑娘|老師|老师|同學|同学)', text))
+    if titled >= max(2, 0.1 * text.count(word)):      # 單單姐: the name with a form of address
+        return True
+    spoken_to = len(re.findall(r'[對对跟和與与向同]' + g + r'(?:說|说|道|笑|問|问|喊|點|点|招|揮|挥|一起)', text))
+    speaks = len(re.findall(_BOUNDARY + g + r'(?:' + _SPEECH_AFTER + r')[道著着]?[：:，,]\s*[「“"『]'
+                            r'|[」”"』][ \t]*' + g + r'(?:' + _SPEECH_AFTER + r')', text, re.M))
+    called = len(re.findall(r'[「“"『]' + g + r'[，,、！!？?…~～]|[，,、]\s*' + g + r'[。！，!？?…~～]*[」”"』]', text))
+    acts = len(re.findall(_BOUNDARY + g + r'(?:也|卻|却)?(?:一愣|愣|沒有說話|没有说话|沒說話|没说话|走|站|坐|轉身|转身|點頭|点头|搖頭|摇头'
+                          r'|低頭|低头|抬頭|抬头|皺眉|皱眉|看著|看着|跟著|跟着|嘆|叹|哭)', text, re.M))
+    met = len(re.findall(r'(?:抱住|抱著|抱着|看見|看见|看著|看着|望著|望着|想起|拉著|拉着|拉住|扶著|扶着|扶住|遇見|遇见|遇到|告訴|告诉|叫住|喊來|喊来)'
+                         + g, text))
+    kinds = {k for k, v in (('to', spoken_to), ('speaks', speaks), ('called', called), ('acts', acts), ('met', met)) if v}
+    # 「乖乖，…」 + 乖乖坐下, 隨時走: an adverb gives this pair too, and 看見大門 alone is a thing.
+    total = spoken_to + speaks + called + acts + met
+    if text.count(word) < RARE and kinds - {'called'}:
+        return True                        # seldom seen: any sign of a person keeps it (light red in the list)
+    if len(kinds) < 2 or kinds in ({'called', 'acts'}, {'speaks', 'acts'}, {'speaks', 'called'} if called + speaks < 4 else set()):
+        return False
+    return total >= max(2, 0.03 * text.count(word))
+
+
+def ordinary_terms(terms: dict[str, str], text: str, lang: str, names=(), pack=None) -> dict[str, str]:
+    """{term: Korean} of the entries that are ordinary words or sentence pieces, not names or
+    terms of this book. Only for a book in Traditional characters. A word the language pack lists as a genre term
+    (系統, 魔獸, 飛劍) stays."""
+    if lang != 'zh' or not terms or not text:
+        return {}
+    from .zh_variants import is_traditional_book, to_simplified
+    if not is_traditional_book(text):
+        return {}                          # a Simplified book: as before
+    words = ordinary_words()
+    full = set(terms) | set(names or ())
+    genre = {w for w in map(to_simplified, pack or {}) if len(w) >= 2}
+    out = {}
+    for src, ko in terms.items():
+        phrase = bool(_PHRASE_KO.search(ko or ''))
+        plain = to_simplified(src).replace('著', '着')
+        if not phrase and (plain not in words or any(g in plain for g in genre)):
+            continue
+        if any(len(n) == len(src) + 1 and n.endswith(src) for n in full if to_simplified(n).replace('著', '着') not in words):
+            continue                       # the given name of a full name (薛知曉 · 知曉)
+        if acts_as_person(src, text):
+            continue
+        out[src] = ko
+    return out
+
+
+def looks_ordinary(source: str, names=()) -> bool:
+    """A kept entry written in Traditional characters that is also an ordinary word: worth a look."""
+    from .zh_variants import to_simplified
+    plain = to_simplified(source).replace('著', '着')
+    return (plain != source and plain in ordinary_words()
+            and not any(len(n) == len(source) + 1 and n.endswith(source) for n in names))
+
+
 def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, str],
                  known=()) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     """(kept, fragments {term: why}, raw readings {term: why}). Only Chinese/Japanese
@@ -271,11 +353,17 @@ def filter_terms(terms: dict[str, str], text: str, lang: str, pack: dict[str, st
     given = known if isinstance(known, dict) else dict.fromkeys(known or (), '')   # the user's / earlier entries: never removed
     bases = {**terms, **{a: b for a, b in given.items() if b}}
     kept, frag, raw = {}, {}, {}
+    try:
+        plain = ordinary_terms({a: b for a, b in terms.items() if a not in given}, text, lang, names, pack)
+    except Exception:
+        plain = {}
     for a, b in terms.items():
         try:
             why = fragment(a, text, names) if text else ''
             if not why and text and lang == 'zh' and a not in given:
                 why = glued_to_name(a, b, bases, text)
+            if not why and a in plain:
+                why = '일반 낱말·문장 토막'
             if why:
                 frag[a] = why
                 continue

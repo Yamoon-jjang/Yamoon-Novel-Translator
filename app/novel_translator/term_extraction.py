@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from .zh_variants import is_traditional_book, to_simplified
 
 # Very common Chinese function/content characters that rarely start or end a name.
 _ZH_STOP = set('的了是在我你他她它们这那不一有和就也都而着过说道很没吗呢吧啊么要会能可去来到上下中大小个对把被让给从向又还只再已与及或但却并就所以因为如果虽然自己什么怎么这么那么时候现在今天一个没有知道看到出来起来已经')
@@ -198,7 +199,15 @@ def candidates(text: str, lang: str, limit: int = 300) -> list[tuple[str, int]]:
     text = text or ''
     if lang == 'zh':
         counts: Counter = Counter()
-        for run in re.findall(r'[一-龥]{2,}', text):
+        # The lists above are written in Simplified characters. A Traditional book (關係, 們來,
+        # 低頭) passed them all, and ordinary words filled the candidate list. The comparison is
+        # made in Simplified characters; the candidate itself keeps the characters of the book.
+        # A Simplified book takes exactly the path it always took.
+        plain_text = to_simplified(text).replace('著', '着') if is_traditional_book(text) else text
+        if len(plain_text) != len(text):
+            plain_text = text
+        for m in re.finditer(r'[一-龥]{2,}', text):
+            orig, run = m.group(0), plain_text[m.start():m.end()]
             # Characters belonging to an ordinary word (公司, 老师 …) never start a name candidate:
             # this drops 公司 itself and fragments around it (公司里, 在公司, 司里).
             covered = set()
@@ -215,9 +224,9 @@ def candidates(text: str, lang: str, limit: int = 300) -> list[tuple[str, int]]:
                         continue
                     if covered.intersection(range(i, i + n)):
                         continue
-                    counts[gram] += 1
-        for m in _ZH_SPEECH_AFTER.finditer(text):
-            g = m.group(1)
+                    counts[orig[i:i + n]] += 1
+        for m in _ZH_SPEECH_AFTER.finditer(plain_text):
+            g = text[m.start(1):m.end(1)]
             for n in (2, 3, 4):   # the name is the tail of the run before the verb
                 if len(g) >= n and g[-n:] in counts:
                     counts[g[-n:]] += 2
