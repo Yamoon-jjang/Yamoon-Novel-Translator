@@ -23,9 +23,19 @@ JA = '第一章　雨の朝\n\n' + ('　翌朝、駅前の喫茶店で健一は�
                           '「遅れてごめん」と美咲が息を切らしながら入ってきた。\n　彼は黙って首を振り、古い手紙を机の上に置いた。\n') * 6
 
 
+def _drop_windows(app):
+    """Delete the windows earlier tests left behind. A colour set is put on every open widget;
+    the app has one window (0.3 s), a whole test run piles up hundreds (minutes on Windows)."""
+    for w in app.topLevelWidgets():
+        w.hide(); w.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete); app.processEvents()
+
+
 @pytest.fixture(scope='module')
 def qt_app():
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    _drop_windows(app)
+    return app
 
 
 @pytest.fixture
@@ -35,7 +45,7 @@ def window(qt_app, sandbox, monkeypatch):        # noqa: F811
         monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, _n=name, **k: (said.append((_n, a[1])), QMessageBox.Yes)[1]))
     w = ui.MainWindow(); w.said = said; w.root, w.cfg = sandbox
     yield w
-    w._job_active = False; w.close(); theme.apply(qt_app, 'blue')
+    w._job_active = False; w.close(); _drop_windows(qt_app); theme.apply(qt_app, 'blue')
 
 
 def _spin(app, n=3):
@@ -88,7 +98,10 @@ def test_status_of_a_job_stands_in_the_upper_line_with_its_whole_text_on_hover(q
     w._job_active = True; w.status.setText(long); w.time_label.setText('경과 112:12:08 · 미번역 재시도 남은 예상 약 121:39:20'); _spin(qt_app)
     assert w.busy_line.isVisible() and not w.ready_label.isVisible() and not w.status.isVisible()
     assert w.busy_line.toolTip() == long and '…' in QLabel.text(w.busy_line)
-    assert w.time_label.toolTip().startswith('경과 112:12:08 · 미번역') and QLabel.text(w.time_label).startswith('112:12:08 · 재시도 남은')
+    full = '경과 112:12:08 · 미번역 재시도 남은 예상 약 121:39:20'; text = QLabel.text(w.time_label)
+    assert w.time_label.toolTip() == full
+    # Which form fits depends on the font (Windows and the build machine differ): whole, in fewer words, or cut
+    assert text in (full, '112:12:08 · 재시도 남은 121:39:20') or (text.startswith('112:12:08') and text.endswith('…'))
     w._job_active = False; w.status.setText('번역 완료'); _spin(qt_app)
     assert w.ready_label.isVisible() and w.status.isVisible() and not w.busy_line.isVisible()
     assert '<b>준비 상태</b>' in w.ready_label.toolTip()
