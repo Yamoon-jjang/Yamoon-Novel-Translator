@@ -98,7 +98,12 @@ class ClickModelCombo(NoWheelCombo):
     def setEditable(self, editable):
         super().setEditable(editable)
         if editable and self.lineEdit():
-            self.lineEdit().installEventFilter(self)
+            self.lineEdit().installEventFilter(self); self.lineEdit().textChanged.connect(self._show_start)
+
+    def _show_start(self, _text=''):
+        """A long name set by the program shows its beginning, not its end (typing is left alone)."""
+        if not self.lineEdit().hasFocus():
+            QTimer.singleShot(0, self, lambda: self.lineEdit().hasFocus() or self.lineEdit().setCursorPosition(0))
 
     def eventFilter(self, obj, event):
         if (obj is self.lineEdit() and event.type() == QEvent.MouseButtonRelease
