@@ -140,21 +140,6 @@ def test_result_view_is_refreshed_after_finish(w, app, tmp_path):
     assert w.preview.toPlainText() == final
 
 
-def test_folder_head_is_replaced_by_saved_boxes(w, app, tmp_path):
-    from pathlib import Path
-    src = tmp_path / 'b.txt'; src.write_text('x', encoding='utf-8')
-    w.source_path = Path(src)
-    live = ('앞 파일 결과\n\n[진행 중]\n── b.txt ──\n\n[작품 소개]\n개요\n※ 번역 중\n[소개 끝]\n\n본문 가\n\n본문 나')
-    w._result_text = live
-    saved = tmp_path / 'b.ko.txt'
-    saved.write_text('[작품 소개]\n개요\n번역 결과 · 파일 크기 2 KB\n[소개 끝]\n\n[간략 요약]\n줄거리\n[요약 끝]\n\n본문 가\n\n본문 나', encoding='utf-8')
-    assert w._folder_result_head(saved)
-    assert w._result_text == ('앞 파일 결과\n\n[진행 중]\n── b.txt ──\n\n[작품 소개]\n개요\n번역 결과 · 파일 크기 2 KB\n[소개 끝]\n\n'
-                              '[간략 요약]\n줄거리\n[요약 끝]\n\n본문 가\n\n본문 나')
-    # 두 번 해도 같음 (이미 바뀐 [간략 요약]까지 바꿈)
-    assert w._folder_result_head(saved) and w._result_text.count('[간략 요약]') == 1
-
-
 def test_finish_message_has_digest_line():
     import inspect
     from novel_translator.ui.worker import TranslationWorker as W

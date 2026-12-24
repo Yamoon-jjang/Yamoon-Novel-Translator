@@ -359,6 +359,7 @@ def test_the_overview_is_made_with_the_speech_table_and_used(qt_app, sandbox, mo
         assert _wait(qt_app, lambda: len(started) == 2, 10)
         assert not any('Korean introduction' in s for s, _u in calls[n:])
     finally:
+        _wait(qt_app, lambda: not (w.worker and w.worker.isRunning()), 15)   # closing during a job asks a question nobody answers here
         w.close()
 
 

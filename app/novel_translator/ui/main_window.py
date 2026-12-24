@@ -966,7 +966,7 @@ class SideMenu(QWidget):
     """The pages of the window as a column of icons at the left (v2.9.0.0), in place of the tab
     row. It only mirrors the QTabWidget: names, counts and the current page all come from it."""
     ICONS=('doc','list','log','todo','lang','memo','book','talk')
-    SHORT={'원문':'원문·결과','상태 / 오류 기록':'오류 기록'}
+    SHORT={'원문':'원문·결과','상태 / 오류 기록':'진행 기록'}
     def __init__(self,tabs):
         super().__init__(); self.tabs=tabs; self.alerts={}; self.help={}; self.setObjectName('sideMenu'); self.setAttribute(Qt.WA_StyledBackground)
         self.setFixedWidth(88); v=QVBoxLayout(self); v.setContentsMargins(6,10,6,10); v.setSpacing(4)
@@ -1599,6 +1599,8 @@ class MainWindow(QMainWindow):
         self.preview_hint=ElidedLabel(self.PREVIEW_HINT,mode=Qt.ElideRight); theme.style(self.preview_hint,'color:{sub};padding-left:6px;')
         for w_ in (self.view_source_btn,self.view_result_btn): vrow.addWidget(w_)
         vrow.addWidget(self.preview_hint,1)
+        # v2.9.0.1: shown only while another file of the folder is looked at.
+        self.view_back_btn=QPushButton('번역 중인 파일로'); self.view_back_btn.clicked.connect(self._leave_job_file); self.view_back_btn.hide(); vrow.addWidget(self.view_back_btn)
         for w_ in (self.result_copy_btn,self.result_save_btn): vrow.addWidget(w_)
         pv.addWidget(head)
         self.preview=QPlainTextEdit(); theme.style(self.preview,'QPlainTextEdit{background:{paper};border:0;border-radius:7px;padding:10px 24px;font-size:14px;}')
@@ -1608,9 +1610,11 @@ class MainWindow(QMainWindow):
         pv.addWidget(self.preview); self.tabs.addTab(preview,'원문')
         self._preview_mode='source'; self._preview_baseline=''; self._preview_loading=False
         self._result_text=''; self._paste_active=False; self._paste_origin_dir=None
+        self._view_file=None; self._batch_view=None; self._live_view=False; self._opening_job_file=False
+        self.tabs.currentChanged.connect(self._page_left)
 
         jobs=QWidget(); jv=QVBoxLayout(jobs); jv.setContentsMargins(*PAGE_MARGINS)
-        help_lbl=QLabel('폴더 작업은 여러 파일을 동시에 번역하지 않습니다. 목록 순서대로 한 파일을 완전히 처리한 뒤 다음 파일로 넘어갑니다.')
+        help_lbl=QLabel('폴더 작업은 여러 파일을 동시에 번역하지 않습니다. 목록 순서대로 한 파일을 완전히 처리한 뒤 다음 파일로 넘어갑니다. 파일을 더블클릭하면 그 파일의 원문과 번역 결과가 보입니다.')
         self._page_note('list',help_lbl)
         self.job_table=theme.table(QTableWidget(0,4),'list'); self.job_table.setHorizontalHeaderLabels(['파일','크기','상태','결과'])
         self.job_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.job_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -1618,6 +1622,8 @@ class MainWindow(QMainWindow):
         self.job_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeToContents)
         self.job_table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents)
         self.job_table.horizontalHeader().setSectionResizeMode(3,QHeaderView.Stretch); self.job_table.verticalHeader().setVisible(False)
+        self.job_table.setEditTriggers(QAbstractItemView.NoEditTriggers)   # a double click opens the file, never a cell editor
+        self.job_table.cellDoubleClicked.connect(lambda row,_c: self._open_job_file(row))
         jv.addWidget(self.job_table)
         job_actions=QHBoxLayout()
         self.batch_exclude_btn=QPushButton('선택 파일 제외'); self.batch_exclude_btn.setToolTip('선택한 파일을 현재 폴더 번역 큐에서만 제외합니다.')
@@ -1632,13 +1638,13 @@ class MainWindow(QMainWindow):
             button.setEnabled(False)
             job_actions.addWidget(button)
         self.job_table.itemSelectionChanged.connect(self._update_batch_move_buttons)
-        job_actions.addWidget(self.batch_exclude_btn); job_actions.addWidget(self.batch_rescan_btn); job_actions.addStretch(1); jv.addLayout(job_actions)
+        job_actions.addWidget(self.batch_exclude_btn); job_actions.addWidget(self.batch_rescan_btn); job_actions.addWidget(theme.style(ElidedLabel('파일을 더블클릭하면 원문과 번역 결과가 보입니다',mode=Qt.ElideRight),'color:{sub};padding-left:6px;'),1); jv.addLayout(job_actions)
         self.tabs.addTab(jobs,'작업 목록'); self.jobs_tab=jobs
 
         errors=QWidget(); ev=QVBoxLayout(errors); ev.setContentsMargins(*PAGE_MARGINS)
         err_help=QLabel('번역 중 발생한 API 키 거부, Provider 전환, 정책/안전 차단, 재시도 및 미완료 구간을 실시간으로 표시합니다. 실패 구간은 결과 TXT에서 누락하지 않고 원문 그대로 유지됩니다.')
-        err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('API 응답과 검사 실패 원인을 표시합니다. 미완료 구간은 원문으로 보존됩니다.'); self._page_note('log',err_help)
-        self.error_view=QPlainTextEdit(); self.error_view.setReadOnly(True); self.error_view.setMaximumBlockCount(500); self.error_view.setPlaceholderText('아직 상태 / 오류 기록이 없습니다.'); ev.addWidget(self.error_view)
+        err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('번역의 진행 상황, 자동 재시도, API 응답을 차례로 적습니다. 번역되지 않은 구간은 원문으로 보존됩니다.'); self._page_note('log',err_help)
+        self.error_view=QPlainTextEdit(); self.error_view.setReadOnly(True); self.error_view.setMaximumBlockCount(500); self.error_view.setPlaceholderText('아직 진행 기록이 없습니다.'); ev.addWidget(self.error_view)
         # v2.8.0.1: the last line stays in view when the box gets shorter (the API 상태 line
         # below wraps to two lines, the window is resized or moved to another screen) - but only
         # when the reader was at the bottom; a reader scrolled up keeps the place.
@@ -1646,7 +1652,7 @@ class MainWindow(QMainWindow):
         _bar.valueChanged.connect(lambda v,b=_bar: setattr(self,'_error_view_at_end',v>=b.maximum()))
         _bar.rangeChanged.connect(lambda lo,hi,b=_bar: b.setValue(hi) if getattr(self,'_error_view_at_end',True) else None)
         self.tabs.addTab(errors,'상태 / 오류 기록')
-        pending=QWidget(); pending_layout=QVBoxLayout(pending); pending_layout.setContentsMargins(*PAGE_MARGINS); self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [오류 기록]에 남습니다.'))
+        pending=QWidget(); pending_layout=QVBoxLayout(pending); pending_layout.setContentsMargins(*PAGE_MARGINS); self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [진행 기록]에 남습니다.'))
         self.pending_view=QPlainTextEdit(); self.pending_view.setReadOnly(True); self.pending_view.setPlaceholderText('미완료 목록이 없습니다.'); self.pending_view.textChanged.connect(self._update_pending_count); pending_layout.addWidget(self.pending_view); self.tabs.addTab(pending,'미완료 목록')
 
         language=QWidget(); lv=QVBoxLayout(language); lv.setContentsMargins(*PAGE_MARGINS)
@@ -2594,7 +2600,7 @@ class MainWindow(QMainWindow):
         self._paste_lang_locked = False
         self._batch_marks = {}; self._batch_scope = None; self._batch_job_terms = None; self._batch_rename = None
         self._batch_auto_terms = set(); self._batch_auto_speech = set()
-        if hasattr(self,'view_result_btn'): self._set_result('')
+        if hasattr(self,'view_result_btn'): self._view_file=None; self._batch_view=None; self._set_result('')
 
     def open_txt(self):
         if self._extracting(): return   # the extraction finishes first (a few seconds)
@@ -4034,7 +4040,7 @@ class MainWindow(QMainWindow):
         tab=QWidget(); v=QVBoxLayout(tab); v.setContentsMargins(*PAGE_MARGINS); v.setSpacing(9)
         help=QLabel('말투표는 인물별 말투·호칭의 참고 정보입니다. 말투 적용 옵션에 따라 사용하며, 원문 상황에 맞게 자연스럽게 번역합니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
-                    '틀린 줄만 고치거나 지우세요. 고쳐도 처음부터 다시 번역하지 않고 다음 요청부터 적용됩니다.')
+                    '틀린 줄만 고치거나 지우세요. 번역 중에는 변경할 수 없습니다. 번역을 중지하고 고친 뒤 이어 가면 처음부터 다시 번역하지 않고 남은 부분부터 적용됩니다.')
         self._page_note('talk',help)
         self.speech_table=theme.table(HistoryTable(self,'speech',5),'talk'); self.speech_table.setHorizontalHeaderLabels(['말하는 사람','듣는 사람','말투','호칭','관계·메모'])
         self.speech_table.horizontalHeaderItem(3).setToolTip('말하는 사람이 듣는 사람을 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
@@ -4063,7 +4069,7 @@ class MainWindow(QMainWindow):
         except Exception: self.auto_speech.setChecked(True)
         self.auto_speech.toggled.connect(self._auto_speech_toggled)
         for w in (self.speech_add,self.speech_delete,self.speech_generate,self.auto_speech): row.addWidget(w)
-        row.addStretch(1)
+        self.speech_lock_note=ElidedLabel('',mode=Qt.ElideRight); theme.style(self.speech_lock_note,'color:{sub};padding-left:6px;'); row.addWidget(self.speech_lock_note,1)
         # v2.7.6.2: how firmly the table's levels are kept (호칭 are kept in every mode).
         from ..speech_levels import SPEECH_MODES, SPEECH_MODE_LABELS, speech_mode
         row.addWidget(theme.style(QLabel('말투 적용'),theme.CAPTION))
@@ -4111,9 +4117,10 @@ class MainWindow(QMainWindow):
             self.speech_table.setItem(i,0,QTableWidgetItem(str(r.get('speaker',''))))
             self.speech_table.setItem(i,1,QTableWidgetItem(str(r.get('listener',''))))
             from .table_combo import TableComboBox
-            combo=TableComboBox(); combo.addItems(EDITOR_LEVELS)
+            combo=TableComboBox(); combo.setProperty('plainLock',True); combo.addItems(EDITOR_LEVELS)
             lv=normalize_level(r.get('level','')) or '반말'; combo.setCurrentIndex(max(0,combo.findText(lv)))
             combo.currentIndexChanged.connect(lambda _i: (self._save_workspace(), self._update_speech_tab_title()))
+            self._lock_speech_box(combo)      # a row made while a job runs is locked like the others
             self.speech_table.setCellWidget(i,2,combo)
             combo.setProperty('_history_level',combo.currentText())
             combo.activated.connect(lambda _i,c=combo: self.speech_table.record_combo(c))
@@ -4125,6 +4132,14 @@ class MainWindow(QMainWindow):
         if not r: self.speech_table.setCurrentCell(i,0); self.speech_table.editItem(self.speech_table.item(i,0))
         self._update_speech_tab_title()
         if history_before is not None: self.speech_table.record(history_before)
+
+    SPEECH_LOCKED='번역 중에는 변경할 수 없음'
+    SPEECH_LOCKED_TIP=('번역 · 분석 중에는 말투표를 변경할 수 없습니다. 지금 번역 중인 파일은 시작할 때의 말투표로 끝까지 번역합니다.\n'
+                       '고치려면 [번역 중지]를 누르고 고친 뒤 이어서 번역하세요. 남은 부분부터 적용됩니다.')
+
+    def _lock_speech_box(self, combo):
+        locked=bool(getattr(self,'_inputs_locked',False))
+        combo.setEnabled(not locked); combo.setToolTip(self.SPEECH_LOCKED_TIP if locked else '')
 
     def _delete_speech_rows(self):
         if not self.speech_table.history_editable(): return
@@ -4728,7 +4743,7 @@ class MainWindow(QMainWindow):
             self._preview_baseline=self.preview.toPlainText(); self._source_draft=self._preview_baseline
         finally:
             self._preview_loading=False
-        self._batch_view=None; self._update_preview_hint()
+        self._view_file=None; self._batch_view=None; self._update_preview_hint(); self._update_result_buttons()
 
     def _show_batch_source(self, p: Path, text: str):
         """Folder run: the 원문 window shows the file being translated now, the way a single
@@ -4736,27 +4751,117 @@ class MainWindow(QMainWindow):
         run reads every file itself, so nothing shown here is ever translated or changes a job.
         A file is put into the window only while 원문 is on screen; otherwise it waits until
         [원문] is pressed (a big file costs no time while the live translation is watched)."""
+        # v2.9.0.1: 번역 결과 shows this file only, like 원문. A reader scrolled up in the finished
+        # file's result keeps it on screen (with the button back to the file in progress).
+        before=self._batch_view
+        if self._view_file is None and before and before[3]!=p and self._preview_mode=='result' and self._result_text.strip() \
+                and self.tabs.currentWidget() is self.preview_tab:
+            sb=self.preview.verticalScrollBar()
+            if sb.value()<sb.maximum()-4:
+                self._view_file={'path':before[3],'source':self._source_draft,'result':self._result_text,'status':self.batch_results.get(str(before[3]),('',))[0]}
+        if self._view_file and self._view_file['path']==p:
+            self._view_file=None              # the file looked at is the one that starts now
         self._source_draft=text or ''; self._preview_baseline=self._source_draft
-        self._batch_view=(self.batch_index+1,len(self.batch_files),p.name)
-        if getattr(self,'_preview_mode','source')=='source':
-            self._preview_loading=True
+        self._batch_view=(self.batch_index+1,len(self.batch_files),p.name,p)
+        self._result_text=''; self._live_view=False
+        if self._view_file is None:
+            self._render_preview()
+        self._update_preview_hint(); self._update_result_buttons()
+
+    # ---------------------------------------------------------------- 작업 목록에서 파일 보기 (v2.9.0.1)
+    # _source_draft / _result_text always belong to the file being translated; a file opened from
+    # the list is kept apart in _view_file. Display only: no job, table or saved file is touched.
+    def _shown_text(self, mode: str) -> str:
+        v=self._view_file
+        if mode=='source':
+            return v['source'] if v else getattr(self,'_source_draft',self._preview_baseline)
+        text=v['result'] if v else self._result_text
+        if text.strip():
+            return text
+        if v:
+            return (f'이 파일은 저장된 번역 결과가 없습니다 · {v["status"]}' if v['status'] not in ('','대기')
+                    else '아직 번역 전입니다. 차례가 되면 번역하며, 원문은 [원문]에서 볼 수 있습니다.')
+        if self.input_mode=='folder' and self._batch_view:
+            return f'── {self._batch_view[2]} ──\n번역된 부분이 나오면 차례로 표시됩니다.'
+        return ''
+
+    def _render_preview(self):
+        self._preview_loading=True
+        try:
+            self.preview.setPlainText(self._shown_text(self._preview_mode))
+            self.preview.setReadOnly(self._preview_mode=='result' or self.input_mode=='folder' or bool(self.worker and self.worker.isRunning()))
+        finally:
+            self._preview_loading=False
+        if self._preview_mode=='result' and self._live_view and not self._view_file:
+            sb=self.preview.verticalScrollBar(); sb.setValue(sb.maximum())
+
+    def _update_result_buttons(self):
+        v=self._view_file; has=bool((v['result'] if v else self._result_text).strip()); live=self._live_view and not v
+        self.view_result_btn.setEnabled(bool(self._shown_text('result').strip()))
+        self.view_result_btn.setText('번역 결과 (진행 중)' if live else '번역 결과')
+        self.result_copy_btn.setEnabled(has); self.result_save_btn.setEnabled(has and not live)
+        self.view_back_btn.setText('번역 중인 파일로' if self._folder_running() else '마지막 번역 파일로')
+        self.view_back_btn.setVisible(bool(v and self._batch_view))
+
+    def _folder_running(self) -> bool:
+        return self.input_mode=='folder' and (bool(self.worker and self.worker.isRunning()) or getattr(self,'_batch_folder',None) is not None)
+
+    def _open_job_file(self, row: int):
+        """Double click in 작업 목록: that file's 원문 and 번역 결과 (the live ones when it is the
+        file being translated)."""
+        if self.input_mode!='folder':
+            if self.source_path:
+                self.tabs.setCurrentWidget(self.preview_tab); self._show_preview('result' if self._result_text.strip() else 'source')
+            return
+        if self._opening_job_file or not 0<=row<len(self.batch_files): return
+        p=self.batch_files[row]
+        is_live=lambda: bool(self._folder_running() and self._batch_view and self._batch_view[3]==p)
+        view=None
+        if not is_live():
+            self._opening_job_file=True; status=self.status.text()
             try:
-                self.preview.setReadOnly(True); self.preview.setPlainText(self._source_draft)
+                try: source=self._read_source(p)[0]
+                except Exception as e: source=f'원문을 읽지 못했습니다 · {e}'
+                label,saved=(self.batch_results.get(str(p)) or ('대기',''))[:2]; result=''
+                try:
+                    if saved and Path(saved).is_file(): result=Path(saved).read_text(encoding='utf-8-sig')
+                except (OSError,UnicodeError) as e: label=f'결과 파일을 읽지 못함 · {e}'
+                view={'path':p,'source':source,'result':result,'status':label}
             finally:
-                self._preview_loading=False
-        self._update_preview_hint()
+                self._opening_job_file=False
+                if '글자를 꺼내는 중' in self.status.text(): self.status.setText(status)
+            if p not in self.batch_files: return      # the folder changed while a PDF was read
+        if is_live(): view=None
+        self._view_file=view
+        has=bool((view['result'] if view else self._result_text).strip())
+        self._preview_mode='result' if has else 'source'
+        self.view_source_btn.setChecked(not has); self.view_result_btn.setChecked(has)
+        self._render_preview(); self._update_preview_hint(); self._update_result_buttons()
+        self.tabs.setCurrentWidget(self.preview_tab)
+
+    def _leave_job_file(self):
+        if self._view_file is None: return
+        self._view_file=None
+        self._render_preview(); self._update_preview_hint(); self._update_result_buttons()
+
+    def _page_left(self, _i=None):
+        """Going to another page ends the look at another file while a folder is translated."""
+        if self._view_file is not None and self.tabs.currentWidget() is not self.preview_tab and self._folder_running():
+            self._leave_job_file()
 
     def _update_preview_hint(self):
         view=getattr(self,'_batch_view',None) if self.input_mode=='folder' else None
         if not hasattr(self,'preview_hint'):
             return
-        if view:
-            running=bool(self.worker and self.worker.isRunning()) or getattr(self,'_batch_folder',None) is not None
-            what='번역 중인 파일' if running else '마지막으로 번역한 파일'
-            self.preview_hint.setText(f'폴더 번역 {view[0]:,}/{view[1]:,} · [원문]은 {what}의 원문 (읽기 전용)')
+        other=self._view_file if self.input_mode=='folder' else None
+        if other:
+            self.preview_hint.setText(f'{other["path"].name} 보는 중 · {other["status"] or "대기"} (읽기 전용)'); self.preview_hint.setTip(None)
+        elif view:
+            what='번역 중인 파일' if self._folder_running() else '마지막으로 번역한 파일'
+            self.preview_hint.setText(f'폴더 번역 {view[0]:,}/{view[1]:,} · {what}의 원문과 결과 (읽기 전용)')
             self.preview_hint.setTip(self.preview_hint.text()+'\n'+view[2])
         elif self.input_mode=='folder':
-            self.preview_hint.setText('폴더 번역 · 번역을 시작하면 번역 중인 파일의 원문이 [원문]에 표시됩니다 (읽기 전용)')
+            self.preview_hint.setText('폴더 번역 · 번역을 시작하면 번역 중인 파일의 원문과 결과가 표시됩니다 (읽기 전용)')
             self.preview_hint.setTip(None)
         else:
             self.preview_hint.setText(self.RESULT_HINT if getattr(self,'_preview_mode','source')=='result' else self.PREVIEW_HINT); self.preview_hint.setTip(None)
@@ -4868,9 +4973,10 @@ class MainWindow(QMainWindow):
         return True
 
     def _set_result(self, text: str):
-        self._result_text=text or ''
+        self._result_text=text or ''; self._live_view=False
         has=bool(self._result_text.strip())
-        self.view_result_btn.setEnabled(has); self.result_copy_btn.setEnabled(has); self.result_save_btn.setEnabled(has)
+        self._update_result_buttons()
+        if self._view_file is not None: return
         if not has and self._preview_mode=='result':
             self._show_preview('source')
         elif has and self._preview_mode=='result':
@@ -4889,82 +4995,40 @@ class MainWindow(QMainWindow):
             self._preview_loading=False
         sb.setValue(sb.maximum() if end else min(pos,sb.maximum()))
 
-    def _folder_result_head(self, path) -> bool:
-        """v2.7.9.8 (folder run): the boxes at the top of this file's part of the live result
-        ([작품 소개] with "번역 중" line) are replaced by those of the saved file ([작품 소개] with the
-        번역 결과 line, and its [간략 요약]). Only what is shown changes."""
-        try:
-            from ..book_overview import strip_summary, INTRO_HEAD, SUMMARY_HEAD, SUMMARY_TAIL, INTRO_TAIL
-            saved=Path(path).read_text(encoding='utf-8-sig').replace('\r\n','\n')
-            body=strip_summary(saved)
-            new_head=saved[:len(saved)-len(body)].rstrip()
-            if not new_head or not self.source_path:
-                return False
-            text=self._result_text
-            mark=f'── {self.source_path.name} ──'
-            at=text.rfind(mark)
-            if at<0:
-                return False
-            start=text.find(INTRO_HEAD,at)
-            if start<0:
-                start=text.find(SUMMARY_HEAD,at)
-            if start<0 or start-at>len(mark)+4:
-                return False
-            end=text.find(INTRO_TAIL,start)
-            if end<0:
-                return False
-            end+=len(INTRO_TAIL)
-            after=text[end:]
-            if after.lstrip('\n').startswith(SUMMARY_HEAD):
-                tail=after.find(SUMMARY_TAIL)
-                if tail>=0:
-                    end+=tail+len(SUMMARY_TAIL)
-            self._result_text=text[:start]+new_head+text[end:]
-            return True
-        except Exception:
-            return False
-
     def _show_preview(self, mode: str):
-        if mode=='result' and not self._result_text.strip():
+        if mode=='result' and not self._shown_text('result').strip():
             mode='source'
-        if mode==self._preview_mode:
-            self.view_source_btn.setChecked(mode=='source'); self.view_result_btn.setChecked(mode=='result'); return
-        self._preview_loading=True
-        try:
-            if mode=='result':
-                if self.input_mode!='folder':
-                    self._source_draft=self.preview.toPlainText()   # keep unsaved edits/pastes (folder: read-only, set per file)
-                self.preview.setPlainText(self._result_text); self.preview.setReadOnly(True)
-            else:
-                self.preview.setPlainText(getattr(self,'_source_draft',self._preview_baseline))
-                self.preview.setReadOnly(self.input_mode=='folder' or bool(self.worker and self.worker.isRunning()))
-            self._preview_mode=mode
-        finally:
-            self._preview_loading=False
+        if mode!=self._preview_mode:
+            if mode=='result' and self.input_mode!='folder':
+                self._source_draft=self.preview.toPlainText()   # keep unsaved edits/pastes (folder: read-only, set per file)
+            self._preview_mode=mode; self._render_preview()
         self.view_source_btn.setChecked(mode=='source'); self.view_result_btn.setChecked(mode=='result'); self._update_preview_hint()
 
     def _copy_result(self):
-        if self._result_text.strip():
+        text=self._view_file['result'] if self._view_file else self._result_text
+        if text.strip():
             from PySide6.QtWidgets import QApplication
-            QApplication.clipboard().setText(self._result_text); self.status.setText('번역 결과를 클립보드에 복사했습니다.')
+            QApplication.clipboard().setText(text); self.status.setText('번역 결과를 클립보드에 복사했습니다.')
 
     TXT_FILTER='Text (*.txt)'
     PDF_FILTER='PDF · 읽기용 (*.pdf)'
     EPUB_FILTER='EPUB · 읽기용 (*.epub)'
 
     def _save_result(self):
-        if not self._result_text.strip(): return
+        text=self._view_file['result'] if self._view_file else self._result_text
+        src=self._view_file['path'] if self._view_file else self.source_path
+        if not text.strip(): return
         # A book opened from a PDF/EPUB can also be saved in that format; TXT stays the default.
         # The 원문 window's edit of an opened PDF/EPUB is still that book (its origin format is kept).
-        kind=(document_kind(self.source_path) or (getattr(self,'_origin_kind','') if self._paste_active else '')) if self.source_path else ''
-        stem=(output_stem(self.source_path) if document_kind(self.source_path) else self.source_path.stem) if self.source_path else '번역결과'
+        kind=(document_kind(src) or (getattr(self,'_origin_kind','') if self._paste_active else '')) if src else ''
+        stem=(output_stem(src) if document_kind(src) else src.stem) if src else '번역결과'
         name=stem+'.ko.txt'
         saved=getattr(self,'last_result_path',None)
         if self.input_mode=='single' and saved and Path(saved).is_file():
             match=result_name(saved)
             if match and match['number'] and translation_state(saved) in ('','.partial'):
                 name=match['family']+'.txt'
-        base=(self._output_dir_for(self.source_path) if self.source_path else None) or self.custom_output_dir
+        base=(self._output_dir_for(src) if src else None) or self.custom_output_dir
         extra={'PDF':self.PDF_FILTER,'EPUB':self.EPUB_FILTER}.get(kind,'')
         filters=f'{self.TXT_FILTER};;{extra}' if extra else self.TXT_FILTER
         fn,chosen=QFileDialog.getSaveFileName(self,'번역 결과 저장',str(Path(base)/name) if base else name,filters,self.TXT_FILTER)
@@ -4977,12 +5041,12 @@ class MainWindow(QMainWindow):
                 if out.suffix.lower()!=ext:
                     match=result_name(out)
                     out=out.with_name(match['family']+ext if match and translation_state(out)=='' else out.stem+'.ko'+ext)
-                self._save_result_document(out,stem,kind)
+                self._save_result_document(out,stem,kind,text)
             else:
-                atomic_write_text(out,self._result_text); self.status.setText(f'저장했습니다: {out}')
+                atomic_write_text(out,text); self.status.setText(f'저장했습니다: {out}')
         except Exception as e: QMessageBox.critical(self,'저장 실패',str(e))
 
-    def _save_result_document(self, out: Path, title: str, kind: str):
+    def _save_result_document(self, out: Path, title: str, kind: str, text: str):
         """The translation as a reading PDF/EPUB (Korean font, paragraph spacing, chapter titles; page numbers in the PDF)."""
         from PySide6.QtWidgets import QApplication
         self.status.setText(f'{kind} 만드는 중 · {out.name}')
@@ -4991,10 +5055,10 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
             if kind=='PDF':
                 from ..pdf_export import write_reading_pdf
-                n=write_reading_pdf(out,self._result_text,title); note=f'{n:,}쪽'
+                n=write_reading_pdf(out,text,title); note=f'{n:,}쪽'
             else:
                 from ..epub_export import write_reading_epub
-                n=write_reading_epub(out,self._result_text,title); note=f'{n:,}개 장'
+                n=write_reading_epub(out,text,title); note=f'{n:,}개 장'
         finally:
             QApplication.restoreOverrideCursor()
         self.status.setText(f'{kind}로 저장했습니다 ({note}): {out}')
@@ -5831,12 +5895,14 @@ class MainWindow(QMainWindow):
         """Source, settings and glossary are fixed while a job or a term extraction runs.
         Panes the user reads stay scrollable/selectable; they only become read-only."""
         from PySide6.QtWidgets import QAbstractItemView as _AIV
+        self._inputs_locked=bool(locked)
         self.term_table.setEditTriggers(_AIV.NoEditTriggers if locked else (_AIV.DoubleClicked | _AIV.EditKeyPressed | _AIV.AnyKeyPressed))
         if hasattr(self,'speech_table'):   # read-only but still scrollable while a job runs
             self.speech_table.setEditTriggers(_AIV.NoEditTriggers if locked else (_AIV.DoubleClicked | _AIV.EditKeyPressed | _AIV.AnyKeyPressed))
             for r in range(self.speech_table.rowCount()):
                 combo=self.speech_table.cellWidget(r,2)
-                if combo is not None: combo.setEnabled(not locked)
+                if combo is not None: self._lock_speech_box(combo)
+            self.speech_lock_note.setText('🔒 '+self.SPEECH_LOCKED if locked else ''); self.speech_lock_note.setTip(self.SPEECH_LOCKED_TIP if locked else None)
         self.book_memory.setReadOnly(bool(locked))
         if hasattr(self,'overview_box'):
             self.overview_box.setReadOnly(bool(locked)); self.overview_generate.setEnabled(not locked)
@@ -5894,8 +5960,9 @@ class MainWindow(QMainWindow):
         if hasattr(self,'_clock'):
             self._job_clock_start() if running else self._job_clock_stop()
         self._lock_inputs(bool(running))
-        if not running and hasattr(self,'view_result_btn'):
-            self.view_result_btn.setText('번역 결과')
+        if hasattr(self,'view_result_btn'):
+            if not running: self._live_view=False
+            self._update_result_buttons()
         if hasattr(self,'pause_btn'):
             self.pause_btn.setEnabled(bool(running))
             if not running:
@@ -6181,7 +6248,7 @@ class MainWindow(QMainWindow):
             self._stop_batch=False; self.batch_index=0; self._start_one_worker(self.source_path,self.source_bytes,self.source_text,self.chunks,keys,model)
         elif self.input_mode=='folder':
             self._stop_batch=False; self.batch_index=0; self.batch_results={}; self.batch_context=''; self._batch_usage={}; self._refresh_job_table()
-            self._batch_live_shown=False
+            self._batch_live_shown=False; self._view_file=None; self._batch_view=None
             self._begin_batch_scope(); self._start_next_batch_file(keys,model)
 
     def _skip_batch_file(self,p:Path,reason:str,keys=None,model=None):
@@ -6767,15 +6834,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 block_s=''
             if block_s: head+='\n\n'+block_s
-            if self.input_mode=='folder' and self._result_text.strip():
-                self._result_text=self._result_text.rstrip()+'\n\n'+head   # folder: keep earlier files, add a file header
-            else:
-                self._result_text=head
-            if self._preview_mode=='result':
+            self._result_text=head; self._live_view=True      # one file at a time, in a folder too (v2.9.0.1)
+            if self._preview_mode=='result' and self._view_file is None:
                 self._preview_loading=True; self.preview.setPlainText(self._result_text); self._preview_loading=False
         self._result_text+='\n'*gap+block
-        self.view_result_btn.setEnabled(True); self.result_copy_btn.setEnabled(True)
-        self.view_result_btn.setText('번역 결과 (진행 중)')
+        self._live_view=True; self._update_result_buttons()
+        if self._view_file is not None: return      # another file is on screen: nothing is mixed into it
         if self._preview_mode=='result':
             sb=self.preview.verticalScrollBar(); follow=sb.value()>=sb.maximum()-4
             self._preview_loading=True; self.preview.appendPlainText('\n'*(gap-1)+block); self._preview_loading=False
@@ -6830,13 +6894,10 @@ class MainWindow(QMainWindow):
                 self._batch_left[key]=(self._last_failed,self._last_leftover,rounds,stalled)
             else:
                 self._batch_left.pop(key,None)
-        if self.input_mode=='folder' and path and status in ('completed','partial'):
-            if self._folder_result_head(path) and self._preview_mode=='result':
-                self._refresh_result_view()
-        if self.input_mode=='single' and path:
+        if path:
             try:
                 self._set_result(Path(path).read_text(encoding='utf-8-sig'))
-                if self._paste_active:
+                if self._paste_active and self.input_mode=='single':
                     self.tabs.setCurrentWidget(self.preview_tab); self._show_preview('result')
             except Exception:
                 pass

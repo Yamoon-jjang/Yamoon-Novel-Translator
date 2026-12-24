@@ -196,6 +196,7 @@ QTabBar::tab:selected{color:{ink};border-bottom-color:{ac};font-weight:bold;} QT
 QTableWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};outline:0;}
 QTableWidget QPushButton{border:0;border-radius:4px;background:transparent;color:{bad};padding:0 9px;} QTableWidget QPushButton:hover{background:{sel};}
 QTableWidget QComboBox{border:0;border-radius:0;background:transparent;padding:0 4px 0 9px;} QTableWidget QComboBox:hover,QTableWidget QComboBox:focus{background:{sel};}
+QTableWidget QComboBox[plainLock="true"]:disabled{background:transparent;color:{ink};} QComboBox[plainLock="true"]::down-arrow:disabled{image:none;}
 QHeaderView,QHeaderView::section{background:{pane};}
 QListWidget::item{padding:3px 5px;} QListWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};}
 QProgressBar{border:0;border-radius:5px;background:{sel};text-align:center;color:{ink};} QProgressBar::chunk{background:@green@;border-radius:5px;}
