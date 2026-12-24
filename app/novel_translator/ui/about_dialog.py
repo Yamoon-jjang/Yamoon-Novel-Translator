@@ -8,12 +8,10 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QRectF, QPointF, QRect
 from PySide6.QtGui import QPainter, QPixmap, QIcon, QColor, QPen, QFont
 from PySide6.QtWidgets import QDialog, QPushButton
-from .. import APP_NAME, VERSION_LABEL, RELEASE_DATE
+from .. import theme, APP_NAME, VERSION_LABEL, RELEASE_DATE
 from ..build_identity import build_display, build_detail
 
 BLUE = QColor('#2f5aa8')
-WIN, PANEL, PANEL_LINE = QColor(255, 255, 255), QColor(247, 249, 252), QColor(220, 226, 235)
-TEXT, SUB, FAINT = QColor(28, 33, 43), QColor(70, 78, 92), QColor(108, 116, 130)
 FAMILY = ['Malgun Gothic', '맑은 고딕', 'Apple SD Gothic Neo', 'Noto Sans CJK KR', 'Noto Sans KR']
 
 W, H = 480, 460
@@ -87,8 +85,8 @@ class AboutDialog(QDialog):
         self.setToolTip(self._build_detail)
         ok = QPushButton('확인', self); ok.setDefault(True); ok.setFont(_font(BTN_PT, True))
         ok.setGeometry(W - 24 - 96, H - 20 - 34, 96, 34)
-        ok.setStyleSheet('QPushButton{background:#2563eb;color:white;border:none;border-radius:6px;}'
-                         'QPushButton:hover{background:#1d4ed8;}QPushButton:pressed{background:#1e40af;}')
+        theme.style(ok, 'QPushButton{background:{ac};color:{on};border:1px solid {ac};border-radius:6px;font-weight:bold;}'
+                        'QPushButton:hover,QPushButton:pressed{border-color:{ink};}')
         ok.clicked.connect(self._close_dialog)
 
     def _close_dialog(self):
@@ -96,6 +94,8 @@ class AboutDialog(QDialog):
 
     def paintEvent(self, _event):
         p = QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.setRenderHint(QPainter.TextAntialiasing)
+        # painted by hand, so the colours come from the current set at every painting
+        WIN, PANEL, PANEL_LINE, TEXT, SUB = (QColor(theme.fill('{%s}' % k)) for k in ('paper', 'pane', 'line', 'ink', 'sub'))
         p.fillRect(self.rect(), WIN)
         p.fillRect(QRect(0, 0, W, BAND), PANEL)
         p.fillRect(QRect(0, BAND, W, 1), PANEL_LINE)
@@ -103,13 +103,13 @@ class AboutDialog(QDialog):
         x = 110
         self._text(p, QRect(x, 30, W - x - 20, 32), self.texts[0], self._title_font, TEXT)
         self._text(p, QRect(x, 64, W - x - 20, 22), self.texts[1], self._ui_font, SUB)
-        self._text(p, QRect(x, 84, W - x - 20, 20), self.texts[2], self._ui_font, FAINT)
+        self._text(p, QRect(x, 84, W - x - 20, 20), self.texts[2], self._ui_font, SUB)
         lx, rw = 28, W - 56
         y = 138
         y = self._para(p, lx, y, rw, DESCRIPTION, self._ui_font, TEXT) + 14
         row = 22   # same row pitch as 야문 클린리더
         for k, v in (('제작', self.texts[5]), ('버전', self.texts[7]), ('빌드', self._build_display), ('라이선스', self.texts[9])):
-            self._text(p, QRect(lx, y, 70, row), k, self._ui_font, FAINT)
+            self._text(p, QRect(lx, y, 70, row), k, self._ui_font, SUB)
             self._text(p, QRect(lx + 65, y, rw - 65, row), v, self._ui_font, TEXT)
             y += row
         y += 8

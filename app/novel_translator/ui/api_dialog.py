@@ -341,6 +341,8 @@ class ApiDialog(QDialog):
         body=QWidget(self.settings_scroll)
         v=QVBoxLayout(body); v.setSpacing(5); v.setContentsMargins(0,0,0,0)
         self.settings_scroll.setWidget(body)
+        # the window's own background shows through: a scroll area would paint the main window's
+        self.settings_scroll.setStyleSheet('QScrollArea{background:transparent;}'); self.settings_scroll.viewport().setAutoFillBackground(False); body.setAutoFillBackground(False)
         outer.addWidget(self.settings_scroll,1)
         eg=QGroupBox('번역 시 사용 엔진 · 우선순위'); ev=QVBoxLayout(eg); ev.setSpacing(3); ev.setContentsMargins(8,9,8,7); el=QHBoxLayout(); ev.addLayout(el)
         self.engine_list=QListWidget()

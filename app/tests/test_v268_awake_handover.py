@@ -22,6 +22,11 @@ from test_v267_auto_refine import _local_window, env  # noqa: F401 (fixture)
 def _record(monkeypatch, rec):
     events = []
     monkeypatch.setattr(ui, 'set_translation_awake', lambda on: events.append(('awake', bool(on))) or True)
+    # the 1.5 s late check of a window an earlier test closed must not write into this record
+    from PySide6.QtWidgets import QApplication
+    earlier = [x for x in QApplication.topLevelWidgets() if isinstance(x, ui.MainWindow)]
+    late = ui.MainWindow._release_awake_if_idle
+    monkeypatch.setattr(ui.MainWindow, '_release_awake_if_idle', lambda self, auto_chain=False: None if any(self is x for x in earlier) else late(self, auto_chain))
     import novel_translator.ui.refinement_run_dialog as rd
     Fake = rd.RefinementRunDialog
     class Logged(Fake):

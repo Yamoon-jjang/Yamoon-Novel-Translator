@@ -1846,12 +1846,12 @@ class MainWindow(QMainWindow):
 
     def _card(self, icon: str, title: str, right: QWidget):
         """A settings card: a tinted heading (icon, title, one small thing at its right end) over a grid."""
-        f=QFrame(); f.setObjectName('themeCard'); theme.style(f,theme.CARD)
+        f=QFrame(); f.setObjectName('themeCard'); f.setProperty('settingsCard',True); theme.style(f,theme.CARD)
         v=QVBoxLayout(f); v.setContentsMargins(1,1,1,9); v.setSpacing(7)
         head=QFrame(); head.setObjectName('cardHead'); head.setFixedHeight(34)
-        theme.style(head,'QFrame#cardHead{background:{tint:'+icon+'};border:0;border-top-left-radius:7px;border-top-right-radius:7px;}')
+        theme.style(head,'QFrame#cardHead{background:{head'+icon+'};border:0;border-top-left-radius:7px;border-top-right-radius:7px;}')
         h=QHBoxLayout(head); h.setContentsMargins(11,4,8,4); h.setSpacing(7)
-        pic=theme.set_icon(QLabel(),icon); name=QLabel(title); name.setStyleSheet('font-weight:700;font-size:14px;')
+        pic=theme.set_icon(QLabel(),icon); name=QLabel(title); name.setStyleSheet('font-weight:700;font-size:13px;')
         h.addWidget(pic); h.addWidget(name); h.addStretch(1); h.addWidget(right); v.addWidget(head)
         g=QGridLayout(); g.setContentsMargins(11,0,11,0); g.setHorizontalSpacing(8); g.setVerticalSpacing(7); v.addLayout(g)
         return f,g
