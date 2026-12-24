@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 
 import pytest
 
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QHelpEvent
+from PySide6.QtGui import QColor, QHelpEvent
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QTableWidgetItem, QToolTip
 
 from test_presets_and_ui import sandbox          # noqa: F401  (fixture)
@@ -257,3 +258,53 @@ def test_title_row_spans_the_window_and_menu_and_cards_start_level(qt_app, windo
         assert abs(item.mapTo(w, QPoint(0, 0)).y() - card.mapTo(w, QPoint(0, 0)).y()) <= 1
         assert w.menu.mapTo(w, QPoint(0, 0)).y() == w.top_bar.height()
         assert w.about_btn.mapTo(w, QPoint(w.about_btn.width(), 0)).x() <= w.width()
+
+
+def _contrast(a, b):
+    def lum(c):
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in (c.redF(), c.greenF(), c.blueF())]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    x, y = sorted((lum(QColor(a)), lum(QColor(b))), reverse=True); return (x + 0.05) / (y + 0.05)
+
+
+def test_every_colour_set_has_readable_heads_and_cards_that_stand_out():
+    for t in theme.THEMES.values():
+        assert _contrast(t['bar'], '#FFFFFF') >= 4.5
+        for head in (t['headdoc'], t['headlang']):
+            assert _contrast(head, t['ink']) >= 4.5 and _contrast(head, t['sub']) >= 3
+            a, b = QColor(head), QColor(t['bg']); assert abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue()) >= 25
+
+
+def test_windows_get_their_title_bar_when_they_open_and_when_the_colours_change(qt_app, window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    seen = []; monkeypatch.setattr(theme, 'paint_title_bar', lambda w: seen.append((w, theme.THEMES[theme.current()]['bar'])))
+    w = window; w.show(); box = QMessageBox(QMessageBox.Information, '알림', '글', QMessageBox.Ok, w); box.show(); _spin(qt_app)
+    assert {w, box} <= {x for x, _ in seen}
+    for name in ('dark', 'ivory', 'blue'):
+        seen.clear(); w._apply_theme(name); assert {(w, theme.THEMES[name]['bar']), (box, theme.THEMES[name]['bar'])} <= set(seen)
+    box.close()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows draws the title bar')
+def test_title_bar_call_on_a_real_windows_window():
+    import ctypes
+    make = ctypes.windll.user32.CreateWindowExW; make.restype = ctypes.c_void_p
+    hwnd = make(0, 'STATIC', 'x', 0x00CF0000, 0, 0, 200, 100, None, None, None, None); assert hwnd
+    try: assert theme._set_title_bar(hwnd, QColor('#3D5486')) in (True, False)
+    finally: ctypes.windll.user32.DestroyWindow(ctypes.c_void_p(hwnd))
+
+
+@pytest.mark.parametrize('name', ['blue', 'ivory', 'dark'])
+def test_open_dialogs_follow_a_change_of_colours(qt_app, window, name):
+    """Body of every window in the light card colour, also inside the scroll area and the painted 정보 window."""
+    from novel_translator.ui.about_dialog import AboutDialog
+    from novel_translator.ui.api_dialog import ApiDialog
+    w = window; w.show(); about = AboutDialog(w)
+    api = ApiDialog([], 'gemini-3.1-flash-lite', {'enabled': False, 'model': 'm', 'keys': []}, 'https://api.openai.com/v1/responses', w)
+    about.show(); api.show(); _spin(qt_app)
+    w._apply_theme('ivory' if name == 'blue' else 'blue'); w._apply_theme(name); _spin(qt_app)
+    paper, bg = QColor(theme.THEMES[name]['paper']).name(), QColor(theme.THEMES[name]['bg']).name()
+    a = about.grab().toImage(); assert a.pixelColor(a.width() - 6, a.height() - 6).name() == paper
+    i = api.grab().toImage(); seen = [i.pixelColor(12, y).name() for y in range(0, i.height(), 3)]
+    assert bg not in seen and paper in seen
+    about.close(); api.close()

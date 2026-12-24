@@ -7,8 +7,9 @@ restyles the open windows at once and a colour is written in one place only.
 """
 from __future__ import annotations
 import os, re, sys
-from PySide6.QtCore import QByteArray, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QObject, QRect, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QWidget
 
 
 def prepare_environment() -> None:
@@ -17,17 +18,18 @@ def prepare_environment() -> None:
         os.environ['QT_QPA_PLATFORM'] = 'windows:darkmode=0'
 
 
-# bg window · pane field/disabled · paper card/box/table · line soft border · edge button border
+# bar title bar of every window (white text) · headdoc, headlang the two settings cards
+# bg main window · pane field/disabled · paper card/box/table · line soft border · edge button border
 # ink text · sub quiet text · ac accent (on = text on it) · sel selected/hover · bad stop/error
 # ok done · okbg its background · flag marked table cell · note… the amber notice
 THEMES = {
-    'blue': dict(bg='#ECEFF8', pane='#F7F9FD', paper='#FFFFFF', line='#CBD2E0', edge='#8C96A9', ink='#1B2130', sub='#566076',
+    'blue': dict(bar='#3D5486', headdoc='#D0E0FF', headlang='#E4DBFF', bg='#ECEFF8', pane='#F7F9FD', paper='#FFFFFF', line='#CBD2E0', edge='#8C96A9', ink='#1B2130', sub='#566076',
                  ac='#2E62C4', on='#FFFFFF', sel='#DCE7FA', bad='#A8232B', ok='#1E7A52', okbg='#E3F3EA', flag='#FDE2E2',
                  note='#FBEFD3', noteink='#6B4708', noteline='#D9A400', glide='#7FBF9F'),
-    'ivory': dict(bg='#F1EBDD', pane='#F9F5EA', paper='#FFFDF6', line='#D9CFB8', edge='#9C8F73', ink='#2B2418', sub='#6A5E48',
+    'ivory': dict(bar='#6B5638', headdoc='#D3E2F5', headlang='#E6DAF5', bg='#F1EBDD', pane='#F9F5EA', paper='#FFFDF6', line='#D9CFB8', edge='#9C8F73', ink='#2B2418', sub='#6A5E48',
                   ac='#8A5A16', on='#FFFFFF', sel='#EFE2C2', bad='#A8232B', ok='#1E7A52', okbg='#E4EAD2', flag='#F8DCD3',
                   note='#F6DDB0', noteink='#6B4708', noteline='#C99A2E', glide='#8FBF9A'),
-    'dark': dict(bg='#1D212B', pane='#242935', paper='#2A303D', line='#3B4354', edge='#78839A', ink='#E6EAF2', sub='#A7B1C4',
+    'dark': dict(bar='#35476E', headdoc='#2F4C80', headlang='#493C80', bg='#1D212B', pane='#242935', paper='#2A303D', line='#3B4354', edge='#78839A', ink='#E6EAF2', sub='#A7B1C4',
                  ac='#8DB4FF', on='#111622', sel='#34425E', bad='#FF9BA0', ok='#7FD3A8', okbg='#28402F', flag='#5A3036',
                  note='#4A3D20', noteink='#F6DFA9', noteline='#8A6D1E', glide='#4F8F70'),
 }
@@ -151,7 +153,7 @@ QUIET = ('QPushButton,QPushButton:checked{background:transparent;color:{ink};bor
 CARD = 'QFrame#themeCard{background:{paper};border:1px solid {line};border-radius:8px;}'
 FIELD = 'padding:5px 10px;background:{pane};border:1px solid {line};border-radius:5px;color:{ink};'
 CAPTION = 'color:{sub};font-weight:600;'
-CHIP = 'background:{sel};color:{ac};border-radius:9px;padding:2px 10px;font-weight:700;'
+CHIP = 'background:{paper};color:{ac};border-radius:9px;padding:2px 10px;font-weight:700;'
 TOGGLE = ('QPushButton{background:{paper};color:{sub};border:1px solid {line};border-radius:5px;padding:4px 12px;}'
           'QPushButton:hover{background:{sel};}'
           'QPushButton:checked{background:{sel};color:{ac};border:1px solid {ac};font-weight:bold;}'
@@ -159,7 +161,8 @@ TOGGLE = ('QPushButton{background:{paper};color:{sub};border:1px solid {line};bo
 
 APP_CSS = """
 QWidget{font-size:13px;color:{ink};}
-QMainWindow,QDialog,QWidget#themeRoot{background:{bg};}
+QMainWindow,QWidget#themeRoot{background:{bg};} QDialog{background:{paper};}
+QFrame[settingsCard="true"] QWidget{font-size:12px;}
 QToolTip{background:{paper};color:{ink};border:1px solid {edge};padding:4px;}
 QMenu{background:{paper};border:1px solid {line};padding:4px;} QMenu::item{padding:6px 24px 6px 12px;border-radius:4px;}
 QMenu::item:selected{background:{sel};} QMenu::item:disabled{color:{edge};} QMenu::separator{height:1px;background:{line};margin:4px;}
@@ -182,8 +185,8 @@ QComboBox::drop-down{border:0;width:20px;} QComboBox::down-arrow{image:url("@ui@
 QComboBox QAbstractItemView{background:{paper};border:1px solid {edge};selection-background-color:{sel};selection-color:{ink};outline:0;}
 QPlainTextEdit,QTextEdit{background:{paper};border:1px solid {line};border-radius:6px;padding:5px;selection-background-color:{ac};selection-color:{on};}
 QCheckBox{spacing:6px;} QCheckBox:disabled{color:{edge};}
-QCheckBox::indicator{width:14px;height:14px;border:1px solid {edge};border-radius:3px;background:{paper};}
-QCheckBox::indicator:checked{background:{ac};border-color:{ac};image:url("@ui@/check_{checkmark}.png");}
+QCheckBox::indicator,QListWidget::indicator,QTableWidget::indicator{width:14px;height:14px;border:1px solid {edge};border-radius:3px;background:{paper};}
+QCheckBox::indicator:checked,QListWidget::indicator:checked,QTableWidget::indicator:checked{background:{ac};border-color:{ac};image:url("@ui@/check_{checkmark}.png");}
 QCheckBox::indicator:disabled{background:{pane};border-color:{line};} QCheckBox::indicator:checked:disabled{background:{edge};}
 QGroupBox{border:1px solid {line};border-radius:7px;margin-top:9px;background:{paper};} QGroupBox::title{subcontrol-origin:margin;left:10px;padding:0 4px;color:{sub};}
 QTabWidget::pane{background:{paper};border:1px solid {line};border-radius:8px;}
@@ -228,6 +231,48 @@ def palette() -> QPalette:
     return pal
 
 
+def _set_title_bar(hwnd: int, colour: QColor) -> bool:
+    """Windows 11 draws the title bar in our colour with white text; Windows 10 keeps its own."""
+    import ctypes
+    from ctypes import wintypes
+    put = ctypes.WinDLL('dwmapi').DwmSetWindowAttribute
+    put.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD); put.restype = ctypes.c_long
+    def attribute(number, value):
+        v = wintypes.DWORD(value); return put(hwnd, number, ctypes.byref(v), ctypes.sizeof(v)) == 0
+    ref = lambda c: c.red() | c.green() << 8 | c.blue() << 16        # COLORREF is 0x00BBGGRR
+    if not attribute(35, ref(colour)):                               # DWMWA_CAPTION_COLOR
+        return False
+    attribute(34, ref(colour)); attribute(36, 0xFFFFFF)              # border, title text
+    attribute(20, 1)                                                 # white minimise / close signs
+    return True
+
+
+def paint_title_bar(window) -> None:
+    """Head of a window in the colour set's own dark tone, over a light body."""
+    if sys.platform != 'win32' or QGuiApplication.platformName() != 'windows':
+        return
+    try:
+        if window.isWindow() and window.windowType() in (Qt.Window, Qt.Dialog, Qt.Sheet, Qt.Tool) and not window.windowFlags() & Qt.FramelessWindowHint:
+            _set_title_bar(int(window.winId()), QColor(THEMES[_current]['bar']))
+    except Exception:
+        pass                                                         # only a colour: never in the way of a window
+
+
+class _TitleBars(QObject):
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+            paint_title_bar(obj)
+        return False
+
+
+def _watch_windows(app) -> None:
+    """Every window from here on gets its title bar when it opens; those already open, now."""
+    if getattr(app, '_title_bars', None) is None:
+        app._title_bars = _TitleBars(app); app.installEventFilter(app._title_bars)
+    for w in app.topLevelWidgets():
+        if w.isVisible(): paint_title_bar(w)
+
+
 def apply(app, name=None) -> None:
     """Put a colour set on the whole app; windows already open change at once."""
     global _current, _applied
@@ -243,7 +288,7 @@ def apply(app, name=None) -> None:
         except Exception:
             pass
     _applied = (id(app), _current)
-    app.setPalette(palette()); app.setStyleSheet(app_css())
+    app.setPalette(palette()); app.setStyleSheet(app_css()); _watch_windows(app)
     for w in app.allWidgets():
         css = w.property('themeCss')
         if css:
