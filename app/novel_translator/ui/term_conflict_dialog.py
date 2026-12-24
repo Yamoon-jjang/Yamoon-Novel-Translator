@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QTableWidget,
     QTableWidgetItem,QHeaderView,QPushButton,QDialogButtonBox,QLineEdit)
+from .. import theme
 from .table_combo import TableComboBox
 
 
@@ -16,7 +17,7 @@ class TermConflictDialog(QDialog):
         note.setWordWrap(True);root.addWidget(note)
         search=QLineEdit();search.setPlaceholderText('원문 · 기존 표기 · 새 제안 검색')
         root.addWidget(search)
-        self.table=QTableWidget(len(conflicts),4,self)
+        self.table=theme.table(QTableWidget(len(conflicts),4,self),'book')
         self.table.setHorizontalHeaderLabels(['원문','기존 확정 표기','새 분석 제안','결정'])
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)

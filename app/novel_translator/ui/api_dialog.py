@@ -152,7 +152,7 @@ class _KeyTable(QWidget):
         self.model_getter=model_getter; self.endpoint_getter=endpoint_getter; self._tester=None; self._test_result=(False,'',None)
         self.on_change=None   # notified after keys are added/removed/toggled
         v=QVBoxLayout(self); v.setContentsMargins(0,0,0,0)
-        self.table=QTableWidget(0,7)
+        self.table=theme.table(QTableWidget(0,7),'plug')
         self.table.setHorizontalHeaderLabels(['사용','이름','프로젝트 그룹','등급','API 키','상태','삭제'])
         for col in (0,6): self.table.horizontalHeader().setSectionResizeMode(col,QHeaderView.ResizeToContents)
         for col in (1,2,4): self.table.horizontalHeader().setSectionResizeMode(col,QHeaderView.Stretch)
@@ -346,15 +346,16 @@ class ApiDialog(QDialog):
         outer.addWidget(self.settings_scroll,1)
         eg=QGroupBox('번역 시 사용 엔진 · 우선순위'); ev=QVBoxLayout(eg); ev.setSpacing(3); ev.setContentsMargins(8,9,8,7); el=QHBoxLayout(); ev.addLayout(el)
         self.engine_list=QListWidget()
-        self.engine_list.setFixedHeight(91)
+        self.engine_list.setFixedHeight(96)
         self.engine_list.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.engine_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for name,on in initial_engine_order(engines,openai_settings,local_settings,gemini_keys):
             item=QListWidgetItem('번역 · '+ENGINE_LABELS[name]); item.setData(Qt.UserRole,name)
             item.setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable|Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked if on else Qt.Unchecked)
             self.engine_list.addItem(item)
         el.addWidget(self.engine_list,1)
-        eb=QVBoxLayout(); up=QPushButton('위로 ↑'); dn=QPushButton('아래로 ↓')
-        up.clicked.connect(lambda:self._move_engine(-1)); dn.clicked.connect(lambda:self._move_engine(1)); eb.addWidget(up); eb.addWidget(dn); eb.addStretch(1); el.addLayout(eb)
+        eb=QVBoxLayout(); eb.setSpacing(6); up=QPushButton('위로 ↑'); dn=QPushButton('아래로 ↓')
+        for b in (up,dn): b.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Expanding)   # together as high as the list
+        up.clicked.connect(lambda:self._move_engine(-1)); dn.clicked.connect(lambda:self._move_engine(1)); eb.addWidget(up); eb.addWidget(dn); el.addLayout(eb)
         eh=QLabel('체크된 엔진을 위에서부터 사용합니다. Gemini가 거부한 구간은 활성화된 OpenAI·로컬 LLM 등 다음 엔진으로 재시도할 수 있습니다.')
         eh.setWordWrap(True); theme.style(eh,'color:{sub};'); ev.addWidget(eh)
         eg.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Maximum); v.addWidget(eg)

@@ -1125,7 +1125,7 @@ from PySide6.QtWidgets import QStyledItemDelegate
 from PySide6.QtGui import QKeySequence
 
 
-class _TableHistoryDelegate(QStyledItemDelegate):
+class _TableHistoryDelegate(theme.RowDelegate):
     def __init__(self,table):
         super().__init__(table); self.table=table
 
@@ -1145,6 +1145,9 @@ class _TableHistoryDelegate(QStyledItemDelegate):
         # synchronous rename, so undo includes any dependent speech-table renames.
         if self.table.kind=='terms': self.table.owner._term_user_committed()
         if before is not None: self.table.record(before)
+
+
+PAGE_MARGINS=(12,11,12,11)      # every page starts on the same line as the cards above and below
 
 
 class HistoryTable(QTableWidget):
@@ -1501,7 +1504,7 @@ class MainWindow(QMainWindow):
         self.recent_btn=QPushButton('▾'); self.recent_btn.setToolTip('최근 연 파일 (최대 20개)'); self.recent_btn.setFixedWidth(26); theme.style(self.recent_btn,'QPushButton{padding:5px 0;}')
         self.recent_btn.clicked.connect(self._show_recent_menu)
         files_pair=QHBoxLayout(); files_pair.setSpacing(1); files_pair.addWidget(self.single_btn); files_pair.addWidget(self.recent_btn)
-        row.addLayout(files_pair); row.addWidget(self.folder_btn); row.addSpacing(6); row.addWidget(self.paste_hint,1); row.addStretch(0)
+        row.addLayout(files_pair); row.addWidget(self.folder_btn); row.addSpacing(6); row.addWidget(self.paste_hint,1); row.addStretch(0); self._open_row=row
         self.reset_settings_btn=QPushButton('설정 초기화'); self.reset_settings_btn.setToolTip('API 설정(엔진·키·모델)과 원문·번역 파일을 보존하고, 앱 옵션 및 현재 작업의 메모·확정 용어를 기본값으로 되돌립니다.'); self.reset_settings_btn.clicked.connect(self._reset_settings)
         theme.style(self.reset_settings_btn,'QPushButton{background:transparent;border:0;color:{sub};padding:3px 8px;} QPushButton:hover{color:{ac};} QPushButton:disabled{color:{edge};}')
         source_card,ib=self._card('doc','원문과 저장 위치',self.reset_settings_btn); self._source_grid=ib; ib.setColumnStretch(1,1)
@@ -1520,12 +1523,12 @@ class MainWindow(QMainWindow):
         self.output_label=ElidedLabel('원문 선택 후 자동 결정됩니다.'); theme.style(self.output_label,theme.FIELD); outrow.addWidget(self.output_label,1)
         self.out_btn=QPushButton('출력 폴더 지정'); self.out_btn.clicked.connect(self.choose_output_dir)
         self.out_reset=QPushButton('기본값'); self.out_reset.clicked.connect(self.reset_output_dir)
-        outrow.addWidget(self.out_btn); outrow.addWidget(self.out_reset)
+        outrow.addWidget(self.out_btn); outrow.addWidget(self.out_reset); self._out_row=outrow   # _place_out_button moves the first up when it fits
         ib.addWidget(_cap('저장'),3,0); ib.addLayout(outrow,3,1)
         theme.set_icon(self.out_btn,'folder')
         self.profile_hint=QLabel(''); theme.style(self.profile_hint,theme.CHIP)
         setting_card,c=self._card('lang','번역 설정',self.profile_hint); self._setting_grid=c
-        cards.addWidget(source_card,11); cards.addWidget(setting_card,8)
+        cards.addWidget(source_card,1); cards.addWidget(setting_card,1)   # equal; a cut path shows whole on hover
         # 원문 언어 is chosen by clicking only: the mouse wheel passing over it while scrolling
         # changed it unnoticed, and a language changed here is remembered as this book's choice.
         # Switching it in code (the language of an opened file) is not affected.
@@ -1606,10 +1609,10 @@ class MainWindow(QMainWindow):
         self._preview_mode='source'; self._preview_baseline=''; self._preview_loading=False
         self._result_text=''; self._paste_active=False; self._paste_origin_dir=None
 
-        jobs=QWidget(); jv=QVBoxLayout(jobs)
+        jobs=QWidget(); jv=QVBoxLayout(jobs); jv.setContentsMargins(*PAGE_MARGINS)
         help_lbl=QLabel('폴더 작업은 여러 파일을 동시에 번역하지 않습니다. 목록 순서대로 한 파일을 완전히 처리한 뒤 다음 파일로 넘어갑니다.')
         self._page_note('list',help_lbl)
-        self.job_table=QTableWidget(0,4); self.job_table.setHorizontalHeaderLabels(['파일','크기','상태','결과'])
+        self.job_table=theme.table(QTableWidget(0,4),'list'); self.job_table.setHorizontalHeaderLabels(['파일','크기','상태','결과'])
         self.job_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.job_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.job_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
         self.job_table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeToContents)
@@ -1632,7 +1635,7 @@ class MainWindow(QMainWindow):
         job_actions.addWidget(self.batch_exclude_btn); job_actions.addWidget(self.batch_rescan_btn); job_actions.addStretch(1); jv.addLayout(job_actions)
         self.tabs.addTab(jobs,'작업 목록'); self.jobs_tab=jobs
 
-        errors=QWidget(); ev=QVBoxLayout(errors)
+        errors=QWidget(); ev=QVBoxLayout(errors); ev.setContentsMargins(*PAGE_MARGINS)
         err_help=QLabel('번역 중 발생한 API 키 거부, Provider 전환, 정책/안전 차단, 재시도 및 미완료 구간을 실시간으로 표시합니다. 실패 구간은 결과 TXT에서 누락하지 않고 원문 그대로 유지됩니다.')
         err_help.setWordWrap(True); err_help.setToolTip(err_help.text()); err_help.setText('API 응답과 검사 실패 원인을 표시합니다. 미완료 구간은 원문으로 보존됩니다.'); self._page_note('log',err_help)
         self.error_view=QPlainTextEdit(); self.error_view.setReadOnly(True); self.error_view.setMaximumBlockCount(500); self.error_view.setPlaceholderText('아직 상태 / 오류 기록이 없습니다.'); ev.addWidget(self.error_view)
@@ -1643,12 +1646,12 @@ class MainWindow(QMainWindow):
         _bar.valueChanged.connect(lambda v,b=_bar: setattr(self,'_error_view_at_end',v>=b.maximum()))
         _bar.rangeChanged.connect(lambda lo,hi,b=_bar: b.setValue(hi) if getattr(self,'_error_view_at_end',True) else None)
         self.tabs.addTab(errors,'상태 / 오류 기록')
-        pending=QWidget(); pending_layout=QVBoxLayout(pending); self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [오류 기록]에 남습니다.'))
+        pending=QWidget(); pending_layout=QVBoxLayout(pending); pending_layout.setContentsMargins(*PAGE_MARGINS); self._page_note('todo',QLabel('번역되지 않았거나 확인할 곳의 위치입니다. PENDING: 미처리 · FAILED: 실제 실패. 진행 중의 오류는 [오류 기록]에 남습니다.'))
         self.pending_view=QPlainTextEdit(); self.pending_view.setReadOnly(True); self.pending_view.setPlaceholderText('미완료 목록이 없습니다.'); self.pending_view.textChanged.connect(self._update_pending_count); pending_layout.addWidget(self.pending_view); self.tabs.addTab(pending,'미완료 목록')
 
-        language=QWidget(); lv=QVBoxLayout(language)
+        language=QWidget(); lv=QVBoxLayout(language); lv.setContentsMargins(*PAGE_MARGINS)
         self.lang_info=QLabel(); self.lang_info.setWordWrap(True); self.lang_info.setAlignment(Qt.AlignTop); self._page_note('lang',self.lang_info)
-        form=QFormLayout(); self.lang_option_label=QLabel('언어 옵션'); self.lang_option=QComboBox(); self.lang_option.currentIndexChanged.connect(self._language_option_changed); form.addRow(self.lang_option_label,self.lang_option)
+        form=QFormLayout(); self.lang_option_label=theme.style(QLabel('언어 옵션'),theme.CAPTION); self.lang_option=QComboBox(); self.lang_option.currentIndexChanged.connect(self._language_option_changed); form.addRow(self.lang_option_label,self.lang_option)
         self.sentence_style=QComboBox()
         self.sentence_style.addItem('보통 (지금까지와 같음)','normal')
         self.sentence_style.addItem('자연스럽게 (한국 소설 문장 우선)','natural')
@@ -1657,14 +1660,14 @@ class MainWindow(QMainWindow):
                                        '언어별로 따로 저장됩니다. 바꾸면 다음 요청부터 적용되고, 번역 중인 책을 처음부터 다시 번역하지는 않습니다.\n'
                                        '번역이 끝나면 작업 기록에 번역투 표현 수가 나오니 두 설정을 같은 장으로 비교해 보세요.')
         self.sentence_style.currentIndexChanged.connect(self._sentence_style_changed)
-        form.addRow('문장 스타일',self.sentence_style)
+        form.addRow(theme.style(QLabel('문장 스타일'),theme.CAPTION),self.sentence_style)
         self.korean_punct=QCheckBox('중국·일본식 문장부호를 한국식으로 바꾸기')
         self.korean_punct.setToolTip('。→.  ，、→,  ！？：；→!?:;  ・→·  〜→~  전각 숫자·기호→3 %\n'
                                      '결과 파일을 쓸 때 적용합니다. 번역 요청에는 영향이 없어 이미 번역한 책도 다시 번역하지 않고, 다음에 결과를 저장할 때 정리됩니다. 원문으로 남은 문단은 바꾸지 않습니다.')
         try: self.korean_punct.setChecked(bool(load_json(CONFIG_DIR/'app.json').get('korean_punctuation',True)))
         except Exception: self.korean_punct.setChecked(True)
         self.korean_punct.toggled.connect(self._korean_punct_toggled)
-        form.addRow('문장부호',self.korean_punct)
+        form.addRow(theme.style(QLabel('문장부호'),theme.CAPTION),self.korean_punct)
         self.quote_style=QComboBox()
         self.quote_style.addItem('곧은 따옴표  " "  \' \'  (기본)','straight')
         self.quote_style.addItem('둥근 따옴표  “ ”  ‘ ’','curly')
@@ -1674,7 +1677,7 @@ class MainWindow(QMainWindow):
         except Exception: qs='straight'
         self.quote_style.setCurrentIndex(max(0,self.quote_style.findData(qs)))
         self.quote_style.currentIndexChanged.connect(self._quote_style_changed)
-        form.addRow('따옴표',self.quote_style); lv.addLayout(form)
+        form.addRow(theme.style(QLabel('따옴표'),theme.CAPTION),self.quote_style); lv.addLayout(form)
         guide_title=QLabel('<b>내 번역 지침</b> · 이 언어(원문)의 모든 책에 적용되는 나만의 지침입니다. 한국어로 편하게 적으세요.')
         grow=QHBoxLayout(); grow.addWidget(guide_title,1)
         self.guide_big=QPushButton('크게 편집'); self.guide_big.setToolTip('큰 창에서 지침을 편집합니다.'); self.guide_big.clicked.connect(self._edit_guide_big)
@@ -1703,7 +1706,7 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(lambda i: self.tabs.widget(i) is self.lang_scroll and self.lang_scroll.verticalScrollBar().setValue(0))
         self.tabs.currentChanged.connect(lambda i: self.tabs.widget(i) is getattr(self,'_overview_page',None) and self._refresh_overview_quietly())
 
-        memory=QWidget(); mv=QVBoxLayout(memory)
+        memory=QWidget(); mv=QVBoxLayout(memory); mv.setContentsMargins(*PAGE_MARGINS)
         # 작품 개요 (v2.7.4): made automatically with the speech table, editable, sent as reference.
         from ..book_overview import OverviewStore
         self.overview_store=OverviewStore(DATA_DIR)
@@ -1735,18 +1738,23 @@ class MainWindow(QMainWindow):
         self.batch_memory_common.setChecked(False); self.batch_memory_common.setEnabled(False); self.batch_memory_common.stateChanged.connect(lambda _=None:self._save_workspace())
         mv.addWidget(self.batch_memory_common); self.tabs.addTab(memory,'작품 메모')
 
-        terms=QWidget(); tv=QVBoxLayout(terms)
+        terms=QWidget(); tv=QVBoxLayout(terms); tv.setContentsMargins(*PAGE_MARGINS); tv.setSpacing(9)
         term_help=QLabel('언어 프로필에는 자주 쓰는 장르·호칭·관계 용어의 자동 언어팩이 내장되어 있으며, 현재 청크에 실제로 등장한 항목만 참고 힌트로 전달됩니다. 아래 확정 용어는 사용자가 지정한 최우선 규칙입니다.')
         term_help.setToolTip(term_help.text()); term_help.setText('인명·지명 등 책 전체에서 같게 유지할 표기입니다. 자동 추출(번역 시작 시 자동 가능)·용어 추가·TSV 가져오기로 채우고, 틀린 항목은 고치거나 지우세요. 확정 용어는 자동 언어팩보다 우선합니다.'); self._page_note('book',term_help)
-        nrow=QHBoxLayout(); self.name_option_label=QLabel('이름 표기'); self.name_option=QComboBox()
+        nrow=QHBoxLayout(); self.name_option_label=theme.style(QLabel('이름 표기'),theme.CAPTION); self.name_option=QComboBox()
         self.name_option.setModel(self.lang_option.model())   # the same choices as 언어별 설정
         self.name_option.setToolTip('자동 추출과 번역 모두 이 방식을 따릅니다. 바꾸면 이미 확정 용어집에 있는 이름을 새 방식으로 다시 뽑을지 묻습니다.')
         self.name_option.currentIndexChanged.connect(self._name_option_changed)
-        nrow.addWidget(self.name_option_label); nrow.addWidget(self.name_option,1); nrow.addStretch(1); tv.addLayout(nrow)
-        self.term_table=HistoryTable(self,'terms',2); self.term_table.setHorizontalHeaderLabels(['원문 용어','확정 한국어'])
+        # The box ends on the line between the two columns (sectionResized below). Only a maximum is
+        # set, so the page can still get narrower than it is now.
+        self._name_half=QWidget(); half=QHBoxLayout(self._name_half); half.setContentsMargins(0,0,0,0)
+        half.addWidget(self.name_option_label); half.addWidget(self.name_option,1)
+        nrow.addWidget(self._name_half,1000); nrow.addSpacing(6); tv.addLayout(nrow)
+        self.term_table=theme.table(HistoryTable(self,'terms',2),'book'); self.term_table.setHorizontalHeaderLabels(['원문 용어','확정 한국어'])
         self.term_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); tv.addWidget(self.term_table,1); self.term_table.setMinimumHeight(150); self.term_table.verticalHeader().setVisible(False)
         th=self.term_table.horizontalHeader(); th.setSectionsClickable(True); th.setSortIndicatorShown(False)
         th.sectionClicked.connect(self._sort_term_rows)
+        th.sectionResized.connect(lambda i,_old,new: self._name_half.setMaximumWidth(max(120,new+1)) if i==0 else None)
         self._term_header_guard=SortableHeaderGuard(th,(1,),self); th.viewport().installEventFilter(self._term_header_guard)
         th.viewport().setMouseTracking(True)
         self.term_table.horizontalHeaderItem(1).setToolTip('누르면 가나다순 정렬 · 한 번 더 누르면 반대 순서')
@@ -1771,8 +1779,8 @@ class MainWindow(QMainWindow):
         except Exception: self.auto_terms.setChecked(True)
         self.auto_terms.toggled.connect(self._auto_terms_toggled)
         ta.addWidget(self.term_add); ta.addWidget(self.term_delete); ta.addWidget(self.term_import); ta.addWidget(self.term_export); ta.addWidget(self.term_extract); ta.addWidget(self.auto_terms); ta.addStretch(1); tv.addLayout(ta)
-        cr=QHBoxLayout(); self.use_common=QCheckBox('공용 용어집 사용 (번역을 시작할 때 이 용어집을 쌓아 다음 책에도 적용)')
-        self.use_common.setToolTip('번역이 끝날 때마다 이 책의 확정 용어 중 공용 용어집에 없는 것을 언어별로 쌓아 둡니다(이미 있는 항목은 바꾸지 않음).\n'
+        self.use_common=QCheckBox('공용 용어집 사용')
+        self.use_common.setToolTip('번역을 시작할 때 이 용어집을 쌓아 다음 책에도 적용합니다.\n번역이 끝날 때마다 이 책의 확정 용어 중 공용 용어집에 없는 것을 언어별로 쌓아 둡니다(이미 있는 항목은 바꾸지 않음).\n'
                                    '새 책은 인명·용어를 추출할 때 본문에 나오는 공용 항목을 먼저 가져오고(속편의 이름 유지), 나머지는 번역 중 참고 힌트로 씁니다.\n'
                                    '한자가 남은 표기·일반 단어·한 글자 원문은 쌓지 않습니다.')
         # v2.8.0.4: off unless the user turned it on (a new install and 설정 초기화 start off), and
@@ -1781,7 +1789,7 @@ class MainWindow(QMainWindow):
         except Exception: self.use_common.setChecked(False)
         self.use_common.toggled.connect(self._use_common_toggled)
         self.common_btn=QPushButton('공용 용어집'); self.common_btn.clicked.connect(self._open_common_terms)
-        cr.addWidget(self.use_common); cr.addWidget(self.common_btn); cr.addStretch(1); tv.addLayout(cr)
+        nrow.addStretch(1); nrow.addWidget(self.use_common); nrow.addWidget(self.common_btn)   # one line above the table
         self.terms_tab=self._scroll_page(terms); self.tabs.addTab(self.terms_tab,'확정 용어집'); self._common_pulled=[]
         for sig in (self.term_table.model().rowsInserted, self.term_table.model().rowsRemoved, self.term_table.model().modelReset):
             sig.connect(lambda *_: self._update_terms_tab_title())
@@ -1887,9 +1895,21 @@ class MainWindow(QMainWindow):
     def resizeEvent(self,event):
         super().resizeEvent(event)
         if hasattr(self,'_cards'):
-            # A narrow window: equal cards, and no half-cut hint.
-            narrow=self.width()<1090
-            self._cards.setStretch(0,1 if narrow else 11); self._cards.setStretch(1,1 if narrow else 8); self.paste_hint.setVisible(not narrow)
+            self._place_out_button()
+
+    def _place_out_button(self):
+        """[출력 폴더 지정] stands at the end of the 열기 line, so the 저장 box has its room; in a
+        window too narrow for that it stands beside the box. The hint shows only where it fits."""
+        gap=6; room=(self.width()-self.menu.width()-34)//2-76
+        files=self.single_btn.sizeHint().width()+self.recent_btn.width()+self.folder_btn.sizeHint().width()+2*gap+1
+        up=room>=files+self.out_btn.sizeHint().width()+gap
+        target=self._open_row if up else self._out_row
+        if target.indexOf(self.out_btn)<0:
+            (self._out_row if up else self._open_row).removeWidget(self.out_btn)
+            if up: target.addWidget(self.out_btn)
+            else: target.insertWidget(1,self.out_btn)
+        used=files+(self.out_btn.sizeHint().width()+gap if up else 0)
+        self.paste_hint.setVisible(room-used>=self.paste_hint.fontMetrics().horizontalAdvance('끌어다 놓기 · 붙여넣기')+3*gap)
 
     def _set_analysis_busy(self, busy: bool, caption: str = '', label: str = ''):
         """An analysis button stays visible, high-contrast, and non-clickable.
@@ -3865,7 +3885,7 @@ class MainWindow(QMainWindow):
             plabel.setText(f'{len(pending)}개를 목록에 넣었습니다. [저장]을 누르면 쌓입니다.'); add_now.setEnabled(False)
         add_now.clicked.connect(do_add)
         find=QLineEdit(); find.setPlaceholderText('찾기 (원문 또는 한국어)'); v.addWidget(find)
-        table=QTableWidget(0,3); table.setHorizontalHeaderLabels(['원문','한국어','마지막 사용']); table.verticalHeader().setVisible(False)
+        table=theme.table(QTableWidget(0,3),'book'); table.setHorizontalHeaderLabels(['원문','한국어','마지막 사용']); table.verticalHeader().setVisible(False)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeToContents)
         table.horizontalHeaderItem(2).setToolTip('이 항목을 마지막으로 쌓거나 고치거나,\n번역한 책에서 쓴 날입니다.')
         try: used=common_terms.last_used(lang, DATA_DIR)
@@ -4011,12 +4031,12 @@ class MainWindow(QMainWindow):
 
     def _build_speech_tab(self):
         from ..speech_levels import EDITOR_LEVELS, LEVEL_HINTS
-        tab=QWidget(); v=QVBoxLayout(tab)
+        tab=QWidget(); v=QVBoxLayout(tab); v.setContentsMargins(*PAGE_MARGINS); v.setSpacing(9)
         help=QLabel('말투표는 인물별 말투·호칭의 참고 정보입니다. 말투 적용 옵션에 따라 사용하며, 원문 상황에 맞게 자연스럽게 번역합니다. '
                     '번역을 시작할 때 확정 용어집의 인물 이름과 원문 대사 일부로 자동으로 만들어지므로, 대부분 손댈 필요가 없습니다. '
                     '틀린 줄만 고치거나 지우세요. 고쳐도 처음부터 다시 번역하지 않고 다음 요청부터 적용됩니다.')
         self._page_note('talk',help)
-        self.speech_table=HistoryTable(self,'speech',5); self.speech_table.setHorizontalHeaderLabels(['말하는 사람','듣는 사람','말투','호칭','관계·메모'])
+        self.speech_table=theme.table(HistoryTable(self,'speech',5),'talk'); self.speech_table.setHorizontalHeaderLabels(['말하는 사람','듣는 사람','말투','호칭','관계·메모'])
         self.speech_table.horizontalHeaderItem(3).setToolTip('말하는 사람이 듣는 사람을 부르는 말(누나·언니·형·오빠·사부님 등).\n정해 두면 책 전체에서 같은 호칭으로 번역합니다(누나가 언니로 바뀌지 않게). 비워 두면 문맥대로.')
         hh=self.speech_table.horizontalHeader(); hh.setSectionResizeMode(QHeaderView.Stretch)
         # v2.7.6.1: 화자 · 상대 headers sort the rows (a small ▲▼ on the sorted column); the
@@ -4046,7 +4066,7 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
         # v2.7.6.2: how firmly the table's levels are kept (호칭 are kept in every mode).
         from ..speech_levels import SPEECH_MODES, SPEECH_MODE_LABELS, speech_mode
-        row.addWidget(QLabel('말투 적용'))
+        row.addWidget(theme.style(QLabel('말투 적용'),theme.CAPTION))
         self.speech_mode=FitNoWheelCombo(); self.speech_mode.setSizePolicy(QSizePolicy.Fixed,QSizePolicy.Fixed)
         for m in SPEECH_MODES: self.speech_mode.addItem(SPEECH_MODE_LABELS[m],m)
         self.speech_mode.setToolTip('말투 적용은 다음 번역 요청부터 적용됩니다. 이미 번역된 내용은 변경하지 않습니다.\n'
