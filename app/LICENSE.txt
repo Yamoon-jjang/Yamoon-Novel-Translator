@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 야문 짱
+Copyright (c) 2026 야문 짱 (https://github.com/Yamoon-jjang/Yamoon-Novel-Translator)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
