@@ -9,7 +9,7 @@ from __future__ import annotations
 import os, re, sys
 from PySide6.QtCore import QByteArray, QEvent, QObject, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
 
 
 def prepare_environment() -> None:
@@ -41,7 +41,7 @@ BAR_GREEN = '#2E9A6B'
 _current = DEFAULT_THEME
 _applied = None                 # (application, set) the styles were last put on
 _ROLE = re.compile(r'\{(' + '|'.join(sorted(THEMES['blue'], key=len, reverse=True)) + r')\}')
-_TINT = re.compile(r'\{tint:(\w+)\}')
+_TINT = re.compile(r'\{(tint|wash):(\w+)\}')
 
 
 def canonical(name) -> str:
@@ -65,9 +65,9 @@ def colour(role: str) -> str:
 
 
 def fill(css: str) -> str:
-    """'color:{sub};' → 'color:#566076;' ; {tint:doc} is a light wash of that icon's colour."""
+    """'color:{sub};' → 'color:#566076;' ; {tint:doc} is a light wash of that icon's colour, {wash:doc} a fuller one."""
     def tint(m):
-        c = QColor(ICONS[m[1]][0]); return f'rgba({c.red()},{c.green()},{c.blue()},34)'
+        c = QColor(ICONS[m[2]][0]); return f'rgba({c.red()},{c.green()},{c.blue()},{34 if m[1] == "tint" else 58})'
     return _TINT.sub(tint, _ROLE.sub(lambda m: THEMES[_current][m[1]], css))
 
 
@@ -193,9 +193,11 @@ QTabWidget::pane{background:{paper};border:1px solid {line};border-radius:8px;}
 QTabWidget>QStackedWidget>QWidget{background:{paper};border-radius:7px;}
 QTabBar::tab{background:transparent;color:{sub};padding:7px 12px 6px;border:0;border-bottom:3px solid transparent;}
 QTabBar::tab:selected{color:{ink};border-bottom-color:{ac};font-weight:bold;} QTabBar::tab:hover:!selected{background:{sel};border-radius:5px;}
-QTableWidget{background:{paper};border:1px solid {line};border-radius:6px;gridline-color:{line};selection-background-color:{sel};selection-color:{ink};}
-QHeaderView{background:{pane};} QHeaderView::section{background:{pane};color:{ink};border:0;border-right:1px solid {line};border-bottom:1px solid {line};padding:6px;font-weight:700;} QHeaderView::section:horizontal:first,QHeaderView::section:horizontal:only-one{border-top-left-radius:5px;} QHeaderView::section:horizontal:last{border-top-right-radius:5px;border-right:0;}
-QListWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};}
+QTableWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};outline:0;}
+QTableWidget QPushButton{border:0;border-radius:4px;background:transparent;color:{bad};padding:0 9px;} QTableWidget QPushButton:hover{background:{sel};}
+QTableWidget QComboBox{border:0;border-radius:0;background:transparent;padding:0 4px 0 9px;} QTableWidget QComboBox:hover,QTableWidget QComboBox:focus{background:{sel};}
+QHeaderView,QHeaderView::section{background:{pane};}
+QListWidget::item{padding:3px 5px;} QListWidget{background:{paper};border:1px solid {line};border-radius:6px;selection-background-color:{sel};selection-color:{ink};}
 QProgressBar{border:0;border-radius:5px;background:{sel};text-align:center;color:{ink};} QProgressBar::chunk{background:@green@;border-radius:5px;}
 QScrollBar:vertical{background:transparent;width:12px;} QScrollBar::handle:vertical{background:{line};border-radius:4px;min-height:32px;margin:1px 2px;} QScrollBar::handle:vertical:hover{background:{edge};}
 QScrollBar:horizontal{background:transparent;height:12px;} QScrollBar::handle:horizontal{background:{line};border-radius:4px;min-width:32px;margin:2px 1px;} QScrollBar::handle:horizontal:hover{background:{edge};}
@@ -205,6 +207,42 @@ QToolButton#sideItem{border:0;border-left:3px solid transparent;border-radius:8p
 QToolButton#sideItem:hover{background:{sel};} QToolButton#sideItem:focus:!checked{color:{ac};}
 QToolButton#sideItem:checked{background:{paper};border-left-color:{ac};font-weight:700;}
 """
+
+
+class RowDelegate(QStyledItemDelegate):
+    """Cells with room beside the words and one soft line under each row. A cell's own background
+    (a marked word) fills it whole; a style sheet for ::item would drop that background."""
+    ROOM = 6
+
+    def paint(self, painter, option, index):
+        t = THEMES[_current]; brush = index.data(Qt.BackgroundRole); r = option.rect
+        if option.state & QStyle.State_Selected: painter.fillRect(r, QColor(t['sel']))
+        elif brush is not None: painter.fillRect(r, brush)
+        inner = QStyleOptionViewItem(option); inner.rect = r.adjusted(self.ROOM, 0, -self.ROOM, -1)
+        inner.state &= ~QStyle.State_HasFocus
+        super().paint(painter, inner, index)
+        painter.fillRect(r.left(), r.bottom(), r.width(), 1, QColor(t['line']))
+
+    def editorEvent(self, event, model, option, index):
+        inner = QStyleOptionViewItem(option); inner.rect = option.rect.adjusted(self.ROOM, 0, -self.ROOM, -1)   # a tick box takes the click where it is drawn
+        return super().editorEvent(event, model, inner, index)
+
+    def sizeHint(self, option, index):
+        s = super().sizeHint(option, index); s.setWidth(s.width() + 2 * self.ROOM); return s
+
+
+def table(widget, icon: str = 'doc'):
+    """One look for every table: a head washed in the page's icon colour, its words above the
+    cells' words, soft lines between the rows only."""
+    head = widget.horizontalHeader(); head.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    head.setHighlightSections(False); head.setMinimumHeight(32)
+    if not isinstance(widget.itemDelegate(), RowDelegate): widget.setItemDelegate(RowDelegate(widget))
+    widget.setShowGrid(False); widget.verticalHeader().setDefaultSectionSize(31)
+    style(head, 'QHeaderView{background:{paper};border:0;border-top-left-radius:5px;border-top-right-radius:5px;}'
+                'QHeaderView::section{background:{wash:%s};color:{ink};border:0;border-bottom:1px solid {line};padding:6px 9px;font-weight:700;}'
+                'QHeaderView::section:first,QHeaderView::section:only-one{border-top-left-radius:5px;}'
+                'QHeaderView::section:last,QHeaderView::section:only-one{border-top-right-radius:5px;}' % icon)
+    return widget
 
 
 def app_css() -> str:

@@ -308,3 +308,52 @@ def test_open_dialogs_follow_a_change_of_colours(qt_app, window, name):
     i = api.grab().toImage(); seen = [i.pixelColor(12, y).name() for y in range(0, i.height(), 3)]
     assert bg not in seen and paper in seen
     about.close(); api.close()
+
+
+def test_tables_keep_their_marks_and_tick_boxes_under_the_new_look(qt_app, window):
+    """A marked row stays coloured (a ::item style sheet would hide it), titles start above the
+    words, and a tick box answers a click where it is drawn."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    from novel_translator.ui.api_dialog import ApiDialog
+    w = window; w.show(); w.resize(1280, 860); w.tabs.setCurrentWidget(w.terms_tab); t = w.term_table
+    t.setRowCount(2); [t.setItem(r, c, QTableWidgetItem('가')) for r in (0, 1) for c in (0, 1)]
+    w._marking_terms = True; t.item(0, 0).setBackground(QColor('#FF0000')); _spin(qt_app)
+    box = t.visualItemRect(t.item(0, 0)); seen = t.viewport().grab(box).toImage()
+    assert seen.pixelColor(seen.width() - 4, seen.height() // 2).name() == '#ff0000'
+    for table in (w.job_table, w.term_table, w.speech_table):
+        assert table.horizontalHeader().defaultAlignment() & Qt.AlignLeft and not table.showGrid()
+    d = ApiDialog([{'id': 'k1', 'secret': 'AIzaTESTTESTTESTTEST1', 'label': '키', 'enabled': True}], 'gemini-3.1-flash-lite',
+                  {'enabled': False, 'model': 'm', 'keys': []}, 'https://api.openai.com/v1/responses', w)
+    from PySide6.QtWidgets import QPushButton, QTableWidget, QTabWidget
+    d.findChild(QTabWidget).setCurrentIndex(0); d.show(); _spin(qt_app)
+    keys = next(x for x in d.findChildren(QTableWidget) if x.rowCount()); cell = keys.visualItemRect(keys.item(0, 0))
+    QTest.mouseClick(keys.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(cell.left() + 16, cell.center().y())); _spin(qt_app)
+    assert keys.item(0, 0).checkState() == Qt.Unchecked
+    up, down = (next(b for b in d.findChildren(QPushButton) if b.text().startswith(x)) for x in ('위로', '아래로'))
+    assert abs(down.geometry().bottom() - up.geometry().top() + 1 - d.engine_list.height()) <= 2
+    d.close()
+
+
+def test_name_option_ends_on_the_line_between_the_two_columns(qt_app, window):
+    w = window; w.show(); w.tabs.setCurrentWidget(w.terms_tab); t = w.term_table
+    for width, rows in ((1280, 3), (1700, 3), (1700, 60), (1010, 60), (1280, 3)):
+        w.resize(width, 860); t.setRowCount(rows); [_spin(qt_app) for _ in range(3)]
+        page = w.terms_tab.widget(); combo = w.name_option
+        end = combo.mapTo(page, QPoint(combo.width(), 0)).x(); line = t.viewport().mapTo(page, QPoint(t.columnViewportPosition(1), 0)).x()
+        assert abs(end - line) <= 2, (width, rows, end, line)
+        assert page.width() <= w.terms_tab.viewport().width() and w.width() == width
+        assert w.common_btn.mapTo(page, QPoint(w.common_btn.width(), 0)).x() <= page.width()
+
+
+def test_equal_cards_and_the_output_button_moves_to_where_it_fits(qt_app, window):
+    w = window; w.show()
+    for width in (1700, 1280, 1010, 1700):
+        w.resize(width, 860); _spin(qt_app); _spin(qt_app)
+        a, b = (w._cards.itemAt(i).geometry().width() for i in (0, 1)); assert abs(a - b) <= 1
+        row = [x for x in (w.single_btn, w.recent_btn, w.folder_btn, w.out_btn) if x.y() == w.single_btn.y()]
+        assert (w._open_row.indexOf(w.out_btn) >= 0) != (w._out_row.indexOf(w.out_btn) >= 0) and w.out_btn.isVisible()
+        for x, y in zip(row, row[1:]): assert x.geometry().right() < y.geometry().left()
+        for x in (w.out_btn, w.out_reset): assert x.width() >= x.sizeHint().width() - 1
+        assert w.width() == width
+    assert w._open_row.indexOf(w.out_btn) >= 0

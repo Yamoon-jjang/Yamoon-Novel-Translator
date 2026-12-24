@@ -568,7 +568,7 @@ class RefinementRunDialog(QDialog):
         speech,terms=guidance_tables(self._guidance_text)
         tabs=QTabWidget()
         def table_of(headers, rows):
-            t=QTableWidget(len(rows),len(headers)); t.setHorizontalHeaderLabels(headers)
+            t=theme.table(QTableWidget(len(rows),len(headers)),'book'); t.setHorizontalHeaderLabels(headers)
             t.setEditTriggers(QAbstractItemView.NoEditTriggers)
             t.setSelectionBehavior(QAbstractItemView.SelectRows)
             t.verticalHeader().setVisible(False)

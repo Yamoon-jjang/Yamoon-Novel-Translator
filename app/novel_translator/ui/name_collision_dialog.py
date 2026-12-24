@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QTableWidget,
     QTableWidgetItem, QHeaderView, QPushButton, QCheckBox, QMessageBox)
+from .. import theme
 
 
 class NameCollisionDialog(QDialog):
@@ -30,7 +31,7 @@ class NameCollisionDialog(QDialog):
                          '추천이 틀린 줄은 두 번 눌러 고치거나 원래 이름으로 되돌리세요. 같은 인물이면 [그대로 두기]를 누르세요.')
             tip.setWordWrap(True); tip.setObjectName('collisionSuggestNote'); root.addWidget(tip)
         total = sum(len(s) for _, s in self._groups)
-        self.table = QTableWidget(total, 4, self)
+        self.table = theme.table(QTableWidget(total, 4, self), 'book')
         self.table.setHorizontalHeaderLabels(['겹친 한글', '원문', '본문 등장', '고칠 한글 이름'])
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)

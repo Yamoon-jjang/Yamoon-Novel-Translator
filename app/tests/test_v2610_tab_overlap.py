@@ -44,7 +44,7 @@ def _span(widget, page):
 
 def _rows(w, which):
     if which == 'terms':
-        return w.terms_tab, [w.name_option, w.term_table, w.term_add, w.use_common]
+        return w.terms_tab, [w.common_btn, w.term_table, w.term_add]   # 공용 용어집 stands above the table since v2.9.0.0
     return w.speech_tab, [w.speech_table, w.speech_add]
 
 
