@@ -168,7 +168,7 @@ def not_started(row) -> bool:
     return row['status'] == 'PENDING' and not (row['error_type'] or '') and not _row_value(row, 'translation', '')
 
 
-def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = '', line_map: dict | None = None, narrator_sister: bool = False):
+def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallback_dir: Path, all_paragraphs=None, korean_punct: bool = True, quote_style: str = 'straight', owners_root=None, front=None, summary: str = '', source_info: str = '', job_db=None, job_id=None, digest: str = '', tags: str = '', line_map: dict | None = None, narrator_sister: bool = False):
     """Render complete/partial TXT without ever dropping source text.
 
     Failed translatable paragraphs are written as their original source text, with no
@@ -257,7 +257,7 @@ def render_snapshot(chunks, rows, source_path: Path, preferred_dir: Path, fallba
         from .book_overview import summary_block, result_info, file_size, RESULT_PENDING
         src_line=(source_info or '').strip()
         name=Path(source_path).name if source_path else ''
-        def make(info_text): return summary_block(summary,info_text,source_name=name,digest=digest)
+        def make(info_text): return summary_block(summary,info_text,source_name=name,digest=digest,tags=tags)
         block=make((src_line+'\n' if src_line else '')+RESULT_PENDING)
         if block and not failed:
             # Finished book: the size and length of THIS result file go under the source's

@@ -53,6 +53,7 @@ class AdvancedSettingsDialog(QDialog):
         self.book_overview=QCheckBox('작품 개요 사용 (말투표와 함께 자동으로 만들어 번역할 때 참고로 보냄)')
         self.book_overview.setToolTip('켜면(기본) 번역 시작 때 말투표를 만들면서 작품 개요(장르·배경·주요 인물·관계, 결말 제외)와\n'
                                       '인물 성별을 만들고, 번역 요청마다 참고로 함께 보냅니다. 성별은 말투표 호칭(누나·언니 등)을 맞추는 데 쓰입니다.\n'
+                                      '번역이 끝나면 결과 맨 위에 태그와 간략 요약도 넣습니다.\n'
                                       '끄면 개요를 만들지 않고 번역에도 보내지 않습니다(이미 만든 개요는 지우지 않고 그대로 둠).\n'
                                       '켜고 끄는 것만으로는 다시 번역하지 않습니다.')
         # In the order of a job (v2.7.51): before the translation, after it, then the PC.

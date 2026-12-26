@@ -977,7 +977,13 @@ def length_shift(source: str, output: str, lang: str, ignore_pids=None) -> tuple
     return run, dups
 
 
+# A broken HTML mark in the source ("＆quot；" for ＂) is not text: its letters must not make two
+# copies of one line look like two different lines (v2.9.0.2).
+_ENTITY = re.compile(r'[&＆](?:quot|amp|nbsp|lt|gt|apos|[lr][sd]quo|hellip|mdash|#[0-9]{1,5})[;；]', re.I)
+
+
 def _source_key(text: str) -> str:
+    text = _ENTITY.sub(' ', text or '')
     return ''.join(re.findall(r'[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaffA-Za-z0-9０-９]', text or ''))
 
 
@@ -1116,8 +1122,34 @@ def _single_quote_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _flat_nested_quotes(text: str) -> str:
+    """“现在“驻颜丹”在你手里” (v2.9.0.2): the same marks used again inside a line of dialogue.
+    The inner pair is dropped so the dialogue ends at its own closing mark. Only when every
+    mark of that kind pairs up; a paragraph with a missing mark is judged as before."""
+    for op, cl in ('“”', '「」', '『』'):
+        if text.count(op) < 2:
+            continue
+        depth, nested, out = 0, False, []
+        for ch in text:
+            if ch == op:
+                depth += 1
+                if depth > 1:
+                    nested = True
+                    continue
+            elif ch == cl:
+                depth -= 1
+                if depth < 0:
+                    break
+                if depth > 0:
+                    continue
+            out.append(ch)
+        if nested and depth == 0:
+            text = ''.join(out)
+    return text
+
+
 def _without_quotes(text: str) -> str:
-    t = _SRC_QUOTE_SPAN.sub('\x01', text or '')     # a mark for a removed “…” (‘ “Merde”, … opens)
+    t = _SRC_QUOTE_SPAN.sub('\x01', _flat_nested_quotes(text or ''))     # a mark for a removed “…” (‘ “Merde”, … opens)
     spans = _single_quote_spans(t)
     out, last = [], 0
     for a, b in spans:
@@ -1354,6 +1386,80 @@ def structure_shift_suspect(source: str, output: str, lang: str, terms=None, ign
     if include_dropped and found.get('mixed'):
         return f'대사가 빠지거나 문단이 뒤섞인 곳 (P{found["mixed"][0]:06d} 부근)'
     return ''
+
+
+# ---------------------------------------------------------------- 초안 · 고친 문장 · 혼잣말 (v2.9.0.2)
+# A model now and then writes its draft, a note about it and the corrected sentence into one
+# paragraph. The shape of the note changes every time, so what is looked for is what such an
+# answer always has: the same Korean twice where the source says it once. Two more signs are
+# certain by themselves: a paragraph number inside the prose, and a bracketed remark about
+# translating where the source has no bracket at all.
+_ID_IN_PROSE = re.compile(r'(?<![A-Za-z0-9])P[0-9]{6}(?![0-9])')
+_REMARK = re.compile(r'[(（\[［]([^()（）\[\]［］]{10,400})[)）\]］]')
+_REMARK_WORDS = re.compile(r'번역(?:문|하|했|함|투|을|은|의)|직역|의역|윤문|원문|존댓말|반말로|말투|어투|문맥상|수정(?:하|했|함|합)|다듬')
+
+
+def _repeats(key: str, n: int) -> float:
+    """How much of the end of `key` already stood in its beginning (0..1), by runs of n letters."""
+    cut = len(key) * 45 // 100
+    head = {key[i:i + n] for i in range(cut - n + 1)}
+    tail = [key[i:i + n] for i in range(len(key) - cut, len(key) - n + 1)]
+    return sum(1 for x in tail if x in head) / len(tail) if head and tail else 0.0
+
+
+def draft_left_in(src_para: str, out_para: str, pid: int = 0) -> str:
+    """'' or why the Korean holds the model's own draft or remark beside the translation."""
+    src = src_para or ''; out = tidy_saved(out_para or '', pid, src)
+    m = _ID_IN_PROSE.search(out)
+    if m and not _ID_IN_PROSE.search(src):
+        return '문단 번호가 든 설명'
+    if not re.search(r'[(（\[［【]', src):
+        for r in _REMARK.finditer(out):
+            if len(set(_REMARK_WORDS.findall(r.group(1)))) >= 2:
+                return '번역에 대한 설명'
+    ko = ''.join(_HANGUL_SYL.findall(out))
+    if len(ko) >= 40 and _repeats(ko, 4) >= 0.5:
+        key = _source_key(src)
+        if len(key) >= 8 and _repeats(key, 2 if _HAN_KANA.search(src) else 5) < 0.25:
+            return '같은 문장이 두 번'
+    return ''
+
+
+def draft_pids(source: str, output: str, ignore_pids=None) -> list[int]:
+    src = parse_tagged_translation(source); out = parse_tagged_translation(output)
+    skip = set(ignore_pids or ())
+    return [p for p in src if p not in skip and out.get(p) and draft_left_in(src[p], out[p], p)]
+
+
+def small_residue(src_para: str, out_para: str, issues, leftover, fragments) -> bool:
+    """v2.9.0.2: what is left is a character or two a reader passes over (as decided for the
+    result file since v2.7.9.9); no one has to look the paragraph up. Missing, untranslated or
+    remark-holding paragraphs are never small."""
+    return (set(issues) <= {'한자·가나 잔존', '영문 조각', '미번역 효과음'}
+            and len(leftover) <= 3 and len(fragments) <= 2)
+
+
+def same_places(old: dict, new: dict, pids) -> bool:
+    """v2.9.0.2: every paragraph in `pids`, translated again alone (so it cannot have moved),
+    says what the saved one says and none of its neighbours do: the saved chunk is in place."""
+    from difflib import SequenceMatcher
+    order = list(old); key = lambda t: ''.join(_HANGUL_SYL.findall(t or ''))[:400]
+    like = lambda a, b: SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
+    seen = 0
+    for p in pids:
+        a, b = key(old.get(p)), key(new.get(p))
+        if len(b) < 6:
+            if len(a) > 3 * max(2, len(b)):
+                return False
+            continue
+        own = like(a, b)
+        if own < 0.4 or not (0.6 * len(b) <= len(a) <= 1.7 * len(b)):
+            return False
+        i = order.index(p)
+        if any(like(key(old.get(q)), b) >= own for q in order[max(0, i - 3):i] + order[i + 1:i + 4]):
+            return False
+        seen += 1
+    return seen > 0
 
 
 def structure_targets(source: str, output: str, lang: str, terms=None, ignore_pids=None) -> tuple[list[int], str]:

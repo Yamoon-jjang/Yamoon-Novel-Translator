@@ -195,7 +195,8 @@ def test_translation_requests_are_byte_for_byte_the_same_with_the_digest(tmp_pat
     a = [(r.system_prompt, r.user_prompt) for r in base.requests]
     b = [(r.system_prompt, r.user_prompt) for r in with_digest.requests]
     assert a and a == b                                                   # the translation never sees it
-    assert len(engine.calls) == 1 and engine.calls[0].purpose == 'analysis'
+    # one question for the 줄거리, one for the 태그 (v2.9.0.2)
+    assert len(engine.calls) == 2 and {c.purpose for c in engine.calls} == {'analysis'}
     assert DIGEST[:20] not in ''.join(x for pair in b for x in pair)
     # result: the file name first, the digest instead of the 작품 개요; the book unchanged
     assert text1.startswith('[작품 소개]\n비 오는 날의 소설이다.') and '\n파일 이름 · novel.txt\n' in text1
@@ -209,7 +210,7 @@ def test_translation_requests_are_byte_for_byte_the_same_with_the_digest(tmp_pat
 def test_the_saved_digest_is_reused_and_a_failure_keeps_the_overview(tmp_path, monkeypatch):
     engine = DigestEngine()
     _run(tmp_path / 'a', monkeypatch, [('local', 'local', 'm', 'http://x', {})], engine)
-    assert len(engine.calls) == 1
+    assert len(engine.calls) == 2      # 줄거리 · 태그 (v2.9.0.2)
     # same book, same data folder: no new request
     import shutil
     shutil.rmtree(tmp_path / 'a' / 'out', ignore_errors=True)

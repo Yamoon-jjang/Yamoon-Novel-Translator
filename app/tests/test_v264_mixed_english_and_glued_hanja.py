@@ -184,6 +184,7 @@ def test_a_glued_character_the_repair_cannot_fix_is_reported(tmp_path):
     bad = '강호의 손이 철钳처럼 그녀의 오른쪽 다리를 꽉 붙잡고 있어 전혀 움직일 수 없었다.'
     prov = _Provider({'江浩': bad})
     w, events = _worker(tmp_path, text, prov)
+    w.retry_state = (0, None, 2)      # an automatic retry follows: everything is counted (v2.9.0.2)
     w.run()
     assert w.leftover_count == 1
     assert any('번역 정비 미해결 · 문단 1개' in e for e in events)

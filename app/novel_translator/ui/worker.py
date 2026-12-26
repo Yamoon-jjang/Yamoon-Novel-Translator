@@ -15,6 +15,7 @@ from ..translation_settings import canonical_kind
 from ..prompting import PROMPT_VERSION, build_system_prompt, build_user_prompt
 from ..user_guidelines import load_user_guidelines
 from ..validation import parse_tagged_translation, has_meta_leak, meta_leak, untranslated_residue, leftover_script, leftover_needs_fix, LOCAL_SAFE_PARAGRAPHS, stray_latin, strip_id_residue, tidy_saved, length_shift_suspect, skipped_paragraph_ids, repeated_across, allowed_terms, structure_shift_suspect, structure_targets, _without_allowed, structure_issues, narration_dropped, STRUCTURE_FIX_MAX
+from ..validation import draft_left_in, draft_pids, small_residue, same_places
 from ..rendering import render_snapshot, html_line_breaks
 from ..narrator_kinship import worker_enabled as narrator_sister_enabled, correct as correct_narrator_sister
 from ..punctuation import korean_punctuation
@@ -63,6 +64,7 @@ class TranslationWorker(QThread):
         # once the whole book is translated. Never part of a translation request or the job.
         self.digest_engines = list(digest_engines or [])
         self._digest_text = ''
+        self._tags_text = ''       # 태그 줄 (v2.9.0.2)
         self._digest_note = ''      # 간략 요약 결과 한 줄 (완료 안내 창, v2.7.9.8)
         # 문장 스타일: like the guidelines, NOT part of the job identity (switching it does not restart a book),
         # but part of the translation-memory key so the two styles are never mixed by reuse.
@@ -883,6 +885,21 @@ class TranslationWorker(QThread):
         if chunks: parts.append(f'문단 자리 의심 청크 {len(chunks):,}개'+some([f'청크 {i+1}' for i in chunks]))
         return ' · '.join(parts) or '없음'
 
+    def _small_pids(self, translations: dict, pids: set) -> set[int]:
+        """Of the unresolved paragraphs, those no one has to correct by hand (v2.9.0.2)."""
+        lang=self.profile.source_language; allowed=allowed_terms(self.terms); small=set()
+        for c in self.chunks:
+            here=[p for p in c.paragraphs if p.pid in pids] if c.index in translations else []
+            if not here: continue
+            out=parse_tagged_translation(translations[c.index])
+            for p in here:
+                raw=out.get(p.pid,''); body=tidy_saved(raw,p.pid,p.text) if raw else ''
+                if not re.search(r'[가-힣]',body): continue
+                issues=paragraph_issues(p.text,raw,lang,allowed)
+                if small_residue(p.text,body,issues,leftover_script(body,allowed),latin_fragments(p.text,body,lang,allowed)):
+                    small.add(p.pid)
+        return small
+
     def _leftover_report(self, translations: dict, pids: set, limit: int = 300) -> str:
         """Lines for the 미완료 목록 tab (v2.6.11): which paragraph, what is left in it and the
         Korean around it, so it can be found in the result file. Before, a book whose chunks were
@@ -900,6 +917,8 @@ class TranslationWorker(QThread):
                 found=list(dict.fromkeys(leftover_script(body, allowed)))+latin_fragments(p.text, body, lang, allowed)
                 reasons=paragraph_issues(p.text,raw,lang,allowed) if lang in ('zh','ja') else ()
                 found=list(reasons)+found
+                draft=draft_left_in(p.text,raw,p.pid) if raw and p.pid in getattr(self,'_draft_seen',()) else ''
+                if draft: found.insert(0,'모델 설명이 본문에 남음('+draft+')')
                 if raw.strip() and not body.strip():
                     found.insert(0,'번역 본문 없음 · 원문 유지'); body=p.text
                 key=found[0] if found else ''
@@ -1198,6 +1217,10 @@ class TranslationWorker(QThread):
             self._phase8_check_incomplete=True
             self.issue.emit('최종 점검 · 문단 자리 검사 실패 · 이상 없음으로 확정하지 않음')
             return
+        # v2.9.0.2: chunks whose every paragraph, asked alone, said the same thing in the same
+        # place are in order; the rule only finds their shape unusual.
+        for i in [i for i in all_found if 'p:ok:'+self._shift_digest(done[i]) in digests.get(i,())]:
+            all_found.pop(i)
         self._phase8_shift_pending=dict(all_found)
         found={i:why for i,why in all_found.items() if i not in skip}
         if not found:
@@ -1205,7 +1228,7 @@ class TranslationWorker(QThread):
             return
         total = len(self.chunks); n = len(found); lang = self.profile.source_language
         self.issue.emit(f'최종 점검 · 문단이 어긋난 청크 {n}개 · 그 문단만 하나씩 다시 번역합니다')
-        fixed = 0
+        fixed = 0; confirmed = 0
         for k, i in enumerate(sorted(found), 1):
             if self._stop:
                 raise TranslationCancelled()
@@ -1227,6 +1250,7 @@ class TranslationWorker(QThread):
                 raise
             except Exception:
                 new = old     # an engine problem here never stops the job: the saved text stays
+            asked=dict(getattr(self,'_structure_new',None) or {}); saved_text=done[i]; self._structure_new={}
             try:
                 second=any(str(m).startswith('p:') for m in digests.get(i,()))
                 stage='p:2:' if second else 'p:'
@@ -1242,9 +1266,13 @@ class TranslationWorker(QThread):
                         translations[i]=new; done[i]=new; fixed+=1
                         self._phase8_shift_pending.pop(i,None)
                 db.mark_shift_redone(pid,[i],stage+self._shift_digest(done[i]))
+                if (i in self._phase8_shift_pending and done[i]==saved_text and '앞 청크' not in found[i]
+                        and set(targets)<=set(asked) and same_places(parse_tagged_translation(saved_text),asked,targets)):
+                    db.mark_shift_redone(pid,[i],'p:ok:'+self._shift_digest(saved_text))
+                    self._phase8_shift_pending.pop(i,None); confirmed+=1
             except Exception:
                 self._phase8_check_incomplete=True
-        self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 복구 확인 · 문단 자리 미해결 {len(self._phase8_shift_pending)}청크')
+        self.issue.emit(f'최종 점검 · 청크 {n}개 중 {fixed}개 복구 확인'+(f' · {confirmed}개 제자리 확인' if confirmed else '')+f' · 문단 자리 미해결 {len(self._phase8_shift_pending)}청크')
 
     def _speech_mode(self) -> str:
         """인물 말투 tab's 말투 적용 (v2.7.6.2): read again when app.json changes, so a change
@@ -1362,6 +1390,11 @@ class TranslationWorker(QThread):
                 targets,why=[p for p in force if p not in skip],force_why
             else:
                 targets,why=structure_targets(chunk.source_text, text, self.profile.source_language, self.terms, skip)
+                # v2.9.0.2: a paragraph that holds the model's draft or remark too
+                drafts=[p for p in draft_pids(chunk.source_text, text, skip) if p not in targets]
+                if drafts:
+                    targets=list(targets)+drafts
+                    why=' · '.join(x for x in (why,f'초안·설명 섞임 {len(drafts)}곳') if x)
         except Exception:
             return text
         if not targets:
@@ -1378,6 +1411,7 @@ class TranslationWorker(QThread):
         except Exception:
             pass
         shown=targets[:STRUCTURE_FIX_MAX]
+        self._structure_new={}      # what each paragraph said when asked alone (v2.9.0.2)
         lang=self.profile.source_language
         self.issue.emit(f'{self._chunk_label} · 문단 확인 · {why} · '+', '.join(f'P{x:06d}' for x in shown[:6])
                         +(' …' if len(shown)>6 else '')+f' · 그 문단만 하나씩 다시 번역')
@@ -1401,6 +1435,10 @@ class TranslationWorker(QThread):
                 old=out.get(pid_,'')
                 if not new or not re.search(r'[가-힣]',new) or re.sub(r'\s+','',new)==re.sub(r'\s+','',para.text):
                     kept_old+=1; continue
+                if draft_left_in(para.text,new,pid_):
+                    self.__dict__.setdefault('_draft_seen',set()).add(pid_)
+                    kept_old+=1; continue   # still a draft or a remark in it (v2.9.0.2)
+                self._structure_new[pid_]=new
                 if pid_ in dropped_only and narration_dropped(para.text,new,lang):
                     kept_old+=1; continue   # more words alone do not prove the missing narration returned
                 if lang in ('zh','ja'):
@@ -1992,6 +2030,64 @@ class TranslationWorker(QThread):
             self.issue.emit(f'간략 요약을 만들지 못함 · {type(e).__name__} · 결과 맨 위에는 [작품 소개]만'[:200])
         return False
 
+    def _make_tags(self) -> bool:
+        """태그 (v2.9.0.2): one short request after the whole book is translated, for the first line
+        of [작품 소개] only. Same rules as the 간략 요약: never part of a translation request,
+        never stops the job; without an answer the result simply has no tag line."""
+        if getattr(self,'content_kind','novel')!='novel' or not self.book_overview or not self.digest_engines:
+            return False
+        def note(text):
+            self._digest_note=(self._digest_note+'\n' if self._digest_note else '')+text
+        try:
+            import hashlib, time as _time
+            from .. import book_digest as bd
+            lang=str(getattr(self.profile,'source_language','') or '')
+            key=hashlib.sha256(self.source_bytes).hexdigest() if self.source_bytes else ''
+            if not key or lang not in bd.SAMPLE_CHARS:
+                return False
+            store=bd.TagStore(DATA_DIR)
+            saved=bd.parse_tags(store.get(key))
+            if saved:
+                self._tags_text=bd.tag_line(saved)
+                note(f'태그: {self._tags_text}')
+                self.issue.emit(f'태그 · 이 원문으로 만들어 둔 태그 사용 · {self._tags_text}')
+                return True
+            total=len(self.chunks) or 1
+            self.progress.emit(total,total,'태그 고르는 중… (번역은 끝남 · 결과 맨 위에만 넣음)')
+            self.api_state.emit('태그 고르는 중 (번역은 끝남)')
+            plan=bd.tag_plan('\n'.join(str(getattr(p,'text','') or '') for p in (self.all_paragraphs or [])),lang)
+            from ..providers.base import TranslationRequest
+            from .main_window import _make_provider, _call_until_cancelled
+            from ..providers.local_llm import LocalLLMProvider
+            from ..book_overview import split as _split_overview
+            deadline=_time.monotonic()+bd.TAG_TIME_LIMIT
+            cancelled=lambda: bool(self._stop) or _time.monotonic()>deadline
+            why=''
+            for provider_id,secret,model,endpoint,opts in self.digest_engines:
+                if cancelled():
+                    why='중지' if self._stop else '시간 초과'; break
+                try:
+                    provider=_make_provider(provider_id,endpoint,opts)
+                    num_ctx=int(getattr(provider,'num_ctx',0) or 0) if provider_id=='local' else 0
+                    system,user=bd.fit_tags(plan,_split_overview(self.book_overview)[0],self._digest_text,LocalLLMProvider.estimate_tokens,num_ctx)
+                    resp=_call_until_cancelled(provider,TranslationRequest(model,system,user,timeout=60,purpose='analysis',
+                                               cancel=cancelled,max_output=bd.TAG_ANSWER_TOKENS,partial_ok=True),secret,cancelled)
+                    tags=bd.parse_tags(resp.text)
+                except Exception as e:
+                    why=('중지' if self._stop else '시간 초과') if cancelled() else (getattr(getattr(e,'kind',None),'value','') or type(e).__name__)
+                    continue
+                if tags:
+                    self._tags_text=bd.tag_line(tags)
+                    store.put(key,self._tags_text)
+                    note(f'태그: {self._tags_text}')
+                    self.issue.emit(f'태그 완료 · {self._tags_text} · 결과 파일 [작품 소개] 첫 줄에 넣음 (번역 내용은 그대로)')
+                    return True
+                why='쓸 수 있는 답 없음'
+            self.issue.emit(f'태그를 만들지 못함 · {why or "엔진 없음"} · 결과에는 태그 줄 없음 (번역 내용은 그대로)')
+        except Exception as e:
+            self.issue.emit(f'태그를 만들지 못함 · {type(e).__name__} · 결과에는 태그 줄 없음'[:200])
+        return False
+
     def _result_line_suffix(self, pids):
         positions=getattr(self,'_result_lines',{})
         spans=[positions[p] for p in pids if p in positions]
@@ -2008,7 +2104,7 @@ class TranslationWorker(QThread):
         preferred_dir=self.output_dir or self.source_path.parent
         punct,quotes=self._punct_settings()
         positions={}
-        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id,digest=self._digest_text if getattr(self,'content_kind','novel')=='novel' else '',line_map=positions,narrator_sister=narrator_sister_enabled(self))
+        out,failed,report,output_dir=render_snapshot(self.chunks,rows,self.source_path,preferred_dir,DATA_DIR/'exports',self.all_paragraphs,korean_punct=punct,quote_style=quotes,front=self._front_labels(),summary=self.book_overview if getattr(self,'content_kind','novel')=='novel' else '',source_info=self.source_info(),job_db=db,job_id=project_id,digest=self._digest_text if getattr(self,'content_kind','novel')=='novel' else '',tags=self._tags_text if getattr(self,'content_kind','novel')=='novel' else '',line_map=positions,narrator_sister=narrator_sister_enabled(self))
         self._result_lines=positions
         if report and failed:
             by_index={c.index:c for c in self.chunks}
@@ -2801,13 +2897,26 @@ class TranslationWorker(QThread):
             # (the window's rule, handed over as retry_state); the 간략 요약 waits for the last round.
             left=[p for c in self.chunks if c.index in translations for p in sorted(self._quality_pids(c,translations[c.index]))]
             shifts=getattr(self,'_phase8_shift_pending',{})
+            # What decides an automatic retry stays the full count. Once no retry follows, only
+            # what a person has to look at is reported (v2.9.0.2).
+            self.retry_left=len(set(left))+len(shifts)
+            if not self._retry_follows(self.retry_left+len(failed)):
+                small=self._small_pids(translations,set(left))
+                if small:
+                    left=[p for p in left if p not in small]
+                    self.issue.emit(f'글자 두세 개만 남은 문단 {len(small):,}개 · 읽는 데 지장이 없어 미완료 목록에 넣지 않음 · '
+                                    +', '.join(f'P{p:06d}' for p in sorted(small)[:12])+(' …' if len(small)>12 else ''))
+                # A paragraph that still holds the model's draft after it was asked again alone.
+                seen=getattr(self,'_draft_seen',set())
+                left+=[p.pid for c in self.chunks if seen and c.index in translations for p in c.paragraphs if p.pid in seen and p.pid not in left
+                       and draft_left_in(p.text,parse_tagged_translation(translations[c.index]).get(p.pid,''),p.pid)]
             self.leftover_detail=self._leftover_text(left,shifts)
             self.leftover_count=len(set(left))+len(shifts)  # bounded UI automatic retry contract
             if not failed and self.leftover_count and self._retry_follows(self.leftover_count) \
                     and getattr(self,'content_kind','novel')=='novel' and self.book_overview and self.digest_engines:
                 self._digest_note='간략 요약: 자동 재시도가 모두 끝난 뒤에 만듦'
                 self.issue.emit(f'간략 요약은 자동 재시도가 모두 끝난 뒤에 만듦 (정비 미해결 {self.leftover_count}항목을 먼저 다시 번역)')
-            elif not failed and self._make_digest():
+            elif not failed and any([self._make_digest(),self._make_tags()]):
                 # The finished file is already saved with the 작품 개요; it is written once
                 # more with the 요약집 at its top (v2.7.9.7).
                 try:

@@ -1412,7 +1412,7 @@ class MainWindow(QMainWindow):
         # True from a job's start to its real end (auto-resume countdowns, untranslated retries
         # and the files of a folder run included); read by _job_busy (v2.6.1).
         self._job_active=False
-        self._batch_retry_pending=False; self._last_leftover=0; self._last_failed=0; self._retry_rounds=0; self._main_report=''
+        self._batch_retry_pending=False; self._last_leftover=0; self._last_retry_left=0; self._last_failed=0; self._retry_rounds=0; self._main_report=''
         self._reset_batch_retry_state()
         self._resume_timer=QTimer(self); self._resume_timer.setInterval(1000); self._resume_timer.timeout.connect(self._resume_tick)
         # Translation DB health (v2.7.0): a damage error met anywhere is repaired once no job runs.
@@ -6872,6 +6872,8 @@ class MainWindow(QMainWindow):
         if status in ('completed','partial'): self._grow_common_terms(); self._log_style_check(path,status)
         self._last_leftover=int(getattr(self.worker,'leftover_count',0) or 0) if status in ('completed','partial') else 0
         self._last_failed=int(failed_count or 0)
+        # Everything still unresolved decides the automatic retry; _last_leftover is what is shown (v2.9.0.2).
+        self._last_retry_left=max(self._last_leftover,int(getattr(self.worker,'retry_left',0) or 0)) if status in ('completed','partial') else 0
         self._last_leftover_detail=str(getattr(self.worker,'leftover_detail','') or '') if self._last_leftover else ''
         self._last_check_incomplete=bool(getattr(self.worker,'_phase8_check_incomplete',False)) if status in ('completed','partial') else False
         if self.input_mode=='folder' and self.source_path and status in ('completed','partial'):
@@ -6884,12 +6886,12 @@ class MainWindow(QMainWindow):
             # automatically (up to AUTO_RETRY_ROUNDS, only while they keep shrinking)
             # before the queue moves on; only what is still left is reported at the end.
             key=str(self.source_path)
-            remaining=self._last_failed+self._last_leftover
+            remaining=self._last_failed+self._last_retry_left
             rounds=self._batch_rounds.get(key,0); prev=self._batch_prev.get(key)
             if remaining and rounds<self.AUTO_RETRY_ROUNDS and (prev is None or remaining<prev):
                 self._batch_retry_pending=True   # run again in _worker_thread_finished, before moving on
                 self._batch_rounds[key]=rounds+1; self._batch_prev[key]=remaining
-            elif remaining:
+            elif self._last_failed or self._last_leftover:
                 stalled=bool(rounds and prev is not None and remaining>=prev)
                 self._batch_left[key]=(self._last_failed,self._last_leftover,rounds,stalled)
             else:
@@ -7041,8 +7043,8 @@ class MainWindow(QMainWindow):
             return
         if self.input_mode=='single':
             status=self._last_worker_status
-            left=status in ('completed','partial') and (status=='partial' or self._last_leftover)
-            remaining=int(self._last_failed or 0)+int(self._last_leftover or 0)
+            left=status in ('completed','partial') and (status=='partial' or self._last_retry_left)
+            remaining=int(self._last_failed or 0)+int(self._last_retry_left or 0)
             prev=getattr(self,'_retry_prev_remaining',None)
             retry=bool(self._completion_message and left and self._retry_rounds<self.AUTO_RETRY_ROUNDS
                        and (prev is None or remaining<prev))
