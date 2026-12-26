@@ -383,6 +383,8 @@ def _overview_world(world):
     world.translate = translate
 
     def analysis(req):
+        if 'reader tags' in req.system_prompt:      # 태그 (v2.9.0.2): not a speech table request
+            return TranslationResponse('#현대 #일상 #가족', 'STOP', {})
         if 'Korean introduction' in req.system_prompt:
             with world.lock:
                 world.overview_calls.append(world.current)

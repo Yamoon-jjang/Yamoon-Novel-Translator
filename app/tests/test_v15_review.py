@@ -552,7 +552,7 @@ def test_rerun_retranslates_paragraphs_with_leftover_han(tmp_path):
     from test_alpha17 import _no_repair
     text='\n\n'.join(['　前の段落です。','　真ん中の段落です。','　後の段落です。'])
     first=ScriptedProvider(lambda p,s,b: '중간 段落은 그대로 남았다' if '真ん中' in b else '번역된 문단')
-    w,_,events=make_worker(tmp_path,text,first,chunk_limits=(500,1,1000)); _no_repair(); w.run()
+    w,_,events=make_worker(tmp_path,text,first,chunk_limits=(500,1,1000)); _no_repair(); w.retry_state=(0,None,2); w.run()
     r=rows(tmp_path)[0]
     assert r['status']=='COMPLETED' and '段落' in r['translation']
     assert any('번역 정비 미해결 · 문단 1개' in e for e in events), 'the summary tells the user'

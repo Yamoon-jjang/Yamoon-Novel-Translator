@@ -123,6 +123,7 @@ def test_what_is_left_is_listed_with_its_place(tmp_path):
     text = '江浩的手像铁钳一样紧紧抓住她的右腿，她完全动弹不得。'
     bad = '강호의 손이 철钳처럼 그녀의 오른쪽 다리를 꽉 붙잡고 있어 전혀 움직일 수 없었다.'
     w, _ = _worker(tmp_path, text, _Provider({'江浩': bad}))
+    w.retry_state = (0, None, 2)      # an automatic retry follows: everything is counted (v2.9.0.2)
     w.run()
     assert w.leftover_count == 1
     rows = [l for l in w.leftover_report.splitlines() if l.startswith('청크 ')]
@@ -145,6 +146,7 @@ def test_a_stray_fragment_is_found_and_only_that_paragraph_is_sent_again(tmp_pat
     text = '他说了一句话。\n\n她笑了。'
     prov = _Provider({'他说': '그는 ber 한마디 했다.', '她笑': '그녀가 웃었다.'})
     w, events = _worker(tmp_path, text, prov)
+    w.retry_state = (0, None, 2)      # an automatic retry follows: everything is counted (v2.9.0.2)
     w.run()
     assert w.leftover_count == 1 and 'ber' in w.leftover_report
     # the next run (automatic retry) translates just that paragraph again
@@ -353,6 +355,7 @@ def test_a_field_name_in_the_korean_is_a_stray_fragment():
 def test_a_saved_paragraph_with_a_field_name_is_translated_again(tmp_path):
     text = '他冷冷地说道。\n\n她笑了。'
     w, _ = _worker(tmp_path, text, _Provider({'他冷': '그가 차갑게 말했다. own_name:', '她笑': '그녀가 웃었다.'}))
+    w.retry_state = (0, None, 2)      # an automatic retry follows: everything is counted (v2.9.0.2)
     w.run()
     assert w.leftover_count == 1 and 'own_name' in w.leftover_report
     prov2 = _Provider({'他冷': '그가 차갑게 말했다.', '她笑': '(보내면 안 됨)'})

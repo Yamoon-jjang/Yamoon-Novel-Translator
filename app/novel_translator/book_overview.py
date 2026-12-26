@@ -413,13 +413,14 @@ RESULT_PENDING = '※ 번역이 끝나면 번역문의 용량과 글자 수가 �
 
 
 SOURCE_NAME_LABEL = '파일 이름 · '
+TAGS_LABEL = '태그 · '            # first line of [작품 소개] (v2.9.0.2)
 
 
 def is_info_line(text: str) -> bool:
     """A 파일 이름 / 원문 정보 / 번역 결과 / pending line of the [작품 소개] box (the refinement
     keeps it as it is)."""
     t = str(text or '').strip()
-    return (t == RESULT_PENDING or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
+    return (t == RESULT_PENDING or t.startswith(TAGS_LABEL + '#') or bool(re.match(r'^(?:원문 정보|번역 결과) · (?:파일 크기|총) ', t))
             or (t.startswith(SOURCE_NAME_LABEL) and len(t) > len(SOURCE_NAME_LABEL)))
 
 
@@ -511,7 +512,7 @@ def sentence_lines(body: str) -> str:
     return '\n\n'.join('\n'.join(_sentences(p)) for p in paras)
 
 
-def summary_block(text: str, info: str = '', source_name: str = '', digest: str = '') -> str:
+def summary_block(text: str, info: str = '', source_name: str = '', digest: str = '', tags: str = '') -> str:
     """The boxes written above the translation ('' when there is no overview).
 
     [작품 소개] — the 작품 개요 (as before: the reference made before the translation), then
@@ -529,7 +530,9 @@ def summary_block(text: str, info: str = '', source_name: str = '', digest: str 
     name = re.sub(r'[\r\n]+', ' ', str(source_name or '')).strip()
     if name:
         lines.insert(0, SOURCE_NAME_LABEL + name)
-    out = f'{INTRO_HEAD}\n{sentence_lines(body)}\n' + ('\n' + '\n'.join(lines) + '\n' if lines else '') + INTRO_TAIL
+    tags = re.sub(r'\s+', ' ', str(tags or '')).strip()
+    head = f'{TAGS_LABEL}{tags}\n\n' if tags.startswith('#') else ''      # v2.9.0.2
+    out = f'{INTRO_HEAD}\n{head}{sentence_lines(body)}\n' + ('\n' + '\n'.join(lines) + '\n' if lines else '') + INTRO_TAIL
     digest = str(digest or '').strip()[:DISPLAY_MAX]
     if digest:
         out += f'\n\n{SUMMARY_HEAD}\n{sentence_lines(digest)}\n{SUMMARY_TAIL}'
